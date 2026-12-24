@@ -1,7 +1,9 @@
 # hybrid-classifier Architecture (design draft for sign-off)
 
-Status: design draft. No repo, package, or application code exists yet. Coding starts only after
-the layout, interfaces, and open decisions in section 14 are signed off.
+Status: design draft, kept as the agreed target design. Phase 1 (core engine, catalog, shared
+encoder cache, profiles, Judges, monitor, CLI) and Phase 1b (optional HTTP daemon, five-stage
+self-improvement loop, CI) are implemented; see section 15 for what Phase 1b implemented and
+where it differs from the target layout below.
 
 License: Apache-2.0. Visibility: public. Repository: `si4ai/hybrid-classifier`.
 Distribution name (PyPI): `hybrid-classifier`. Import package: `hybrid_classifier`. CLI: `hc`.
@@ -811,3 +813,92 @@ available as a second held-out reference.
    active profile to pass its own improvement gate?
 6. **Human review hook.** Is a file-based review queue (pending items and verdicts as files)
    enough for 0.1.0, or is a CLI review command needed?
+
+## 15. Phase 1b implementation notes
+
+Phase 1b adds three pieces on top of the Phase 1 packages. The library and `hc` CLI remain
+primary.
+
+### 15.1 Optional local HTTP daemon (`daemon/`)
+
+```
+daemon/
+|-- __init__.py
+|-- protocol.py   request/response shapes, validation, prediction serialization
+|-- server.py     DaemonService + ThreadingHTTPServer handler, build_server, DaemonRunner
+`-- client.py     DaemonClient adapter (same predict signature as ClassifierCatalog)
+```
+
+- Standard library only (`http.server`, `urllib`); no mandatory HTTP dependency. Binds to
+  `127.0.0.1:8765` by default. There is no authentication, so it is intended for same-host
+  CLI and agent callers.
+- `hc serve --config PATH [--host 127.0.0.1] [--port 8765]` preloads classifiers marked
+  `preload = true`, then serves one shared `ClassifierCatalog`.
+- Endpoints: `GET /health`, `GET /metrics` (ResourceMonitor snapshot plus request counters),
+  `GET /models` (warm pool status: classifiers, warm flag, artifact version, loaded encoders
+  and refcounts), `POST /classify`.
+- `POST /classify` body: `classifier_id` (alias `classifier`), exactly one of `text` (single)
+  or `items` (batch of strings or `{id, text, metadata}`), optional `profile` or `profiles`,
+  optional `allow_judge`. Errors: 400 bad request, 404 unknown classifier or profile,
+  409 classifier has no trained artifact, 413 body too large.
+- The `/v1/classifiers/...` routes in section 10 are not implemented yet; Phase 1b uses the
+  flat `/classify`, `/models`, `/health`, `/metrics` routes.
+- `hc classify` (alias of `hc predict`) accepts `--daemon-url URL` to use the warm daemon
+  through `DaemonClient`; without it the command runs in-process with identical output.
+  `--threshold-low/--threshold-high` are not supported together with `--daemon-url`.
+
+### 15.2 Five-stage self-improvement loop (`loop/`)
+
+```
+loop/
+|-- __init__.py
+|-- curate.py     stage 1: LabeledRow, CuratedSplit, CurateStage, leak checks
+|-- train.py      stage 2: Trainer strategy, LinearLogisticTrainer, PrototypeTrainer
+|-- calibrate.py  stage 3: CalibrateStage, ProfileCalibration (FP/FN metadata)
+|-- evaluate.py   stage 4: HeldoutEvaluator, per-profile metrics and gray-zone rate
+|-- promote.py    stage 5: PromotionGate, PromotionStore (atomic promote, history rollback)
+`-- pipeline.py   LoopPipeline: runs the five stages under the classifier loop lock
+```
+
+Stage order: curate -> train -> calibrate -> evaluate -> promote. Calibration runs before the
+held-out evaluation so the gated candidate is exactly the artifact that would be served. Both
+training and calibration read only the train split.
+
+1. **Curate.** Explicit held-out file or a deterministic split by group hash
+   (`--heldout-fraction`, `--seed`). Any shared item id, content hash, or group between train
+   and held-out raises `SplitLeakError`; `CuratedSplit` re-checks on construction.
+2. **Train.** `Trainer` strategy; defaults `linear_logistic` and `prototype`
+   (`heads/prototype.py`, centroid prototypes). `ArtifactStore` loads heads by the `type`
+   recorded in `head.json`.
+3. **Calibrate.** Tunes each profile band with `BandCalibrator` on train scores and records
+   objective, floors, preferred error, gray fallback, and rationale per profile:
+   recall prefers false positives (precision floor), precision prefers false negatives
+   (recall floor), balanced weighs both equally (F1).
+4. **Evaluate.** Held-out precision, recall, micro/macro F1, per-label metrics, and gray-zone
+   rate for every active profile, for the candidate and the incumbent, with no Judge calls.
+5. **Promote/rollback.** Gate on the default profile: floor check (precision floor for recall
+   presets, recall floor for precision presets, micro F1 floor for balanced), objective not
+   worse than the incumbent, no micro F1 regression beyond tolerance under any active profile,
+   and disjoint splits. With no incumbent, meeting the floor is enough. The candidate is always
+   written as an immutable version; only a passing candidate becomes `current` (atomic symlink
+   swap). Promotion history in `artifacts/<classifier>/promotions.json` lets
+   `hc loop rollback` return to the previously promoted version, skipping rejected ones.
+   Each run appends an audit record to `state/<classifier>/audit.jsonl`.
+
+Every stage records a `ResourceMonitor` snapshot (tagged `loop.<stage>` and classifier) and
+elapsed milliseconds, reported in the loop result.
+
+CLI: `hc loop run --config PATH --classifier NAME --input LABELED.jsonl [--heldout H.jsonl]
+[--trainer linear_logistic|prototype] [--heldout-fraction F] [--seed N]` and
+`hc loop rollback --config PATH --classifier NAME [--to-version vNNNN]`.
+`--all-classifiers`, per-stage resume, Judge labeling, and the paired bootstrap test from
+section 8 are not implemented yet.
+
+### 15.3 CI
+
+`.github/workflows/ci.yml`: `pytest` (Python 3.10-3.13), `package` (build, `twine check`,
+wheel install and CLI smoke test), `hygiene` (ASCII-only, home paths, personal emails, junk
+and committed build output), and `ci_gate` (green only if every needed job succeeded), ready
+to be a required check in branch rulesets.
+
+Tabled for 0.2.0+: Docker images and the MCP server.

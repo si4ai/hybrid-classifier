@@ -7,7 +7,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 import sys
-from typing import Sequence
+from typing import Any, Sequence
 
 from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.models import Item
@@ -74,7 +74,34 @@ def _cmd_train(args: argparse.Namespace) -> int:
     return 0
 
 
+def _prediction_rows(preds: Sequence[Any]) -> list[dict[str, object]]:
+    out: list[dict[str, object]] = []
+    for p in preds:
+        out.append(
+            {
+                "classifier": p.classifier,
+                "item_id": p.item_id,
+                "artifact_version": p.artifact_version,
+                "scores": {k: round(v, 4) for k, v in p.scores.items()},
+                "by_profile": {
+                    pname: {
+                        "preset": pdec.preset,
+                        "accepted_labels": list(pdec.accepted_labels),
+                        "decisions": pdec.decisions,
+                        "gray_labels": list(pdec.gray_labels),
+                        "escalated": pdec.escalated,
+                    }
+                    for pname, pdec in p.by_profile.items()
+                },
+            }
+        )
+    return out
+
+
 def _cmd_predict(args: argparse.Namespace) -> int:
+    daemon_url = getattr(args, "daemon_url", None)
+    if daemon_url:
+        return _predict_via_daemon(args, daemon_url)
     overrides: dict[str, object] = {}
     if args.threshold_low is not None or args.threshold_high is not None:
         overrides = {
@@ -100,27 +127,108 @@ def _cmd_predict(args: argparse.Namespace) -> int:
         profiles=profiles,
         allow_judge=not args.no_judge,
     )
-    out = []
-    for p in preds:
-        out.append(
-            {
-                "classifier": p.classifier,
-                "item_id": p.item_id,
-                "artifact_version": p.artifact_version,
-                "scores": {k: round(v, 4) for k, v in p.scores.items()},
-                "by_profile": {
-                    pname: {
-                        "preset": pdec.preset,
-                        "accepted_labels": list(pdec.accepted_labels),
-                        "decisions": pdec.decisions,
-                        "gray_labels": list(pdec.gray_labels),
-                        "escalated": pdec.escalated,
-                    }
-                    for pname, pdec in p.by_profile.items()
-                },
-            }
-        )
+    out = _prediction_rows(preds)
     print(json.dumps(out, indent=2, sort_keys=True))
+    return 0
+
+
+def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
+    from hybrid_classifier.daemon.client import DaemonClient, DaemonClientError
+
+    if args.threshold_low is not None or args.threshold_high is not None:
+        raise SystemExit("--threshold-low/--threshold-high are not supported with --daemon-url")
+    if args.text is not None:
+        items = [Item(id="cli-1", text=args.text)]
+    elif args.input is not None:
+        items, _ = _load_jsonl_items(args.input)
+    else:
+        raise SystemExit("classify requires either --text or --input")
+    profiles = tuple(args.profile) if args.profile else None
+    client = DaemonClient(daemon_url)
+    try:
+        preds = client.predict(
+            args.classifier,
+            items,
+            profiles=profiles,
+            allow_judge=not args.no_judge,
+        )
+    except DaemonClientError as exc:
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 1
+    print(json.dumps(_prediction_rows(preds), indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from hybrid_classifier.daemon.server import build_server
+
+    cfg = load_config(args.config)
+    catalog = ClassifierCatalog(cfg)
+    server = build_server(catalog, host=args.host, port=args.port)
+    host, port = server.server_address[:2]
+    print(
+        json.dumps(
+            {
+                "serving": True,
+                "url": f"http://{host}:{port}",
+                "warm": [info.name for info in catalog.list() if info.loaded],
+            },
+            sort_keys=True,
+        ),
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+def _cmd_loop_run(args: argparse.Namespace) -> int:
+    from hybrid_classifier.loop.curate import load_rows_jsonl
+    from hybrid_classifier.loop.pipeline import LoopPipeline
+    from hybrid_classifier.loop.train import make_trainer
+
+    cfg = load_config(args.config)
+    catalog = ClassifierCatalog(cfg)
+    rows = load_rows_jsonl(args.input)
+    heldout = load_rows_jsonl(args.heldout) if args.heldout else None
+    pipeline = LoopPipeline(
+        catalog,
+        args.classifier,
+        trainer=make_trainer(args.trainer),
+        heldout_fraction=args.heldout_fraction,
+        seed=args.seed,
+    )
+    try:
+        result = pipeline.run(rows, heldout)
+    except ValueError as exc:
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 2
+    print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_loop_rollback(args: argparse.Namespace) -> int:
+    from hybrid_classifier.loop.pipeline import LoopPipeline
+
+    cfg = load_config(args.config)
+    catalog = ClassifierCatalog(cfg)
+    pipeline = LoopPipeline(catalog, args.classifier)
+    try:
+        target = pipeline.rollback(args.to_version)
+    except (RuntimeError, FileNotFoundError) as exc:
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 2
+    print(
+        json.dumps(
+            {"classifier": args.classifier, "current_version": target, "decision": "rollback"},
+            indent=2,
+            sort_keys=True,
+        )
+    )
     return 0
 
 
@@ -145,6 +253,28 @@ def _cmd_monitor(args: argparse.Namespace) -> int:
     snap = monitor.snapshot(stage=args.stage, classifier=args.classifier)
     print(json.dumps(asdict(snap), indent=2, sort_keys=True))
     return 0
+
+
+def _add_predict_args(p: argparse.ArgumentParser, *, daemon: bool) -> None:
+    p.add_argument("--config", required=True, help="Path to TOML config.")
+    p.add_argument("--classifier", required=True, help="Named classifier.")
+    p.add_argument(
+        "--profile",
+        action="append",
+        default=[],
+        help="Profile name (repeatable, e.g. --profile recall --profile precision).",
+    )
+    p.add_argument("--text", default=None, help="Single inline text to classify.")
+    p.add_argument("--input", default=None, help="Input JSONL path.")
+    p.add_argument("--threshold-low", type=float, default=None, help="CLI override for low.")
+    p.add_argument("--threshold-high", type=float, default=None, help="CLI override for high.")
+    p.add_argument("--no-judge", action="store_true", help="Disable outbound Judge calls.")
+    if daemon:
+        p.add_argument(
+            "--daemon-url",
+            default=None,
+            help="Optional warm daemon URL (e.g. http://127.0.0.1:8765); default runs in-process.",
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -173,23 +303,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_train.set_defaults(func=_cmd_train)
 
+    p_cls = sub.add_parser(
+        "classify",
+        help="Classify text or JSONL items (alias of predict; supports --daemon-url).",
+    )
+    _add_predict_args(p_cls, daemon=True)
+    p_cls.set_defaults(func=_cmd_predict)
+
     p_pred = sub.add_parser(
         "predict",
         help="Classify text or JSONL items under one or more profiles in a single pass.",
     )
-    p_pred.add_argument("--config", required=True, help="Path to TOML config.")
-    p_pred.add_argument("--classifier", required=True, help="Named classifier.")
-    p_pred.add_argument(
-        "--profile",
-        action="append",
-        default=[],
-        help="Profile name (repeatable, e.g. --profile recall --profile precision).",
-    )
-    p_pred.add_argument("--text", default=None, help="Single inline text to classify.")
-    p_pred.add_argument("--input", default=None, help="Input JSONL path.")
-    p_pred.add_argument("--threshold-low", type=float, default=None, help="CLI override for low.")
-    p_pred.add_argument("--threshold-high", type=float, default=None, help="CLI override for high.")
-    p_pred.add_argument("--no-judge", action="store_true", help="Disable outbound Judge calls.")
+    _add_predict_args(p_pred, daemon=True)
     p_pred.set_defaults(func=_cmd_predict)
 
     p_eval = sub.add_parser("eval", help="Evaluate a classifier across one or more profiles.")
@@ -209,6 +334,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_mon.add_argument("--classifier", default=None, help="Optional classifier name.")
     p_mon.add_argument("--no-gpu", action="store_true", help="Skip GPU probe.")
     p_mon.set_defaults(func=_cmd_monitor)
+
+    p_serve = sub.add_parser(
+        "serve",
+        help="Run the optional local HTTP daemon that shares warm models across callers.",
+    )
+    p_serve.add_argument("--config", required=True, help="Path to TOML config.")
+    p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1).")
+    p_serve.add_argument("--port", type=int, default=8765, help="Bind port (default 8765; 0 = ephemeral).")
+    p_serve.set_defaults(func=_cmd_serve)
+
+    p_loop = sub.add_parser("loop", help="Self-improvement loop commands.")
+    loop_sub = p_loop.add_subparsers(dest="loop_command", required=True)
+    p_run = loop_sub.add_parser(
+        "run", help="Run the five stages: curate, train, calibrate, evaluate, promote."
+    )
+    p_run.add_argument("--config", required=True, help="Path to TOML config.")
+    p_run.add_argument("--classifier", required=True, help="Named classifier.")
+    p_run.add_argument("--input", required=True, help="Labeled JSONL (train pool, or all rows).")
+    p_run.add_argument(
+        "--heldout", default=None, help="Optional explicit held-out JSONL (must be disjoint)."
+    )
+    p_run.add_argument(
+        "--trainer",
+        default="linear_logistic",
+        choices=["linear_logistic", "prototype"],
+        help="Trainer strategy (default linear_logistic).",
+    )
+    p_run.add_argument(
+        "--heldout-fraction", type=float, default=0.25, help="Held-out fraction for group split."
+    )
+    p_run.add_argument("--seed", type=int, default=0, help="Deterministic split seed.")
+    p_run.set_defaults(func=_cmd_loop_run)
+
+    p_rb = loop_sub.add_parser("rollback", help="Roll back to the previously promoted version.")
+    p_rb.add_argument("--config", required=True, help="Path to TOML config.")
+    p_rb.add_argument("--classifier", required=True, help="Named classifier.")
+    p_rb.add_argument("--to-version", default=None, help="Explicit version to roll back to.")
+    p_rb.set_defaults(func=_cmd_loop_rollback)
 
     return parser
 
