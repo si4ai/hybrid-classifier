@@ -1,0 +1,36 @@
+# Calls the shared release-queue workflow in si4ai/.github: a merge queue
+# ruleset "merge queue release/X" appears when release/X is created and is
+# removed after the release folds into main. Needs the secrets
+# RELEASE_RULESET_CLIENT_ID and RELEASE_RULESET_APP_KEY. See docs/release-queue.md
+# in si4ai/.github. create and delete events run from the default branch.
+name: release_queue
+
+on:
+  create:
+  delete:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-queue-${{ github.event.ref || github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release_queue:
+    if: >-
+      (github.event_name != 'pull_request'
+        && github.event.ref_type == 'branch'
+        && startsWith(github.event.ref, 'release/'))
+      || (github.event_name == 'pull_request'
+        && github.event.pull_request.merged == true
+        && startsWith(github.event.pull_request.head.ref, 'release/'))
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/release_queue.yml@01a85e5f5415e6682930eecc1485723719c457df
+    secrets:
+      RELEASE_RULESET_CLIENT_ID: ${{ secrets.RELEASE_RULESET_CLIENT_ID }}
+      RELEASE_RULESET_APP_KEY: ${{ secrets.RELEASE_RULESET_APP_KEY }}

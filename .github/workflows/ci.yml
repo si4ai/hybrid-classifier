@@ -4,7 +4,12 @@ on:
   push:
     branches: ["main", "release/**"]
   pull_request:
+  # main requires ci_gate; the merge queue needs ci on its merge-group commit.
+  merge_group:
   workflow_dispatch:
+  # release.yml calls this workflow at a v* tag, so the ci_gate runs
+  # before anything is built for pypi.
+  workflow_call:
 
 permissions:
   contents: read
