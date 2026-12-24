@@ -1,10 +1,12 @@
-"""Explicit Protocol interfaces for pluggable hybrid-classifier components."""
+"""explicit Protocol interfaces for pluggable hybrid-classifier components."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Iterable, Protocol, Sequence, runtime_checkable
 
+from hybrid_classifier.features.adapter import FeatureAdapter, SignalProvider
+from hybrid_classifier.judge.ledger import BudgetLedger
 from hybrid_classifier.models import (
     Item,
     JudgeRequest,
@@ -17,7 +19,7 @@ from hybrid_classifier.models import (
 
 @runtime_checkable
 class EncoderAdapter(Protocol):
-    """Strategy/Adapter producing dense embeddings for input items."""
+    """strategy/adapter producing dense embeddings for input items."""
 
     encoder_id: str
     revision: str
@@ -34,7 +36,7 @@ class EncoderAdapter(Protocol):
 
 @runtime_checkable
 class FeatureExtractor(Protocol):
-    """Extracts a named feature vector for each item."""
+    """extracts a named feature vector for each item."""
 
     name: str
 
@@ -46,7 +48,7 @@ class FeatureExtractor(Protocol):
 
 @runtime_checkable
 class HeadStrategy(Protocol):
-    """Multi-label scoring head mapping feature vectors to per-label probabilities."""
+    """multi-label scoring head mapping feature vectors to per-label probabilities."""
 
     name: str
     labels: tuple[str, ...]
@@ -68,7 +70,7 @@ class HeadStrategy(Protocol):
 
 @runtime_checkable
 class ThresholdCalibrator(Protocol):
-    """Calibrates raw scores or tunes operating-profile threshold bands."""
+    """calibrates raw scores or tunes operating-profile threshold bands."""
 
     def calibrate_band(
         self,
@@ -80,7 +82,7 @@ class ThresholdCalibrator(Protocol):
 
 @runtime_checkable
 class MinerAdapter(Protocol):
-    """Domain-specific miner yielding candidate items for labeling and retraining."""
+    """domain-specific miner yielding candidate items for labeling and retraining."""
 
     name: str
 
@@ -89,7 +91,7 @@ class MinerAdapter(Protocol):
 
 @runtime_checkable
 class JudgeAdapter(Protocol):
-    """Outbound Judge adapter resolving gray-zone items."""
+    """outbound judge adapter resolving gray-zone items."""
 
     judge_id: str
 
@@ -98,6 +100,20 @@ class JudgeAdapter(Protocol):
 
 @runtime_checkable
 class ResourceMonitor(Protocol):
-    """Samples system resources and identifies the active bottleneck."""
+    """samples system resources and identifies the active bottleneck."""
 
     def snapshot(self, stage: str, classifier: str | None = None) -> ResourceSnapshot: ...
+
+
+__all__ = [
+    "BudgetLedger",
+    "EncoderAdapter",
+    "FeatureAdapter",
+    "FeatureExtractor",
+    "HeadStrategy",
+    "JudgeAdapter",
+    "MinerAdapter",
+    "ResourceMonitor",
+    "SignalProvider",
+    "ThresholdCalibrator",
+]

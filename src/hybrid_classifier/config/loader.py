@@ -1,4 +1,4 @@
-"""TOML configuration loader with preset inheritance and CLI precedence."""
+"""TOML configuration loader with preset inheritance, feature adapters, and CLI precedence."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from hybrid_classifier.config.schema import (
     ClassifierConfig,
     EncoderCacheConfig,
     EncoderConfig,
+    FeatureAdapterConfig,
     HeadConfig,
     JudgeConfig,
     RuntimeConfig,
@@ -88,6 +89,15 @@ def _parse_classifier(
         model_name=str(enc_raw.get("model_name", "")),
     )
 
+    feat_raw = table.get("features", {})
+    features = FeatureAdapterConfig(
+        type=str(feat_raw.get("type", "text")),
+        metadata_fields=tuple(str(x) for x in feat_raw.get("metadata_fields", ())),
+        signal_keys=tuple(str(x) for x in feat_raw.get("signal_keys", ())),
+        include_text=bool(feat_raw.get("include_text", True)),
+        signal_prefix=str(feat_raw.get("signal_prefix", "sig")),
+    )
+
     head_raw = table.get("head", {})
     head = HeadConfig(
         type=str(head_raw.get("type", "linear_logistic")),
@@ -97,6 +107,8 @@ def _parse_classifier(
     )
 
     judge_raw = table.get("judge", {})
+    max_tok_win = judge_raw.get("max_tokens_per_window")
+    max_tok = judge_raw.get("max_tokens")
     judge = JudgeConfig(
         adapter=str(judge_raw.get("adapter", "noop")),
         mode=judge_raw.get("mode", "off"),
@@ -107,6 +119,13 @@ def _parse_classifier(
         endpoint=str(judge_raw.get("endpoint", "")),
         model=str(judge_raw.get("model", "")),
         api_key_env=str(judge_raw.get("api_key_env", "OPENAI_API_KEY")),
+        max_tokens_per_window=None if max_tok_win is None else int(max_tok_win),
+        max_tokens=None if max_tok is None else int(max_tok),
+        lease_ttl_s=float(judge_raw.get("lease_ttl_s", 60.0)),
+        timeout_s=float(judge_raw.get("timeout_s", 30.0)),
+        budget_window=str(judge_raw.get("budget_window", "default")),
+        max_retries=int(judge_raw.get("max_retries", 0)),
+        pricing_table_version=str(judge_raw.get("pricing_table_version", "none")),
     )
 
     return ClassifierConfig(
@@ -116,6 +135,7 @@ def _parse_classifier(
         active_profiles=active_profiles,
         profiles=profiles,
         encoder=encoder,
+        features=features,
         head=head,
         judge=judge,
         preload=bool(table.get("preload", False)),
@@ -127,13 +147,14 @@ def load_config_dict(
     *,
     cli_overrides: dict[str, Any] | None = None,
 ) -> CatalogConfig:
-    """Build and validate a CatalogConfig from a parsed TOML dict plus CLI overrides."""
+    """build and validate a CatalogConfig from a parsed TOML dict plus CLI overrides."""
 
     rt_raw = data.get("runtime", {})
     runtime = RuntimeConfig(
         artifact_dir=str(rt_raw.get("artifact_dir", "artifacts")),
         state_dir=str(rt_raw.get("state_dir", "state")),
         max_workers=int(rt_raw.get("max_workers", 4)),
+        env_id=str(rt_raw.get("env_id", "")),
     )
 
     ec_raw = data.get("encoder_cache", {})
@@ -191,7 +212,7 @@ def load_config(
     *,
     cli_overrides: dict[str, Any] | None = None,
 ) -> CatalogConfig:
-    """Load and validate a TOML config file with optional CLI overrides."""
+    """load and validate a TOML config file with optional CLI overrides."""
 
     raw_bytes = Path(path).read_bytes()
     data = tomllib.loads(raw_bytes.decode("utf-8"))

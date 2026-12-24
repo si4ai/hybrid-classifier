@@ -1,6 +1,19 @@
 """hybrid-classifier: pre-LLM hybrid classifier with multi-classifier and multi-profile support."""
 
 from hybrid_classifier.config import CatalogConfig, ClassifierConfig, load_config, load_config_dict
+from hybrid_classifier.features import (
+    DictSignalAdapter,
+    FeatureAdapter,
+    SignalProvider,
+    TextFeatureAdapter,
+)
+from hybrid_classifier.judge import (
+    BudgetLedger,
+    BudgetSummary,
+    DispatchedLease,
+    LeaseToken,
+    SqliteBudgetLedger,
+)
 from hybrid_classifier.models import (
     EscalationRecord,
     EvalMetrics,
@@ -23,27 +36,36 @@ from hybrid_classifier.runtime import (
     SinglePassScorer,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "ArtifactStore",
+    "BudgetLedger",
+    "BudgetSummary",
     "CatalogConfig",
     "ClassifierCatalog",
     "ClassifierConfig",
     "ClassifierPool",
+    "DictSignalAdapter",
+    "DispatchedLease",
     "EncoderCache",
     "EscalationRecord",
     "EvalMetrics",
+    "FeatureAdapter",
     "Item",
     "JudgeRequest",
     "JudgeVerdict",
+    "LeaseToken",
     "OperatingProfile",
     "PoolRequest",
     "Prediction",
     "ProfileDecision",
     "ResourceSnapshot",
+    "SignalProvider",
     "SinglePassScorer",
+    "SqliteBudgetLedger",
     "SystemResourceMonitor",
+    "TextFeatureAdapter",
     "ThresholdBand",
     "__version__",
     "load_config",

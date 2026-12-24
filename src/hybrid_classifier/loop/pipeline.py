@@ -1,18 +1,4 @@
-"""Five-stage self-improvement pipeline for one classifier, with per-stage telemetry.
-
-Stages, in order:
-  1. curate     disjoint train / held-out split (leak guard)
-  2. train      fit candidate head on train split (pluggable Trainer strategy)
-  3. calibrate  tune recall / balanced / precision bands on train scores
-  4. evaluate   score candidate and incumbent on held-out rows, per profile
-  5. promote    held-out gate; atomic promotion or keep incumbent
-
-Calibration runs before the held-out evaluation (rather than after it) so the gated model is exactly the artifact that would be served (calibrated
-bands included). Calibration still uses only train rows.
-
-Each stage records a ResourceMonitor snapshot and wall time so the real bottleneck per
-stage is visible. One loop per classifier at a time, guarded by the classifier loop lock.
-"""
+"""five-stage self-improvement pipeline for one classifier, with protocol B CAS promotion."""
 
 from __future__ import annotations
 
@@ -36,6 +22,13 @@ from hybrid_classifier.protocols import HeadStrategy, ResourceMonitor
 from hybrid_classifier.runtime.artifacts import ArtifactStore
 from hybrid_classifier.runtime.catalog import ClassifierCatalog, _make_encoder_key
 from hybrid_classifier.runtime.locks import ClassifierLock
+from hybrid_classifier.telemetry.bundles import (
+    SCHEMA_VERSION,
+    RunEnvelope,
+    append_audit_jsonl,
+    canonical_config_hash,
+    default_env_id,
+)
 
 STAGE_ORDER = ("curate", "train", "calibrate", "evaluate", "promote")
 
@@ -65,13 +58,15 @@ class LoopResult:
     incumbent_eval: dict[str, Any] | None = None
     gate: dict[str, Any] | None = None
     telemetry: list[dict[str, Any]] = field(default_factory=list)
+    envelope: dict[str, Any] = field(default_factory=dict)
+    protocol_violations: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 class LoopPipeline:
-    """Runs the five stages for one named classifier."""
+    """runs the five stages for one named classifier using unlocked W1/W2 and CAS W3."""
 
     def __init__(
         self,
@@ -112,9 +107,10 @@ class LoopPipeline:
         self.curate = CurateStage(heldout_fraction=heldout_fraction, seed=seed)
         self.encoder_key = _make_encoder_key(self.spec.encoder)
         self.store = ArtifactStore(catalog.config.runtime.artifact_dir, classifier)
-        self.promotions = PromotionStore(self.store)
         self.lock = ClassifierLock(catalog.config.runtime.state_dir, classifier)
-        self.audit_path = Path(catalog.config.runtime.state_dir) / classifier / "audit.jsonl"
+        self.promotions = PromotionStore(self.store, lock=self.lock)
+        self.state_dir = Path(catalog.config.runtime.state_dir) / classifier
+        self.audit_path = self.state_dir / "audit.jsonl"
         self._telemetry: list[StageTelemetry] = []
 
     def _record(self, stage: str, started: float) -> None:
@@ -136,15 +132,18 @@ class LoopPipeline:
             )
 
     def _incumbent(self) -> tuple[str | None, HeadStrategy | None, dict[str, OperatingProfile] | None]:
-        version = self.store.current_version()
+        version = self.store.read_current_target()
         if version is None:
             return None, None, None
-        _, head, profiles = self.store.load_current()
+        _, head, profiles = self.store.load_version_verified(version)
         return version, head, profiles
 
     def _audit(self, result: LoopResult) -> None:
-        self.audit_path.parent.mkdir(parents=True, exist_ok=True)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
         record = {
+            "schema_version": SCHEMA_VERSION,
+            "env_id": result.envelope.get("env_id", default_env_id()),
+            "config_hash": result.envelope.get("config_hash", ""),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "run_id": result.run_id,
             "classifier": result.classifier,
@@ -154,6 +153,9 @@ class LoopPipeline:
             "gate": result.gate,
             "split_manifest_hash": result.split.get("manifest_hash"),
         }
+        # Per-run/per-process strict JSONL audit file.
+        append_audit_jsonl(self.state_dir / "audit", record, run_id=result.run_id)
+        # Keep legacy state/<classifier>/audit.jsonl append for backward compatibility.
         with self.audit_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, sort_keys=True) + "\n")
 
@@ -166,111 +168,120 @@ class LoopPipeline:
         self._telemetry = []
         profile_names = tuple(self.spec.active_profiles) or tuple(self.spec.profiles)
         gate_profile = self.spec.default_profile
+        envelope = RunEnvelope(
+            env_id=self.catalog.config.runtime.env_id or default_env_id(),
+            config_hash=canonical_config_hash(self.catalog.config.to_canonical_dict()),
+            judge_model_id=self.spec.judge.model or self.spec.judge.adapter,
+            pricing_table_version=self.spec.judge.pricing_table_version,
+            run_id=run_id,
+        )
 
-        with self.lock.acquire():
-            self._ensure_encoder()
+        # W1: record baseline_version before unlocked staging/gating.
+        baseline_version = self.store.read_current_target()
+        self._ensure_encoder()
 
-            # Stage 1: curate.
-            t0 = time.perf_counter()
-            split: CuratedSplit = self.curate.run(self.classifier, rows, heldout_rows)
-            self._record("curate", t0)
+        # Stage 1: curate.
+        t0 = time.perf_counter()
+        split: CuratedSplit = self.curate.run(self.classifier, rows, heldout_rows)
+        self._record("curate", t0)
 
-            # Stage 2: train on the train split only.
-            t0 = time.perf_counter()
-            vectors = self.catalog.encoder_cache.encode_items(
-                self.encoder_key, [r.item for r in split.train]
-            )
-            head = self.trainer.fit(
-                vectors, [list(r.labels) for r in split.train], self.spec.labels
-            )
-            self._record("train", t0)
+        # Stage 2: train on the train split only.
+        t0 = time.perf_counter()
+        vectors = self.catalog.encoder_cache.encode_items(
+            self.encoder_key, [r.item for r in split.train]
+        )
+        head = self.trainer.fit(
+            vectors, [list(r.labels) for r in split.train], self.spec.labels
+        )
+        self._record("train", t0)
 
-            # Stage 3: calibrate profiles on train scores only.
-            t0 = time.perf_counter()
-            calibrator = CalibrateStage(
-                encoder_key=self.encoder_key,
-                encoder_cache=self.catalog.encoder_cache,
-                presets=self.catalog.config.presets,
-            )
-            tuned, calibration = calibrator.run(head, self.spec.profiles, split.train)
-            self._record("calibrate", t0)
+        # Stage 3: calibrate profiles on train scores only.
+        t0 = time.perf_counter()
+        calibrator = CalibrateStage(
+            encoder_key=self.encoder_key,
+            encoder_cache=self.catalog.encoder_cache,
+            presets=self.catalog.config.presets,
+        )
+        tuned, calibration = calibrator.run(head, self.spec.profiles, split.train)
+        self._record("calibrate", t0)
 
-            # Stage 4: held-out evaluation of candidate and incumbent.
-            t0 = time.perf_counter()
-            evaluator = HeldoutEvaluator(
-                classifier=self.classifier,
-                encoder_key=self.encoder_key,
-                encoder_cache=self.catalog.encoder_cache,
-                labels=self.spec.labels,
+        # Stage 4: held-out evaluation of candidate and incumbent.
+        t0 = time.perf_counter()
+        evaluator = HeldoutEvaluator(
+            classifier=self.classifier,
+            encoder_key=self.encoder_key,
+            encoder_cache=self.catalog.encoder_cache,
+            labels=self.spec.labels,
+        )
+        candidate_eval = evaluator.evaluate(
+            head, tuned, split.heldout, profile_names, model="candidate"
+        )
+        inc_version, inc_head, inc_profiles = self._incumbent()
+        incumbent_eval: HeldoutEvaluation | None = None
+        if inc_head is not None and inc_profiles is not None:
+            inc_names = tuple(p for p in profile_names if p in inc_profiles) or tuple(
+                inc_profiles
             )
-            candidate_eval = evaluator.evaluate(
-                head, tuned, split.heldout, profile_names, model="candidate"
+            incumbent_eval = evaluator.evaluate(
+                inc_head, inc_profiles, split.heldout, inc_names, model="incumbent"
             )
-            inc_version, inc_head, inc_profiles = self._incumbent()
-            incumbent_eval: HeldoutEvaluation | None = None
-            if inc_head is not None and inc_profiles is not None:
-                inc_names = tuple(p for p in profile_names if p in inc_profiles) or tuple(
-                    inc_profiles
-                )
-                incumbent_eval = evaluator.evaluate(
-                    inc_head, inc_profiles, split.heldout, inc_names, model="incumbent"
-                )
-            self._record("evaluate", t0)
+        self._record("evaluate", t0)
 
-            # Stage 5: gate, then atomic promotion or keep incumbent.
-            t0 = time.perf_counter()
-            decision: GateDecision = self.gate.decide(
-                gate_profile=gate_profile,
-                candidate=candidate_eval,
-                incumbent=incumbent_eval,
-                disjoint=True,
-            )
-            candidate_version = self.promotions.save_candidate(
-                head,
-                tuned,
-                manifest_extra={
-                    "trainer": self.trainer.name,
-                    "loop_run_id": run_id,
-                    "split_manifest_hash": split.manifest_hash,
-                    "train_items": len(split.train),
-                    "heldout_items": len(split.heldout),
-                    "gate": decision.to_dict(),
-                },
-            )
-            if decision.promote:
-                self.promotions.promote(candidate_version)
-                outcome = "promote"
-            else:
-                outcome = "reject"
-            self.catalog.reload(self.classifier) if candidate_version else None
-            self._record("promote", t0)
+        # Stage 5: gate, staged publish, then CAS promotion under lock.
+        t0 = time.perf_counter()
+        decision: GateDecision = self.gate.decide(
+            gate_profile=gate_profile,
+            candidate=candidate_eval,
+            incumbent=incumbent_eval,
+            disjoint=True,
+        )
+        candidate_version = self.promotions.save_candidate(
+            head,
+            tuned,
+            manifest_extra={
+                "trainer": self.trainer.name,
+                "loop_run_id": run_id,
+                "split_manifest_hash": split.manifest_hash,
+                "train_items": len(split.train),
+                "heldout_items": len(split.heldout),
+                "gate": decision.to_dict(),
+            },
+        )
+        if decision.promote:
+            self.promotions.promote(candidate_version, baseline_version=baseline_version)
+            outcome = "promote"
+        else:
+            outcome = "reject"
+        self.catalog.reload(self.classifier) if candidate_version else None
+        self._record("promote", t0)
 
-            result = LoopResult(
-                run_id=run_id,
-                classifier=self.classifier,
-                decision=outcome,
-                candidate_version=candidate_version,
-                incumbent_version=inc_version,
-                current_version=self.store.current_version(),
-                trainer=self.trainer.name,
-                split={
-                    "method": split.split_method,
-                    "train_items": len(split.train),
-                    "heldout_items": len(split.heldout),
-                    "dropped_duplicates": split.dropped_duplicates,
-                    "manifest_hash": split.manifest_hash,
-                },
-                calibration={k: v.to_dict() for k, v in calibration.items()},
-                candidate_eval=candidate_eval.to_dict(),
-                incumbent_eval=incumbent_eval.to_dict() if incumbent_eval else None,
-                gate=decision.to_dict(),
-                telemetry=[t.to_dict() for t in self._telemetry],
-            )
-            self._audit(result)
-            return result
+        result = LoopResult(
+            run_id=run_id,
+            classifier=self.classifier,
+            decision=outcome,
+            candidate_version=candidate_version,
+            incumbent_version=inc_version,
+            current_version=self.store.current_version(),
+            trainer=self.trainer.name,
+            split={
+                "method": split.split_method,
+                "train_items": len(split.train),
+                "heldout_items": len(split.heldout),
+                "dropped_duplicates": split.dropped_duplicates,
+                "manifest_hash": split.manifest_hash,
+            },
+            calibration={k: v.to_dict() for k, v in calibration.items()},
+            candidate_eval=candidate_eval.to_dict(),
+            incumbent_eval=incumbent_eval.to_dict() if incumbent_eval else None,
+            gate=decision.to_dict(),
+            telemetry=[t.to_dict() for t in self._telemetry],
+            envelope=envelope.to_dict(),
+            protocol_violations=self.promotions.violations.snapshot(),
+        )
+        self._audit(result)
+        return result
 
     def rollback(self, target_version: str | None = None) -> str:
-        with self.lock.acquire():
-            target = self.promotions.rollback(target_version)
-            self.catalog.reload(self.classifier)
-            return target
+        target = self.promotions.rollback(target_version)
+        self.catalog.reload(self.classifier)
+        return target

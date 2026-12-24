@@ -26,9 +26,10 @@ PATH_CLASSIFY = "/classify"
 class ProtocolError(ValueError):
     """Raised when a request body does not match the daemon protocol."""
 
-    def __init__(self, message: str, *, status: int = 400) -> None:
+    def __init__(self, message: str, *, status: int = 400, code: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 @dataclass(frozen=True)

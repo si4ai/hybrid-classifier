@@ -1,14 +1,27 @@
-"""Single-pass multi-profile scorer with deduplicated Judge escalation."""
+"""single-pass multi-profile scorer with protocol A budget ledger and honest savings."""
 
 from __future__ import annotations
 
 from typing import Mapping, Sequence
+import uuid
 
 from hybrid_classifier.calibration.temperature import TemperatureCalibrator
+from hybrid_classifier.features.adapter import FeatureAdapter
+from hybrid_classifier.judge.ledger import (
+    AlreadyDispatched,
+    AlreadyTerminal,
+    BudgetDenied,
+    BudgetLedger,
+    LeaseLost,
+    compute_call_id,
+    estimate_prompt_tokens,
+)
+from hybrid_classifier.judges.base import ManagedJudgeBase, PostSendError, PreSendError
 from hybrid_classifier.models import (
     DecisionKind,
     EscalationMode,
     EscalationRecord,
+    EscalationStatus,
     EvalMetrics,
     Item,
     JudgeRequest,
@@ -23,7 +36,7 @@ from hybrid_classifier.runtime.encoder_cache import EncoderCache, EncoderKey
 
 
 class SinglePassScorer:
-    """Scores items once and evaluates N operating profiles concurrently without re-embedding."""
+    """scores items once and evaluates N operating profiles concurrently without re-embedding."""
 
     def __init__(
         self,
@@ -36,9 +49,14 @@ class SinglePassScorer:
         default_profile: str,
         judge: JudgeAdapter | None = None,
         budget: JudgeBudget | None = None,
+        ledger: BudgetLedger | None = None,
+        feature_adapter: FeatureAdapter | None = None,
         escalation_mode: EscalationMode = "off",
         calibrator: TemperatureCalibrator | None = None,
         artifact_version: str = "unversioned",
+        max_tokens: int | None = None,
+        max_retries: int = 0,
+        run_id: str | None = None,
     ) -> None:
         self.classifier = classifier
         self.encoder_key = encoder_key
@@ -48,9 +66,70 @@ class SinglePassScorer:
         self.default_profile = default_profile
         self.judge = judge
         self.budget = budget or JudgeBudget()
+        self.ledger = ledger
+        self.feature_adapter = feature_adapter
         self.escalation_mode = escalation_mode
         self.calibrator = calibrator
         self.artifact_version = artifact_version
+        self.max_tokens = max_tokens
+        self.max_retries = max(0, int(max_retries))
+        self.run_id = run_id or uuid.uuid4().hex[:12]
+
+    def _dispatch_with_ledger(
+        self,
+        item_req: JudgeRequest,
+        *,
+        run_id: str,
+    ) -> tuple[bool, JudgeVerdict | None, EscalationStatus]:
+        assert self.ledger is not None
+        assert isinstance(self.judge, ManagedJudgeBase)
+        prompt_text = (
+            self.judge.build_prompt(item_req)
+            if hasattr(self.judge, "build_prompt")
+            else item_req.text
+        )
+        call_id = compute_call_id(self.classifier, run_id, item_req.item_id, prompt_text)
+        worst_case = estimate_prompt_tokens(prompt_text) + (self.max_tokens or 0)
+
+        for attempt in range(1, self.max_retries + 2):
+            res = self.ledger.reserve(call_id, attempt, worst_case)
+            if isinstance(res, BudgetDenied):
+                return False, None, "unescalated:budget"
+            if isinstance(res, (AlreadyDispatched, AlreadyTerminal)):
+                continue
+
+            with self.budget.semaphore:
+                claimed = self.ledger.mark_dispatched(res.reservation_id)
+                if isinstance(claimed, (AlreadyDispatched, LeaseLost)):
+                    continue
+                try:
+                    disp = self.judge.send(item_req, lease=claimed, ledger=self.ledger)
+                except PreSendError as exc:
+                    self.ledger.settle_error(call_id, attempt, exc.outcome)
+                    if attempt <= self.max_retries:
+                        continue
+                    return True, None, "unescalated:error"
+                except PostSendError as exc:
+                    self.ledger.settle_error(
+                        call_id,
+                        attempt,
+                        exc.outcome,
+                        actual_tokens=exc.actual_tokens,
+                    )
+                    if exc.outcome in {"http_5xx", "timeout_post_send"} and attempt <= self.max_retries:
+                        continue
+                    return True, None, "unescalated:error"
+                else:
+                    self.ledger.settle_success(
+                        call_id,
+                        attempt,
+                        disp.actual_tokens if disp.tokens_known else None,
+                    )
+                    if disp.verdicts:
+                        return True, disp.verdicts[0], "judged"
+                    return True, None, "unescalated:no_verdict"
+
+        return False, None, "unescalated:error"
 
     def score_items(
         self,
@@ -66,7 +145,12 @@ class SinglePassScorer:
             if p_name not in self.profiles:
                 raise KeyError(f"Unknown profile {p_name!r} for classifier {self.classifier!r}")
 
-        vectors = self.encoder_cache.encode_items(self.encoder_key, items)
+        adapted_items = (
+            self.feature_adapter.adapt_items(items)
+            if self.feature_adapter is not None
+            else list(items)
+        )
+        vectors = self.encoder_cache.encode_items(self.encoder_key, adapted_items)
         raw_scores = self.head.predict_scores(vectors)
         score_rows = (
             self.calibrator.transform(raw_scores) if self.calibrator is not None else raw_scores
@@ -102,23 +186,21 @@ class SinglePassScorer:
             if gray_labels_union:
                 gray_union_by_idx[idx] = (tuple(escalating_profiles), tuple(gray_labels_union))
 
-        # Deduplicated Judge escalation: at most ONE JudgeRequest per item even if N profiles escalated it.
-        verdicts_by_item: dict[str, JudgeVerdict] = {}
-        judge_called_ids: set[str] = set()
-        if (
-            allow_judge
-            and self.judge is not None
-            and self.escalation_mode != "off"
-            and gray_union_by_idx
-        ):
-            judge_requests: list[JudgeRequest] = []
-            for idx, (esc_profiles, gray_labels) in gray_union_by_idx.items():
-                if not self.budget.try_consume(1):
-                    break
-                item = items[idx]
-                judge_called_ids.add(item.id)
-                judge_requests.append(
-                    JudgeRequest(
+        # Second pass: deduplicated Judge escalation across profiles.
+        verdicts_by_item_id: dict[str, JudgeVerdict] = {}
+        judge_called_indices: set[int] = set()
+        escalation_status_by_idx: dict[int, EscalationStatus] = {}
+        judge_enabled = allow_judge and self.escalation_mode != "off" and self.judge is not None
+
+        if judge_enabled and gray_union_by_idx:
+            if isinstance(self.judge, ManagedJudgeBase) and self.ledger is not None:
+                budget_exhausted = False
+                for idx, (esc_profiles, gray_labels) in gray_union_by_idx.items():
+                    if budget_exhausted:
+                        escalation_status_by_idx[idx] = "unescalated:budget"
+                        continue
+                    item = adapted_items[idx]
+                    jreq = JudgeRequest(
                         classifier=self.classifier,
                         item_id=item.id,
                         text=item.text,
@@ -127,50 +209,93 @@ class SinglePassScorer:
                         profiles=esc_profiles,
                         metadata=dict(item.metadata),
                     )
-                )
-            if judge_requests:
-                with self.budget.semaphore:
-                    returned = self.judge.judge(judge_requests)
-                for verdict in returned:
-                    verdicts_by_item[verdict.item_id] = verdict
+                    called, verdict, status = self._dispatch_with_ledger(
+                        jreq, run_id=self.run_id
+                    )
+                    escalation_status_by_idx[idx] = status
+                    if called:
+                        judge_called_indices.add(idx)
+                    if verdict is not None:
+                        verdicts_by_item_id[verdict.item_id] = verdict
+                    if status == "unescalated:budget":
+                        budget_exhausted = True
+            else:
+                judge_requests: list[JudgeRequest] = []
+                request_indices: list[int] = []
+                budget_exhausted = False
+                for idx, (esc_profiles, gray_labels) in gray_union_by_idx.items():
+                    if budget_exhausted or not self.budget.try_consume(1):
+                        budget_exhausted = True
+                        escalation_status_by_idx[idx] = "unescalated:budget"
+                        continue
+                    item = adapted_items[idx]
+                    judge_requests.append(
+                        JudgeRequest(
+                            classifier=self.classifier,
+                            item_id=item.id,
+                            text=item.text,
+                            candidate_labels=gray_labels,
+                            scores=dict(score_rows[idx]),
+                            profiles=esc_profiles,
+                            metadata=dict(item.metadata),
+                        )
+                    )
+                    request_indices.append(idx)
+                if judge_requests and self.judge is not None:
+                    with self.budget.semaphore:
+                        verdicts = self.judge.judge(judge_requests)
+                    for idx in request_indices:
+                        judge_called_indices.add(idx)
+                    for verdict in verdicts:
+                        verdicts_by_item_id[verdict.item_id] = verdict
+                    for idx in request_indices:
+                        if items[idx].id in verdicts_by_item_id:
+                            escalation_status_by_idx[idx] = "judged"
+                        else:
+                            escalation_status_by_idx[idx] = "unescalated:no_verdict"
+        else:
+            for idx in gray_union_by_idx:
+                escalation_status_by_idx[idx] = "unescalated:judge_off"
 
-        # Second pass: finalize per-profile decisions using shared verdict or profile fallback.
+        # Third pass: assemble per-profile decisions and audit records.
         predictions: list[Prediction] = []
         for idx, item in enumerate(items):
             row_scores = score_rows[idx]
-            verdict = verdicts_by_item.get(item.id)
+            verdict = verdicts_by_item_id.get(item.id)
             by_profile: dict[str, ProfileDecision] = {}
+            any_fallback = False
 
             for p_name in requested:
                 prof = self.profiles[p_name]
                 dec_map = dict(local_decisions[idx][p_name])
-                gray_labels = tuple(lbl for lbl, d in dec_map.items() if d == "gray")
-                escalated = bool(gray_labels)
+                prof_gray = tuple(lbl for lbl, d in dec_map.items() if d == "gray")
 
-                if gray_labels:
+                if prof_gray:
                     if verdict is not None:
-                        v_acc = set(verdict.accepted_labels)
-                        v_rej = set(verdict.rejected_labels)
-                        for lbl in gray_labels:
-                            if lbl in v_acc:
+                        accepted_set = set(verdict.accepted_labels)
+                        rejected_set = set(verdict.rejected_labels)
+                        for lbl in prof_gray:
+                            if lbl in accepted_set:
                                 dec_map[lbl] = "accept"
-                            elif lbl in v_rej:
+                            elif lbl in rejected_set:
                                 dec_map[lbl] = "reject"
                             else:
                                 dec_map[lbl] = prof.gray_fallback
+                                any_fallback = True
                     else:
-                        for lbl in gray_labels:
+                        for lbl in prof_gray:
                             dec_map[lbl] = prof.gray_fallback
+                            any_fallback = True
 
-                accepted = tuple(lbl for lbl, d in dec_map.items() if d == "accept")
+                accepted_labels = tuple(lbl for lbl, d in dec_map.items() if d == "accept")
                 by_profile[p_name] = ProfileDecision(
                     profile=p_name,
                     preset=prof.preset,
-                    accepted_labels=accepted,
+                    accepted_labels=accepted_labels,
                     decisions=dec_map,
-                    gray_labels=gray_labels,
-                    escalated=escalated,
-                    verdict=verdict if escalated else None,
+                    gray_labels=prof_gray,
+                    escalated=bool(prof_gray),
+                    verdict=verdict if prof_gray else None,
                 )
 
             escalations: tuple[EscalationRecord, ...] = ()
@@ -183,9 +308,12 @@ class SinglePassScorer:
                         profiles=esc_profiles,
                         gray_labels=gray_labels,
                         scores=dict(row_scores),
-                        judge_called=item.id in judge_called_ids,
+                        judge_called=idx in judge_called_indices,
                         verdict=verdict,
-                        fallback_applied=verdict is None,
+                        fallback_applied=any_fallback,
+                        escalation_status=escalation_status_by_idx.get(
+                            idx, "unescalated:no_verdict"
+                        ),
                     ),
                 )
 
@@ -210,19 +338,32 @@ def compute_eval_metrics(
     predictions: Sequence[Prediction],
     gold_labels: Sequence[Sequence[str]],
 ) -> EvalMetrics:
-    """Compute precision, recall, micro/macro F1, zero-F1 count, and escalation rate."""
+    """compute precision, recall, F1, and honest local-resolution / budget-unescalated figures."""
 
     if len(predictions) != len(gold_labels):
         raise ValueError("predictions and gold_labels must have equal length")
-    tp_total = fp_total = fn_total = 0
+
     per_label: dict[str, dict[str, float]] = {}
+    tp_total = 0
+    fp_total = 0
+    fn_total = 0
+
     escalated_items = 0
     judge_calls = 0
+    budget_unescalated = 0
+    resolved_locally = 0
 
     for pred in predictions:
-        pdec = pred.for_profile(profile)
-        if pdec.escalated:
+        p_dec = pred.for_profile(profile)
+        is_budget_denied = any(
+            e.escalation_status == "unescalated:budget" for e in pred.escalations
+        )
+        if is_budget_denied:
+            budget_unescalated += 1
+        if p_dec.escalated:
             escalated_items += 1
+        elif not is_budget_denied:
+            resolved_locally += 1
         if any(e.judge_called for e in pred.escalations):
             judge_calls += 1
 
@@ -269,7 +410,10 @@ def compute_eval_metrics(
         else 0.0
     )
     macro_f1 = (macro_sum / supported_count) if supported_count > 0 else 0.0
-    esc_rate = (escalated_items / len(predictions)) if predictions else 0.0
+    total = len(predictions)
+    esc_rate = (escalated_items / total) if total else 0.0
+    budget_rate = (budget_unescalated / total) if total else 0.0
+    resolved_locally_pct = (100.0 * resolved_locally / total) if total else 0.0
 
     return EvalMetrics(
         classifier=classifier,
@@ -282,4 +426,7 @@ def compute_eval_metrics(
         per_label=per_label,
         escalation_rate=round(esc_rate, 4),
         judge_calls=judge_calls,
+        budget_unescalated_count=budget_unescalated,
+        budget_unescalated_rate=round(budget_rate, 4),
+        resolved_locally_pct=round(resolved_locally_pct, 2),
     )
