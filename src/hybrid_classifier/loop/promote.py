@@ -1,31 +1,25 @@
-"""Stage 5: held-out promotion gate, atomic versioned promotion, and rollback.
-
-Gate (all must hold on held-out data, for the gate profile, usually the default profile):
-- Floor: a recall-preset profile must meet its precision floor; a precision-preset profile
-  must meet its recall floor; a balanced profile must have micro F1 >= min_balanced_f1.
-- Improvement or floor: with an incumbent, the candidate's profile objective (recall for
-  recall presets, precision for precision presets, micro F1 for balanced) must be at least
-  the incumbent's minus tolerance. With no incumbent, meeting the floor is enough.
-- No regression: under every active profile, micro F1 may not drop by more than tolerance.
-- Disjointness: the split manifest passed the stage 1 leak check.
-
-Rejected candidates are written as immutable version directories but never become
-"current", so serving is unaffected. Promotion history is recorded in
-artifacts/<classifier>/promotions.json so rollback returns to the previously promoted
-version, skipping rejected candidates.
-"""
+"""stage 5: held-out promotion gate, protocol B atomic swap, and crash-safe rollback."""
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import json
-import os
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from hybrid_classifier.loop.evaluate import HeldoutEvaluation
 from hybrid_classifier.models import OperatingProfile
 from hybrid_classifier.protocols import HeadStrategy
 from hybrid_classifier.runtime.artifacts import ArtifactStore
+from hybrid_classifier.runtime.locks import ClassifierLock
+from hybrid_classifier.telemetry.bundles import atomic_write_text
+from hybrid_classifier.telemetry.trace import TransitionTracer
+from hybrid_classifier.telemetry.violations import (
+    StaleBaselineError,
+    ViolationRegistry,
+)
+
+_UNSET: Any = object()
 
 
 @dataclass(frozen=True)
@@ -61,7 +55,7 @@ def _objective(preset: str, ev: Any) -> tuple[str, float]:
 
 
 class PromotionGate:
-    """Decides promote/reject from held-out candidate and incumbent evaluations."""
+    """decides promote/reject from held-out candidate and incumbent evaluations."""
 
     def __init__(
         self,
@@ -153,29 +147,140 @@ class PromotionGate:
 
 
 class PromotionStore:
-    """Versioned candidate writes, atomic promotion, and history-aware rollback."""
+    """protocol B versioned staging, CAS promotion, and crash-safe rollback."""
 
-    def __init__(self, store: ArtifactStore) -> None:
+    def __init__(
+        self,
+        store: ArtifactStore,
+        *,
+        lock: ClassifierLock | None = None,
+        tracer: TransitionTracer | None = None,
+        violations: ViolationRegistry | None = None,
+    ) -> None:
         self.store = store
         self.history_path = store.root / "promotions.json"
+        self.lock = lock
+        self.tracer = tracer or TransitionTracer()
+        self.violations = violations or ViolationRegistry()
+        self.last_cleaned_temps: int = 0
+
+    def _lock_ctx(self) -> Any:
+        if self.lock is not None:
+            return self.lock.acquire()
+        return nullcontext()
+
+    def _read_state(self) -> tuple[list[str], int]:
+        if self.history_path.exists():
+            raw_text = self.history_path.read_text(encoding="utf-8")
+            data = json.loads(raw_text)
+            if not isinstance(data, dict) or not isinstance(data.get("history"), list):
+                raise ValueError(
+                    f"corrupt promotions.json at {self.history_path}: expected object with history list"
+                )
+            history = [str(v) for v in data["history"]]
+            seq = int(data.get("seq", 0))
+            return history, seq
+        current = self.store.read_current_target()
+        return ([current] if current is not None else []), 0
+
+    def _write_state(self, history: Sequence[str], seq: int) -> None:
+        self.store.root.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({"history": list(history), "seq": int(seq)}, indent=2, sort_keys=True) + "\n"
+        atomic_write_text(self.history_path, payload)
 
     def _read_history(self) -> list[str]:
-        if self.history_path.exists():
-            data = json.loads(self.history_path.read_text(encoding="utf-8"))
-            return [str(v) for v in data.get("history", [])]
-        current = self.store.current_version()
-        return [current] if current is not None else []
+        history, _ = self._read_state()
+        return history
 
     def _write_history(self, history: Sequence[str]) -> None:
-        self.store.root.mkdir(parents=True, exist_ok=True)
-        tmp = self.history_path.with_name(f".promotions.tmp.{os.getpid()}")
-        tmp.write_text(
-            json.dumps({"history": list(history)}, indent=2) + "\n", encoding="utf-8"
-        )
-        os.replace(tmp, self.history_path)
+        _, seq = self._read_state()
+        self._write_state(history, seq + 1)
 
-    def history(self) -> list[str]:
-        return self._read_history()
+    def _emit_b(
+        self,
+        *,
+        seq: int,
+        op: str,
+        version: str | None,
+        current_before: str | None,
+        current_after: str | None,
+        history_before: Sequence[str],
+        history_after: Sequence[str],
+        result: str,
+        actor: str = "writer",
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        if not self.tracer.enabled:
+            return
+        self.tracer.emit(
+            seq=seq,
+            protocol="B",
+            actor=actor,
+            op=op,
+            key={
+                "classifier": self.store.classifier,
+                "version": version,
+                "current_before": current_before,
+                "current_after": current_after,
+            },
+            state_before={"current": current_before, "history": list(history_before)},
+            state_after={"current": current_after, "history": list(history_after)},
+            result=result,
+            extra=extra,
+        )
+
+    def _reconcile_unlocked(self, *, keep_temps: set[str] | None = None) -> tuple[list[str], int]:
+        """W7 crash reconciliation (caller must hold writer lock)."""
+
+        self.last_cleaned_temps = self.store.cleanup_temp_files(keep=keep_temps)
+        history, seq = self._read_state()
+        current = self.store.read_current_target()
+        if current is None:
+            return history, seq
+        promoted = self.promoted_versions()
+        if current not in promoted:
+            self.violations.record("rejected_version_active")
+            return history, seq
+
+        if current in history:
+            last_idx = len(history) - 1 - history[::-1].index(current)
+            new_history = history[: last_idx + 1]
+        else:
+            new_history = list(history) + [current]
+
+        if new_history != history:
+            seq += 1
+            self._write_state(new_history, seq)
+            self._emit_b(
+                seq=seq,
+                op="RECONCILE",
+                version=current,
+                current_before=current,
+                current_after=current,
+                history_before=history,
+                history_after=new_history,
+                result="reconciled",
+            )
+            return new_history, seq
+        return history, seq
+
+    def reconcile_history(self) -> list[str]:
+        """run W7 crash reconciliation under the writer lock."""
+
+        with self._lock_ctx():
+            history, _ = self._reconcile_unlocked()
+            return history
+
+    def current_promoted_check(self) -> bool:
+        """verify readlink(current) is absent or in promoted_versions()."""
+
+        current = self.store.read_current_target()
+        if current is None:
+            return True
+        ok = current in self.promoted_versions()
+        if not ok:
+            self.violations.record("rejected_version_active")
+        return ok
 
     def save_candidate(
         self,
@@ -184,68 +289,159 @@ class PromotionStore:
         *,
         manifest_extra: Mapping[str, Any] | None = None,
     ) -> str:
-        """Write a new immutable version without changing the current pointer."""
+        """W1+W2: stage candidate in .staging and publish vNNNN without touching current."""
 
-        previous = self.store.current_version()
-        version = self.store.save_and_promote(head, profiles, manifest_extra=dict(manifest_extra or {}))
-        if previous is not None:
-            self.store._swap_current(previous)
-        else:
-            # First ever version: save_and_promote made it current; undo until the gate decides.
-            if self.store.current_link.is_symlink() or self.store.current_link.exists():
-                self.store.current_link.unlink()
-        return version
+        staging_dir, file_hashes = self.store.stage_version(head, profiles)
+        gate_info = (manifest_extra or {}).get("gate")
+        gate_passed = True
+        if isinstance(gate_info, Mapping) and gate_info.get("promote") is False:
+            gate_passed = False
+        status = "promoted-candidate" if gate_passed else "rejected"
 
-    def promote(self, version: str) -> None:
-        history = self._read_history()
-        self.store._swap_current(version)
-        if not history or history[-1] != version:
-            history.append(version)
-        self._write_history(history)
+        with self._lock_ctx():
+            history, seq = self._reconcile_unlocked(keep_temps={staging_dir.name})
+            current = self.store.read_current_target()
+            version = self.store.publish_staged(
+                staging_dir,
+                head,
+                profiles,
+                file_hashes,
+                status=status,
+                manifest_extra=manifest_extra,
+            )
+            seq += 1
+            self._write_state(history, seq)
+            self._emit_b(
+                seq=seq,
+                op="STAGE_PUBLISH",
+                version=version,
+                current_before=current,
+                current_after=current,
+                history_before=history,
+                history_after=history,
+                result=status,
+                extra={"gate_passed": gate_passed},
+            )
+            return version
+
+    def promote(
+        self,
+        version: str,
+        *,
+        baseline_version: str | None = _UNSET,
+        _after_swap_hook: Callable[[], None] | None = None,
+    ) -> None:
+        """W3: verify manifest/gate and baseline CAS under lock, swap current, update history."""
+
+        with self._lock_ctx():
+            history, seq = self._reconcile_unlocked()
+            current_before = self.store.read_current_target()
+
+            manifest = self.store.verify_version(version)
+            gate = manifest.get("gate")
+            if manifest.get("status") == "rejected" or (
+                isinstance(gate, Mapping) and gate.get("promote") is False
+            ):
+                raise ValueError(
+                    f"Cannot promote {version!r}: gate rejected candidate cannot become current"
+                )
+
+            if baseline_version is not _UNSET and current_before != baseline_version:
+                raise StaleBaselineError(baseline_version, current_before)
+
+            self.store._swap_current(version)
+            if _after_swap_hook is not None:
+                _after_swap_hook()
+
+            new_history = list(history)
+            if not new_history or new_history[-1] != version:
+                new_history.append(version)
+            seq += 1
+            self._write_state(new_history, seq)
+            self._emit_b(
+                seq=seq,
+                op="PROMOTE",
+                version=version,
+                current_before=current_before,
+                current_after=version,
+                history_before=history,
+                history_after=new_history,
+                result="promoted",
+                extra={"baseline_version": None if baseline_version is _UNSET else baseline_version},
+            )
+            self.current_promoted_check()
+
+    def train_publish(
+        self,
+        head: HeadStrategy,
+        profiles: Mapping[str, OperatingProfile],
+        *,
+        manifest_extra: Mapping[str, Any] | None = None,
+    ) -> str:
+        """W6: stage, publish non-loop train version, swap current, and record in history."""
+
+        staging_dir, file_hashes = self.store.stage_version(head, profiles)
+        with self._lock_ctx():
+            history, seq = self._reconcile_unlocked(keep_temps={staging_dir.name})
+            current_before = self.store.read_current_target()
+            version = self.store.publish_staged(
+                staging_dir,
+                head,
+                profiles,
+                file_hashes,
+                status="promoted",
+                manifest_extra=manifest_extra,
+            )
+            self.store._swap_current(version)
+            new_history = list(history)
+            if not new_history or new_history[-1] != version:
+                new_history.append(version)
+            seq += 1
+            self._write_state(new_history, seq)
+            self._emit_b(
+                seq=seq,
+                op="TRAIN_PUBLISH",
+                version=version,
+                current_before=current_before,
+                current_after=version,
+                history_before=history,
+                history_after=new_history,
+                result="promoted",
+            )
+            self.current_promoted_check()
+            return version
+
+    def history(self) -> list[str]:
+        return self._read_history()
 
     def _manifest(self, version: str) -> dict[str, Any]:
-        manifest = self.store.root / version / "manifest.json"
-        if not manifest.is_file():
+        path = self.store.root / version / "manifest.json"
+        if not path.exists():
             return {}
         try:
-            data = json.loads(manifest.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _gate_promote(self, version: str) -> bool | None:
-        """The loop gate decision in a version manifest (None when the version has no gate)."""
-
-        gate = self._manifest(version).get("gate")
-        if isinstance(gate, dict) and "promote" in gate:
-            return bool(gate["promote"])
-        return None
-
     def promoted_versions(self) -> set[str]:
-        """Versions that were ever promoted.
+        """return versions that passed the gate (or were published by hc train without a gate)."""
 
-        Loop candidates are written before the gate decides, so a version directory alone
-        never proves promotion. A loop version counts when its manifest records a passing
-        gate; it stays eligible after a rollback drops it from the recorded history.
-        Versions written outside the loop (for example by `hc train`) carry no gate and
-        became current when written, so they count too. Recorded history entries count
-        unless their gate rejected them (an earlier release could append a rejected
-        version to the history through `--to-version`).
-        """
-
-        versions = self.store.list_versions()
-        promoted = {v for v in self._read_history() if v in versions}
-        for v in versions:
+        promoted: set[str] = set()
+        for v in self.store.list_versions():
             manifest = self._manifest(v)
-            decision = self._gate_promote(v)
-            if decision is True:
+            if manifest.get("status") == "rejected":
+                continue
+            gate = manifest.get("gate")
+            if isinstance(gate, dict):
+                if gate.get("promote") is True:
+                    promoted.add(v)
+            elif "loop_run_id" not in manifest:
                 promoted.add(v)
-            elif decision is None and "gate" not in manifest and "loop_run_id" not in manifest:
-                promoted.add(v)
-        return {v for v in promoted if self._gate_promote(v) is not False}
+        return promoted
 
     def promoted_history(self) -> list[str]:
-        """Recorded promotion history with gate-rejected or missing entries removed."""
+        """return promotion history filtered to actually-promoted versions, deduplicating runs."""
 
         promoted = self.promoted_versions()
         out: list[str] = []
@@ -254,41 +450,82 @@ class PromotionStore:
                 out.append(v)
         return out
 
-    def rollback(self, target_version: str | None = None) -> str:
-        """Return to the previously promoted version (or an explicit promoted target).
+    def rollback(
+        self,
+        target_version: str | None = None,
+        *,
+        _after_swap_hook: Callable[[], None] | None = None,
+    ) -> str:
+        """W4/W5: return to previously promoted version or an explicit promoted target."""
 
-        Only versions that were promoted can become current through rollback: a
-        gate-rejected candidate is refused, and rejected entries that an earlier release
-        may have written into the history are skipped.
-        """
+        with self._lock_ctx():
+            raw_history, seq = self._reconcile_unlocked()
+            promoted = self.promoted_versions()
+            history = [v for v in raw_history if v in promoted]
+            # collapse consecutive duplicates
+            dedup: list[str] = []
+            for v in history:
+                if not dedup or dedup[-1] != v:
+                    dedup.append(v)
+            history = dedup
 
-        history = self.promoted_history()
-        current = self.store.current_version()
-        if target_version is not None:
-            if target_version not in self.store.list_versions():
-                raise FileNotFoundError(f"Unknown version {target_version!r}")
-            if target_version not in self.promoted_versions():
-                raise ValueError(
-                    f"Cannot rollback to {target_version!r}: version was never promoted"
-                    " (gate-rejected candidates cannot become current)"
+            current = self.store.read_current_target()
+            if target_version is not None:
+                if target_version not in self.store.list_versions():
+                    raise FileNotFoundError(f"Unknown version {target_version!r}")
+                if target_version not in promoted:
+                    raise ValueError(
+                        f"Cannot rollback to {target_version!r}: version was never promoted"
+                        " (gate-rejected candidates cannot become current)"
+                    )
+                self.store.verify_version(target_version)
+                self.store._swap_current(target_version)
+                if _after_swap_hook is not None:
+                    _after_swap_hook()
+                if target_version in history:
+                    new_history = history[: history.index(target_version) + 1]
+                else:
+                    new_history = history + [target_version]
+                seq += 1
+                self._write_state(new_history, seq)
+                self._emit_b(
+                    seq=seq,
+                    op="ROLLBACK",
+                    version=target_version,
+                    current_before=current,
+                    current_after=target_version,
+                    history_before=raw_history,
+                    history_after=new_history,
+                    result="rolled_back",
                 )
-            self.store._swap_current(target_version)
-            if target_version in history:
-                history = history[: history.index(target_version) + 1]
+                self.current_promoted_check()
+                return target_version
+
+            if current in history:
+                idx = history.index(current)
             else:
-                history.append(target_version)
-            self._write_history(history)
-            return target_version
-        if current in history:
-            idx = history.index(current)
-        else:
-            # current is rejected, unpromoted, or unset: step back to the latest promoted one.
-            idx = len(history)
-        if idx <= 0:
-            raise RuntimeError("Cannot rollback: no previously promoted version")
-        target = history[idx - 1]
-        if target == current:
-            raise RuntimeError("Cannot rollback: no previously promoted version")
-        self.store._swap_current(target)
-        self._write_history(history[:idx])
-        return target
+                idx = len(history)
+            if idx <= 0:
+                raise RuntimeError("Cannot rollback: no previously promoted version")
+            target = history[idx - 1]
+            if target == current:
+                raise RuntimeError("Cannot rollback: no previously promoted version")
+            self.store.verify_version(target)
+            self.store._swap_current(target)
+            if _after_swap_hook is not None:
+                _after_swap_hook()
+            new_history = history[:idx]
+            seq += 1
+            self._write_state(new_history, seq)
+            self._emit_b(
+                seq=seq,
+                op="ROLLBACK",
+                version=target,
+                current_before=current,
+                current_after=target,
+                history_before=raw_history,
+                history_after=new_history,
+                result="rolled_back",
+            )
+            self.current_promoted_check()
+            return target

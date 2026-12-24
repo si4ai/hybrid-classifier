@@ -1,4 +1,4 @@
-"""ClassifierCatalog managing multiple isolated named classifiers over a shared EncoderCache."""
+"""ClassifierCatalog managing isolated named classifiers with protocol A & B integration."""
 
 from __future__ import annotations
 
@@ -8,10 +8,22 @@ import threading
 from typing import Sequence
 
 from hybrid_classifier.calibration.bands import BandCalibrator
-from hybrid_classifier.config.schema import CatalogConfig, ClassifierConfig, EncoderConfig, JudgeConfig
+from hybrid_classifier.config.schema import (
+    CatalogConfig,
+    ClassifierConfig,
+    EncoderConfig,
+    FeatureAdapterConfig,
+    JudgeConfig,
+)
 from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
 from hybrid_classifier.encoders.sentence_transformer import SentenceTransformerEncoder
+from hybrid_classifier.features.adapter import (
+    DictSignalAdapter,
+    FeatureAdapter,
+    TextFeatureAdapter,
+)
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
+from hybrid_classifier.judge.ledger import SqliteBudgetLedger
 from hybrid_classifier.judges.cli_stdio import CliStdioJudge
 from hybrid_classifier.judges.file_queue import FileQueueJudge
 from hybrid_classifier.judges.noop import NoopJudge
@@ -23,6 +35,8 @@ from hybrid_classifier.runtime.budget import JudgeBudget
 from hybrid_classifier.runtime.encoder_cache import EncoderCache, EncoderKey
 from hybrid_classifier.runtime.locks import ClassifierLock
 from hybrid_classifier.runtime.scorer import SinglePassScorer, compute_eval_metrics
+from hybrid_classifier.telemetry.bundles import default_env_id
+from hybrid_classifier.telemetry.violations import ManifestHashMismatchError, ViolationRegistry
 
 
 def _make_encoder_key(cfg: EncoderConfig) -> EncoderKey:
@@ -50,18 +64,32 @@ def _build_encoder(cfg: EncoderConfig) -> EncoderAdapter:
     raise ValueError(f"Unsupported encoder type: {cfg.type!r}")
 
 
+def _build_feature_adapter(cfg: FeatureAdapterConfig) -> FeatureAdapter:
+    if cfg.type == "text":
+        return TextFeatureAdapter(metadata_fields=cfg.metadata_fields)
+    if cfg.type == "dict_signals":
+        return DictSignalAdapter(
+            signal_keys=cfg.signal_keys,
+            include_text=cfg.include_text,
+            signal_prefix=cfg.signal_prefix,
+        )
+    raise ValueError(f"Unsupported feature adapter type: {cfg.type!r}")
+
+
 def _build_judge(cfg: JudgeConfig) -> JudgeAdapter:
     if cfg.adapter == "noop":
         return NoopJudge()
     if cfg.adapter == "file_queue":
         return FileQueueJudge(cfg.queue_dir or "state/judge_queue")
     if cfg.adapter == "cli_stdio":
-        return CliStdioJudge(cfg.command)
+        return CliStdioJudge(cfg.command, timeout_s=cfg.timeout_s)
     if cfg.adapter == "openai_compatible":
         return OpenAICompatibleJudge(
             cfg.endpoint,
             cfg.model,
             api_key_env=cfg.api_key_env,
+            timeout_s=cfg.timeout_s,
+            max_tokens=cfg.max_tokens,
         )
     raise ValueError(f"Unsupported judge adapter: {cfg.adapter!r}")
 
@@ -76,8 +104,17 @@ class ClassifierInfo:
     artifact_version: str | None
 
 
+@dataclass(frozen=True)
+class VerifiedSnapshot:
+    """immutable hash-verified artifact snapshot pinned for the duration of a request."""
+
+    version: str
+    head: HeadStrategy
+    profiles: dict[str, OperatingProfile]
+
+
 class ClassifierHandle:
-    """Isolated runtime state for one named classifier."""
+    """isolated runtime state for one named classifier with lock-free per-request R1 reads."""
 
     def __init__(
         self,
@@ -89,9 +126,12 @@ class ClassifierHandle:
         lock: ClassifierLock,
         judge: JudgeAdapter,
         budget: JudgeBudget,
+        ledger: SqliteBudgetLedger,
+        feature_adapter: FeatureAdapter,
         head: HeadStrategy,
         profiles: dict[str, OperatingProfile],
         artifact_version: str,
+        violations: ViolationRegistry | None = None,
     ) -> None:
         self.config = config
         self.encoder_key = encoder_key
@@ -100,21 +140,67 @@ class ClassifierHandle:
         self.lock = lock
         self.judge = judge
         self.budget = budget
+        self.ledger = ledger
+        self.feature_adapter = feature_adapter
         self.head = head
         self.profiles = profiles
         self.artifact_version = artifact_version
-        self._scorer = SinglePassScorer(
-            classifier=config.name,
-            encoder_key=encoder_key,
-            encoder_cache=encoder_cache,
+        self.violations = violations or ViolationRegistry()
+        self._snapshot_lock = threading.Lock()
+        self._snapshots: dict[str, VerifiedSnapshot] = {}
+        if artifact_version != "unfitted":
+            self._snapshots[artifact_version] = VerifiedSnapshot(
+                version=artifact_version,
+                head=head,
+                profiles=dict(profiles),
+            )
+        self._scorer = self._make_scorer(head, profiles, artifact_version)
+
+    def _make_scorer(
+        self,
+        head: HeadStrategy,
+        profiles: dict[str, OperatingProfile],
+        artifact_version: str,
+    ) -> SinglePassScorer:
+        return SinglePassScorer(
+            classifier=self.config.name,
+            encoder_key=self.encoder_key,
+            encoder_cache=self.encoder_cache,
             head=head,
             profiles=profiles,
-            default_profile=config.default_profile,
-            judge=judge,
-            budget=budget,
-            escalation_mode=config.judge.mode,
+            default_profile=self.config.default_profile,
+            judge=self.judge,
+            budget=self.budget,
+            ledger=self.ledger,
+            feature_adapter=self.feature_adapter,
+            escalation_mode=self.config.judge.mode,
             artifact_version=artifact_version,
+            max_tokens=self.config.judge.max_tokens,
+            max_retries=self.config.judge.max_retries,
         )
+
+    def _resolve_snapshot_r1(self) -> VerifiedSnapshot | None:
+        """R1 lock-free read: readlink(current) once per request and verify hashes if new."""
+
+        version = self.artifacts.read_current_target()
+        if version is None:
+            return None
+        with self._snapshot_lock:
+            cached = self._snapshots.get(version)
+            if cached is not None:
+                return cached
+        try:
+            ver, head, profiles = self.artifacts.load_version_verified(version)
+        except ManifestHashMismatchError:
+            self.violations.record("manifest_hash_mismatch")
+            raise
+        snap = VerifiedSnapshot(version=ver, head=head, profiles=profiles)
+        with self._snapshot_lock:
+            self._snapshots[ver] = snap
+            self.artifact_version = ver
+            self.head = head
+            self.profiles = profiles
+        return snap
 
     def predict(
         self,
@@ -123,11 +209,15 @@ class ClassifierHandle:
         profiles: Sequence[str] | None = None,
         allow_judge: bool = True,
     ) -> list[Prediction]:
-        return self._scorer.score_items(items, profiles=profiles, allow_judge=allow_judge)
+        snap = self._resolve_snapshot_r1()
+        if snap is None:
+            return self._scorer.score_items(items, profiles=profiles, allow_judge=allow_judge)
+        scorer = self._make_scorer(snap.head, snap.profiles, snap.version)
+        return scorer.score_items(items, profiles=profiles, allow_judge=allow_judge)
 
 
 class ClassifierCatalog:
-    """Creates, loads, lists, reloads, and unloads isolated named classifiers."""
+    """creates, loads, lists, reloads, and unloads isolated named classifiers."""
 
     def __init__(
         self,
@@ -145,6 +235,8 @@ class ClassifierCatalog:
         self._specs: dict[str, ClassifierConfig] = dict(config.classifiers)
         self._loaded: dict[str, ClassifierHandle] = {}
         self._judges_override: dict[str, JudgeAdapter] = {}
+        self._feature_adapters_override: dict[str, FeatureAdapter] = {}
+        self.violations = ViolationRegistry()
 
     def set_judge(self, name: str, judge: JudgeAdapter) -> None:
         with self._lock:
@@ -153,6 +245,33 @@ class ClassifierCatalog:
                 handle = self._loaded[name]
                 handle.judge = judge
                 handle._scorer.judge = judge
+
+    def set_feature_adapter(self, name: str, adapter: FeatureAdapter) -> None:
+        with self._lock:
+            self._feature_adapters_override[name] = adapter
+            if name in self._loaded:
+                handle = self._loaded[name]
+                handle.feature_adapter = adapter
+                handle._scorer.feature_adapter = adapter
+
+    def budget_ledger(self, name: str) -> SqliteBudgetLedger:
+        with self._lock:
+            if name in self._loaded:
+                return self._loaded[name].ledger
+            if name not in self._specs:
+                raise KeyError(f"Unknown classifier {name!r}")
+            spec = self._specs[name]
+            db_path = Path(self.config.runtime.state_dir) / name / "judge_budget.sqlite3"
+            return SqliteBudgetLedger(
+                db_path,
+                classifier=name,
+                cap_calls=spec.judge.max_calls_per_run,
+                cap_tokens=spec.judge.max_tokens_per_window,
+                lease_ttl_s=spec.judge.lease_ttl_s,
+                window_id=spec.judge.budget_window,
+                host_env_id=self.config.runtime.env_id or default_env_id(),
+                violations=self.violations,
+            )
 
     def create(self, spec: ClassifierConfig) -> ClassifierConfig:
         spec.validate()
@@ -169,6 +288,7 @@ class ClassifierCatalog:
                 spec = self._specs[name]
                 handle = self._loaded.get(name)
                 store = ArtifactStore(self.config.runtime.artifact_dir, name)
+                live_ver = store.read_current_target()
                 out.append(
                     ClassifierInfo(
                         name=name,
@@ -177,7 +297,9 @@ class ClassifierCatalog:
                         active_profiles=spec.active_profiles,
                         loaded=handle is not None,
                         artifact_version=(
-                            handle.artifact_version if handle is not None else store.current_version()
+                            live_ver
+                            if live_ver is not None
+                            else (handle.artifact_version if handle is not None else None)
                         ),
                     )
                 )
@@ -196,9 +318,23 @@ class ClassifierCatalog:
             store = ArtifactStore(self.config.runtime.artifact_dir, name)
             lock = ClassifierLock(self.config.runtime.state_dir, name)
             judge = self._judges_override.get(name) or _build_judge(spec.judge)
+            feature_adapter = self._feature_adapters_override.get(name) or _build_feature_adapter(
+                spec.features
+            )
             budget = JudgeBudget(
                 max_calls_per_run=spec.judge.max_calls_per_run,
                 max_concurrency=spec.judge.max_concurrency,
+            )
+            db_path = Path(self.config.runtime.state_dir) / name / "judge_budget.sqlite3"
+            ledger = SqliteBudgetLedger(
+                db_path,
+                classifier=name,
+                cap_calls=spec.judge.max_calls_per_run,
+                cap_tokens=spec.judge.max_tokens_per_window,
+                lease_ttl_s=spec.judge.lease_ttl_s,
+                window_id=spec.judge.budget_window,
+                host_env_id=self.config.runtime.env_id or default_env_id(),
+                violations=self.violations,
             )
 
             if store.current_version() is not None:
@@ -220,9 +356,12 @@ class ClassifierCatalog:
                 lock=lock,
                 judge=judge,
                 budget=budget,
+                ledger=ledger,
+                feature_adapter=feature_adapter,
                 head=head,
                 profiles=profiles,
                 artifact_version=version,
+                violations=self.violations,
             )
             self._loaded[name] = handle
             return handle
@@ -263,9 +402,12 @@ class ClassifierCatalog:
         *,
         calibrate_bands: bool = False,
     ) -> str:
+        from hybrid_classifier.loop.promote import PromotionStore
+
         handle = self.load(name)
+        adapted_items = handle.feature_adapter.adapt_items(items)
         with handle.lock.acquire():
-            vectors = self.encoder_cache.encode_items(handle.encoder_key, items)
+            vectors = self.encoder_cache.encode_items(handle.encoder_key, adapted_items)
             head = LinearLogisticHead(
                 learning_rate=handle.config.head.learning_rate,
                 epochs=handle.config.head.epochs,
@@ -291,7 +433,8 @@ class ClassifierCatalog:
                     )
                 profiles = tuned
 
-            version = handle.artifacts.save_and_promote(
+            prom = PromotionStore(handle.artifacts, lock=handle.lock, violations=self.violations)
+            version = prom.train_publish(
                 head,
                 profiles,
                 manifest_extra={

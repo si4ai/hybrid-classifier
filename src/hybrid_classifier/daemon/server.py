@@ -1,15 +1,4 @@
-"""Optional local HTTP daemon serving warm classifiers from one ClassifierCatalog.
-
-Uses only the Python standard library (http.server.ThreadingHTTPServer) so the core
-install gains no mandatory dependency. Binds to 127.0.0.1 by default: the daemon has no
-authentication, so it is meant for same-host CLI and agent callers sharing warm models.
-
-Endpoints:
-  GET  /health    liveness, version, uptime
-  GET  /metrics   ResourceMonitor snapshot (CPU, RAM, disk, FDs, GPU) plus request counters
-  GET  /models    warm pool status: classifiers, loaded flag, artifact version, encoders
-  POST /classify  single ("text") or batch ("items"), "classifier_id", "profile"/"profiles"
-"""
+"""optional local HTTP daemon serving warm classifiers with protocol A & B instrumentation."""
 
 from __future__ import annotations
 
@@ -22,13 +11,19 @@ from urllib.parse import urlsplit
 
 from hybrid_classifier import __version__
 from hybrid_classifier.daemon import protocol as wire
+from hybrid_classifier.loop.promote import PromotionStore
 from hybrid_classifier.monitor.system_monitor import SystemResourceMonitor
 from hybrid_classifier.protocols import ResourceMonitor
+from hybrid_classifier.runtime.artifacts import ArtifactStore
 from hybrid_classifier.runtime.catalog import ClassifierCatalog
+from hybrid_classifier.telemetry.violations import (
+    ManifestHashMismatchError,
+    UnrecordedJudgeCallError,
+)
 
 
 class DaemonService:
-    """Request handlers over a shared catalog; thread-safe via the catalog's own locks."""
+    """request handlers over a shared catalog; lock-free per-request R1 artifact reads."""
 
     def __init__(
         self,
@@ -43,6 +38,14 @@ class DaemonService:
         self._requests = 0
         self._classified_items = 0
         self._errors = 0
+
+    def start(self) -> None:
+        if isinstance(self.monitor, SystemResourceMonitor):
+            self.monitor.start()
+
+    def stop(self) -> None:
+        if isinstance(self.monitor, SystemResourceMonitor):
+            self.monitor.stop()
 
     def _count(self, *, items: int = 0, error: bool = False) -> None:
         with self._counter_lock:
@@ -69,7 +72,31 @@ class DaemonService:
                 "classified_items": self._classified_items,
                 "errors": self._errors,
             }
-        return {"resources": snap, "daemon": counters}
+        budgets: dict[str, Any] = {}
+        promotion_checks: dict[str, Any] = {}
+        violations = self.catalog.violations.snapshot()
+        for info in self.catalog.list():
+            ledger = self.catalog.budget_ledger(info.name)
+            bsum = ledger.summary()
+            budgets[info.name] = bsum.to_dict()
+            for k, v in bsum.protocol_violations.items():
+                violations[k] = max(violations.get(k, 0), v)
+            store = ArtifactStore(self.catalog.config.runtime.artifact_dir, info.name)
+            prom = PromotionStore(store, violations=self.catalog.violations)
+            ok = prom.current_promoted_check()
+            promotion_checks[info.name] = {
+                "artifact_version": store.read_current_target(),
+                "current_promoted_ok": ok,
+            }
+        for k, v in self.catalog.violations.snapshot().items():
+            violations[k] = max(violations.get(k, 0), v)
+        return {
+            "resources": snap,
+            "daemon": counters,
+            "budgets": budgets,
+            "promotion_checks": promotion_checks,
+            "protocol_violations": dict(sorted(violations.items())),
+        }
 
     def models(self) -> dict[str, Any]:
         self._count()
@@ -117,6 +144,14 @@ class DaemonService:
                     profiles=request.profiles,
                     allow_judge=request.allow_judge,
                 )
+            except ManifestHashMismatchError as exc:
+                raise wire.ProtocolError(
+                    str(exc), status=500, code="artifact_integrity"
+                ) from exc
+            except UnrecordedJudgeCallError as exc:
+                raise wire.ProtocolError(
+                    str(exc), status=500, code="unrecorded_judge_call"
+                ) from exc
             except KeyError as exc:
                 raise wire.ProtocolError(str(exc).strip("\"'"), status=404) from exc
             except RuntimeError as exc:
@@ -143,7 +178,7 @@ def _known(catalog: ClassifierCatalog, name: str) -> bool:
 
 
 class DaemonHTTPServer(ThreadingHTTPServer):
-    """Threading HTTP server carrying the DaemonService for its handlers."""
+    """threading HTTP server carrying the DaemonService for its handlers."""
 
     daemon_threads = True
     allow_reuse_address = True
@@ -154,7 +189,7 @@ class DaemonHTTPServer(ThreadingHTTPServer):
 
 
 class DaemonRequestHandler(BaseHTTPRequestHandler):
-    """Routes HTTP requests to DaemonService and writes JSON responses."""
+    """routes HTTP requests to DaemonService and writes JSON responses."""
 
     server: DaemonHTTPServer
     server_version = "hybrid-classifier-daemon/" + __version__
@@ -191,7 +226,7 @@ class DaemonRequestHandler(BaseHTTPRequestHandler):
             return
         try:
             self._send(200, handler())
-        except Exception as exc:  # keep the daemon alive on unexpected failures
+        except Exception as exc:
             self._send_error(500, f"internal error: {exc}", "internal_error")
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
@@ -214,7 +249,7 @@ class DaemonRequestHandler(BaseHTTPRequestHandler):
         try:
             self._send(200, self.server.service.classify(body))
         except wire.ProtocolError as exc:
-            code = {404: "not_found", 409: "not_trained", 413: "too_large"}.get(
+            code = exc.code or {404: "not_found", 409: "not_trained", 413: "too_large"}.get(
                 exc.status, "bad_request"
             )
             self._send_error(exc.status, str(exc), code)
@@ -230,7 +265,7 @@ def build_server(
     monitor: ResourceMonitor | None = None,
     preload: bool = True,
 ) -> DaemonHTTPServer:
-    """Create (but do not start) a daemon server; port 0 picks an ephemeral port."""
+    """create (but do not start) a daemon server; port 0 picks an ephemeral port."""
 
     if preload:
         catalog.preload()
@@ -238,7 +273,7 @@ def build_server(
 
 
 class DaemonRunner:
-    """Runs a DaemonHTTPServer on a background thread (used by tests and embedders)."""
+    """runs a DaemonHTTPServer on a background thread (used by tests and embedders)."""
 
     def __init__(self, server: DaemonHTTPServer) -> None:
         self.server = server
@@ -250,12 +285,14 @@ class DaemonRunner:
         return f"http://{host}:{port}"
 
     def start(self) -> "DaemonRunner":
+        self.server.service.start()
         self._thread.start()
         return self
 
     def stop(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        self.server.service.stop()
         self._thread.join(timeout=5)
 
     def __enter__(self) -> "DaemonRunner":

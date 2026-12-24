@@ -13,6 +13,20 @@ from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.models import Item
 from hybrid_classifier.monitor.system_monitor import SystemResourceMonitor
 from hybrid_classifier.runtime.catalog import ClassifierCatalog
+from hybrid_classifier.telemetry.bundles import (
+    CorruptAuditLineError,
+    RunEnvelope,
+    atomic_write_text,
+    canonical_config_hash,
+    collate_inputs,
+    default_env_id,
+)
+from hybrid_classifier.telemetry.violations import (
+    ManifestHashMismatchError,
+    StaleBaselineError,
+    UnrecordedJudgeCallError,
+    is_strict_protocol,
+)
 
 
 def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
@@ -32,11 +46,16 @@ def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
 
 
 def _cmd_validate_config(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except ValueError as exc:
+        print(json.dumps({"valid": False, "error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 2
     payload = {
         "valid": True,
         "classifiers": sorted(cfg.classifiers.keys()),
         "max_workers": cfg.runtime.max_workers,
+        "config_hash": canonical_config_hash(cfg.to_canonical_dict()),
     }
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
@@ -121,14 +140,20 @@ def _cmd_predict(args: argparse.Namespace) -> int:
         raise SystemExit("predict requires either --text or --input")
 
     profiles = tuple(args.profile) if args.profile else None
-    preds = catalog.predict(
-        args.classifier,
-        items,
-        profiles=profiles,
-        allow_judge=not args.no_judge,
-    )
+    try:
+        preds = catalog.predict(
+            args.classifier,
+            items,
+            profiles=profiles,
+            allow_judge=not args.no_judge,
+        )
+    except (ManifestHashMismatchError, UnrecordedJudgeCallError) as exc:
+        print(json.dumps({"error": str(exc), "code": exc.kind}, sort_keys=True), file=sys.stderr)
+        return 2
     out = _prediction_rows(preds)
     print(json.dumps(out, indent=2, sort_keys=True))
+    if is_strict_protocol() and catalog.violations.total() > 0:
+        return 2
     return 0
 
 
@@ -176,6 +201,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    server.service.start()
     host, port = server.server_address[:2]
     print(
         json.dumps(
@@ -193,6 +219,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        server.service.stop()
         server.server_close()
     return 0
 
@@ -215,10 +242,12 @@ def _cmd_loop_run(args: argparse.Namespace) -> int:
     )
     try:
         result = pipeline.run(rows, heldout)
-    except ValueError as exc:
+    except (ValueError, StaleBaselineError, ManifestHashMismatchError) as exc:
         print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
         return 2
     print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    if is_strict_protocol() and result.protocol_violations:
+        return 2
     return 0
 
 
@@ -230,7 +259,7 @@ def _cmd_loop_rollback(args: argparse.Namespace) -> int:
     pipeline = LoopPipeline(catalog, args.classifier)
     try:
         target = pipeline.rollback(args.to_version)
-    except (RuntimeError, ValueError, FileNotFoundError) as exc:
+    except (RuntimeError, ValueError, FileNotFoundError, ManifestHashMismatchError) as exc:
         print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
         return 2
     print(
@@ -240,6 +269,56 @@ def _cmd_loop_rollback(args: argparse.Namespace) -> int:
             sort_keys=True,
         )
     )
+    return 0
+
+
+def _cmd_budget_status(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    catalog = ClassifierCatalog(cfg)
+    ledger = catalog.budget_ledger(args.classifier)
+    if args.expire:
+        ledger.expire_leases()
+    bsum = ledger.summary()
+    spec = cfg.classifiers[args.classifier]
+    envelope = RunEnvelope(
+        env_id=cfg.runtime.env_id or default_env_id(),
+        config_hash=canonical_config_hash(cfg.to_canonical_dict()),
+        judge_model_id=spec.judge.model or spec.judge.adapter,
+        pricing_table_version=spec.judge.pricing_table_version,
+    )
+    payload = bsum.to_dict()
+    payload["envelope"] = envelope.to_dict()
+    print(json.dumps(payload, indent=2, sort_keys=True))
+    if is_strict_protocol() and (bsum.protocol_violations or not bsum.cap_check_ok):
+        return 2
+    return 0
+
+
+def _cmd_collate(args: argparse.Namespace) -> int:
+    try:
+        merged = collate_inputs(args.input)
+    except (CorruptAuditLineError, FileNotFoundError) as exc:
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 2
+    serialized = json.dumps(merged, indent=2, sort_keys=True) + "\n"
+    if args.output:
+        atomic_write_text(args.output, serialized)
+        print(
+            json.dumps(
+                {
+                    "output": args.output,
+                    "bundle_count": merged["bundle_count"],
+                    "record_count": merged["record_count"],
+                    "environments": merged["environments"],
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+    else:
+        print(serialized, end="")
+    if is_strict_protocol() and merged["protocol_violations"]:
+        return 2
     return 0
 
 
@@ -279,7 +358,7 @@ def _add_predict_args(p: argparse.ArgumentParser, *, daemon: bool) -> None:
     p.add_argument("--input", default=None, help="Input JSONL path.")
     p.add_argument("--threshold-low", type=float, default=None, help="CLI override for low.")
     p.add_argument("--threshold-high", type=float, default=None, help="CLI override for high.")
-    p.add_argument("--no-judge", action="store_true", help="Disable outbound Judge calls.")
+    p.add_argument("--no-judge", action="store_true", help="Disable outbound judge calls.")
     if daemon:
         p.add_argument(
             "--daemon-url",
@@ -381,8 +460,37 @@ def build_parser() -> argparse.ArgumentParser:
     p_rb = loop_sub.add_parser("rollback", help="Roll back to the previously promoted version.")
     p_rb.add_argument("--config", required=True, help="Path to TOML config.")
     p_rb.add_argument("--classifier", required=True, help="Named classifier.")
-    p_rb.add_argument("--to-version", default=None, help="Explicit previously promoted version to roll back to (gate-rejected versions are refused).")
+    p_rb.add_argument(
+        "--to-version",
+        default=None,
+        help="Explicit previously promoted version to roll back to (gate-rejected versions are refused).",
+    )
     p_rb.set_defaults(func=_cmd_loop_rollback)
+
+    p_budget = sub.add_parser("budget", help="Judge budget ledger inspection commands.")
+    budget_sub = p_budget.add_subparsers(dest="budget_command", required=True)
+    p_bstat = budget_sub.add_parser("status", help="Show judge budget ledger totals and protocol checks.")
+    p_bstat.add_argument("--config", required=True, help="Path to TOML config.")
+    p_bstat.add_argument("--classifier", required=True, help="Named classifier.")
+    p_bstat.add_argument(
+        "--expire",
+        action="store_true",
+        help="Run opportunistic lease expiry before reporting status.",
+    )
+    p_bstat.set_defaults(func=_cmd_budget_status)
+
+    p_col = sub.add_parser(
+        "collate",
+        help="Merge multi-environment run bundles and audit JSONL files (fails loudly on torn lines).",
+    )
+    p_col.add_argument(
+        "--input",
+        action="append",
+        required=True,
+        help="Input JSONL file, bundle JSON file, or directory (repeatable).",
+    )
+    p_col.add_argument("--output", default=None, help="Optional output JSON path (atomic write).")
+    p_col.set_defaults(func=_cmd_collate)
 
     return parser
 

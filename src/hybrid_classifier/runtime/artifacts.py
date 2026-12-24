@@ -1,20 +1,51 @@
-"""Per-classifier versioned artifact store with atomic current pointer promotion."""
+"""per-classifier versioned artifact store with staged writes, hashes, and atomic swap."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any
+import shutil
+from typing import Any, Mapping
+import uuid
 
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
 from hybrid_classifier.heads.prototype import PrototypeHead
 from hybrid_classifier.models import OperatingProfile, ThresholdBand
 from hybrid_classifier.protocols import HeadStrategy
+from hybrid_classifier.telemetry.bundles import fsync_directory
+from hybrid_classifier.telemetry.violations import ManifestHashMismatchError
+
+
+def sha256_file(path: Path) -> str:
+    """compute lowercase hex sha256 of a file on disk."""
+
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def compute_manifest_sha256(manifest: Mapping[str, Any]) -> str:
+    """compute canonical sha256 of manifest JSON excluding the manifest_sha256 field."""
+
+    body = {k: v for k, v in manifest.items() if k != "manifest_sha256"}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _fsync_file(path: Path) -> None:
+    fd = os.open(str(path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _load_head(v_dir: Path) -> HeadStrategy:
-    """Load a saved head by the type recorded in head.json."""
+    """load a saved head by the type recorded in head.json."""
 
     payload = json.loads((v_dir / "head.json").read_text(encoding="utf-8"))
     if payload.get("type") == PrototypeHead.name:
@@ -22,8 +53,51 @@ def _load_head(v_dir: Path) -> HeadStrategy:
     return LinearLogisticHead.load(v_dir)
 
 
+def _serialize_profiles(profiles: Mapping[str, OperatingProfile]) -> dict[str, Any]:
+    profiles_payload: dict[str, Any] = {}
+    for name, prof in profiles.items():
+        profiles_payload[name] = {
+            "name": prof.name,
+            "preset": prof.preset,
+            "default_band": {
+                "low": prof.default_band.low,
+                "high": prof.default_band.high,
+                "source": prof.default_band.source,
+            },
+            "class_bands": {
+                lbl: {"low": b.low, "high": b.high, "source": b.source}
+                for lbl, b in prof.class_bands.items()
+            },
+            "gray_fallback": prof.gray_fallback,
+            "preferred_error": prof.preferred_error,
+            "rationale": prof.rationale,
+        }
+    return profiles_payload
+
+
+def _deserialize_profiles(raw_profiles: Mapping[str, Any]) -> dict[str, OperatingProfile]:
+    profiles: dict[str, OperatingProfile] = {}
+    for name, item in raw_profiles.items():
+        db = item["default_band"]
+        default_band = ThresholdBand(low=db["low"], high=db["high"], source=db.get("source", "artifact"))
+        class_bands = {
+            lbl: ThresholdBand(low=b["low"], high=b["high"], source=b.get("source", "artifact"))
+            for lbl, b in item.get("class_bands", {}).items()
+        }
+        profiles[name] = OperatingProfile(
+            name=item["name"],
+            preset=item["preset"],
+            default_band=default_band,
+            class_bands=class_bands,
+            gray_fallback=item.get("gray_fallback", "undecided"),
+            preferred_error=item.get("preferred_error", "equal"),
+            rationale=item.get("rationale", ""),
+        )
+    return profiles
+
+
 class ArtifactStore:
-    """Manages artifacts/<classifier>/vNNN directories and an atomic current symlink."""
+    """manages artifacts/<classifier>/vNNNN directories and an atomic current symlink."""
 
     def __init__(self, base_dir: str | Path, classifier: str) -> None:
         self.base_dir = Path(base_dir)
@@ -41,10 +115,26 @@ class ArtifactStore:
         ]
         return sorted(versions, key=lambda v: int(v[1:]))
 
-    def current_version(self) -> str | None:
-        if not self.current_link.exists():
+    def read_current_target(self) -> str | None:
+        """lock-free single os.readlink of the current symlink."""
+
+        try:
+            target = os.readlink(self.current_link)
+        except FileNotFoundError:
             return None
-        return self.current_link.resolve().name
+        except OSError:
+            if not self.current_link.exists():
+                return None
+            return self.current_link.resolve().name
+        return Path(target).name
+
+    def current_version(self) -> str | None:
+        target = self.read_current_target()
+        if target is None:
+            return None
+        if not (self.root / target).is_dir():
+            return None
+        return target
 
     def _next_version(self) -> str:
         existing = self.list_versions()
@@ -56,113 +146,268 @@ class ArtifactStore:
     def _swap_current(self, version: str) -> None:
         target = self.root / version
         if not target.is_dir():
-            raise FileNotFoundError(f"Artifact version {version!r} does not exist for {self.classifier!r}")
-        tmp_link = self.root / f".current.tmp.{os.getpid()}"
-        if tmp_link.exists() or tmp_link.is_symlink():
-            tmp_link.unlink()
+            raise FileNotFoundError(
+                f"Artifact version {version!r} does not exist for {self.classifier!r}"
+            )
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp_link = self.root / f".current.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
         os.symlink(version, tmp_link)
-        os.replace(tmp_link, self.current_link)
+        try:
+            os.replace(tmp_link, self.current_link)
+            fsync_directory(self.root)
+        except Exception:
+            if tmp_link.is_symlink() or tmp_link.exists():
+                try:
+                    tmp_link.unlink()
+                except OSError:
+                    pass
+            raise
 
-    def save_and_promote(
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def cleanup_temp_files(self, *, keep: set[str] | None = None) -> int:
+        """remove leftover .staging.* (dead pids), .current.tmp.*, and .promotions.tmp.* files."""
+
+        if not self.root.exists():
+            return 0
+        keep_names = keep or set()
+        cleaned = 0
+        for child in list(self.root.iterdir()):
+            name = child.name
+            if name in keep_names:
+                continue
+            should_remove = False
+            if name.startswith(".current.tmp.") or name.startswith(".promotions.tmp."):
+                # Created only under writer lock, so always leftover when another writer holds the lock.
+                should_remove = True
+            elif name.startswith(".staging."):
+                parts = name.split(".")
+                if len(parts) >= 3 and parts[2].isdigit():
+                    should_remove = not self._pid_alive(int(parts[2]))
+                else:
+                    should_remove = True
+            if should_remove:
+                try:
+                    if child.is_dir() and not child.is_symlink():
+                        shutil.rmtree(child)
+                    else:
+                        child.unlink()
+                    cleaned += 1
+                except OSError:
+                    pass
+        if cleaned:
+            fsync_directory(self.root)
+        return cleaned
+
+    def stage_version(
         self,
         head: HeadStrategy,
-        profiles: dict[str, OperatingProfile],
+        profiles: Mapping[str, OperatingProfile],
+    ) -> tuple[Path, dict[str, str]]:
+        """W1: write head.json and profiles.json into an isolated .staging dir and fsync."""
+
+        self.root.mkdir(parents=True, exist_ok=True)
+        staging_dir = self.root / f".staging.{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        staging_dir.mkdir(parents=True, exist_ok=False)
+        try:
+            head.save(staging_dir)
+            profiles_path = staging_dir / "profiles.json"
+            profiles_path.write_text(
+                json.dumps(_serialize_profiles(profiles), indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            head_path = staging_dir / "head.json"
+            _fsync_file(head_path)
+            _fsync_file(profiles_path)
+            file_hashes = {
+                "head.json": sha256_file(head_path),
+                "profiles.json": sha256_file(profiles_path),
+            }
+            return staging_dir, file_hashes
+        except Exception:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise
+
+    def publish_staged(
+        self,
+        staging_dir: Path,
+        head: HeadStrategy,
+        profiles: Mapping[str, OperatingProfile],
+        file_hashes: Mapping[str, str],
         *,
-        manifest_extra: dict[str, Any] | None = None,
+        status: str = "promoted",
+        manifest_extra: Mapping[str, Any] | None = None,
     ) -> str:
+        """write manifest.json with hashes, fsync, and atomically rename staging dir to vNNNN."""
+
         self.root.mkdir(parents=True, exist_ok=True)
         version = self._next_version()
-        v_dir = self.root / version
-        v_dir.mkdir(parents=True, exist_ok=False)
-
-        head.save(v_dir)
-
-        profiles_payload = {}
-        for name, prof in profiles.items():
-            profiles_payload[name] = {
-                "name": prof.name,
-                "preset": prof.preset,
-                "default_band": {
-                    "low": prof.default_band.low,
-                    "high": prof.default_band.high,
-                    "source": prof.default_band.source,
-                },
-                "class_bands": {
-                    lbl: {"low": b.low, "high": b.high, "source": b.source}
-                    for lbl, b in prof.class_bands.items()
-                },
-                "gray_fallback": prof.gray_fallback,
-                "preferred_error": prof.preferred_error,
-                "rationale": prof.rationale,
-            }
-        (v_dir / "profiles.json").write_text(
-            json.dumps(profiles_payload, indent=2, sort_keys=True),
-            encoding="utf-8",
-        )
-
-        manifest = {
+        manifest: dict[str, Any] = {
             "classifier": self.classifier,
             "version": version,
             "head_type": head.name,
             "labels": list(head.labels),
             "profiles": sorted(profiles.keys()),
+            "status": status,
+            "files": dict(sorted(file_hashes.items())),
         }
         if manifest_extra:
             manifest.update(manifest_extra)
-        (v_dir / "manifest.json").write_text(
-            json.dumps(manifest, indent=2, sort_keys=True),
+        manifest["manifest_sha256"] = compute_manifest_sha256(manifest)
+        manifest_path = staging_dir / "manifest.json"
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
+        _fsync_file(manifest_path)
+        fsync_directory(staging_dir)
 
+        v_dir = self.root / version
+        os.rename(staging_dir, v_dir)
+        fsync_directory(self.root)
+        return version
+
+    def verify_version(self, version: str) -> dict[str, Any]:
+        """verify manifest_sha256 and all listed file hashes; hard-refuse on any mismatch.
+
+        A legacy 0.1.0 manifest without manifest_sha256 (absent or null) and without a
+        files hash map is accepted when head.json and profiles.json exist and load.
+        """
+
+        v_dir = self.root / version
+        manifest_path = v_dir / "manifest.json"
+        if not manifest_path.is_file():
+            raise ManifestHashMismatchError(f"{self.classifier}/{version}: manifest.json missing")
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ManifestHashMismatchError(
+                f"{self.classifier}/{version}: unreadable manifest.json: {exc}"
+            ) from exc
+        if not isinstance(manifest, dict):
+            raise ManifestHashMismatchError(
+                f"{self.classifier}/{version}: manifest.json must be a JSON object"
+            )
+        if "manifest_sha256" not in manifest or manifest["manifest_sha256"] is None:
+            # Legacy 0.1.0 artifacts carry no manifest_sha256 and no files hash map.
+            # Accept them only when the required files exist and load cleanly.
+            return self._verify_legacy_unhashed(version, v_dir, manifest)
+        recorded_digest = manifest["manifest_sha256"]
+        if not isinstance(recorded_digest, str) or not recorded_digest:
+            raise ManifestHashMismatchError(
+                f"{self.classifier}/{version}: manifest_sha256 missing"
+            )
+        expected_digest = compute_manifest_sha256(manifest)
+        if recorded_digest != expected_digest:
+            raise ManifestHashMismatchError(
+                f"{self.classifier}/{version}: manifest_sha256 mismatch "
+                f"(recorded={recorded_digest}, actual={expected_digest})"
+            )
+        files = manifest.get("files")
+        if not isinstance(files, dict) or not files:
+            raise ManifestHashMismatchError(
+                f"{self.classifier}/{version}: manifest files hash map missing"
+            )
+        for rel_name, expected_hash in files.items():
+            target_file = v_dir / rel_name
+            if not target_file.is_file():
+                raise ManifestHashMismatchError(
+                    f"{self.classifier}/{version}: listed file {rel_name!r} missing"
+                )
+            actual_hash = sha256_file(target_file)
+            if actual_hash != expected_hash:
+                raise ManifestHashMismatchError(
+                    f"{self.classifier}/{version}: hash mismatch for {rel_name!r} "
+                    f"(recorded={expected_hash}, actual={actual_hash})"
+                )
+        return manifest
+
+    def save_and_promote(
+        self,
+        head: HeadStrategy,
+        profiles: Mapping[str, OperatingProfile],
+        *,
+        manifest_extra: Mapping[str, Any] | None = None,
+    ) -> str:
+        staging_dir, file_hashes = self.stage_version(head, profiles)
+        version = self.publish_staged(
+            staging_dir,
+            head,
+            profiles,
+            file_hashes,
+            status="promoted",
+            manifest_extra=manifest_extra,
+        )
         self._swap_current(version)
         return version
+
+    def _verify_legacy_unhashed(
+        self, version: str, v_dir: Path, manifest: dict[str, Any]
+    ) -> dict[str, Any]:
+        """accept a legacy 0.1.0 manifest (no manifest_sha256) if its files load cleanly."""
+
+        if "files" in manifest:
+            # 0.1.0 never wrote a files hash map; a hashed-era manifest that lost
+            # its digest is treated as tampered and fails closed.
+            raise ManifestHashMismatchError(
+                f"{self.classifier}/{version}: manifest_sha256 missing"
+            )
+        for rel_name in ("head.json", "profiles.json"):
+            if not (v_dir / rel_name).is_file():
+                raise ManifestHashMismatchError(
+                    f"{self.classifier}/{version}: legacy artifact file {rel_name!r} missing"
+                )
+        try:
+            _load_head(v_dir)
+            raw_profiles = json.loads((v_dir / "profiles.json").read_text(encoding="utf-8"))
+            _deserialize_profiles(raw_profiles)
+        except Exception as exc:
+            raise ManifestHashMismatchError(
+                f"{self.classifier}/{version}: legacy artifact files unreadable: {exc}"
+            ) from exc
+        return manifest
+
+    def load_version_verified(
+        self, version: str
+    ) -> tuple[str, HeadStrategy, dict[str, OperatingProfile]]:
+        """verify manifest and file hashes, then load head and profiles for version."""
+
+        self.verify_version(version)
+        v_dir = self.root / version
+        head = _load_head(v_dir)
+        raw_profiles = json.loads((v_dir / "profiles.json").read_text(encoding="utf-8"))
+        return version, head, _deserialize_profiles(raw_profiles)
 
     def load_current(self) -> tuple[str, HeadStrategy, dict[str, OperatingProfile]]:
         version = self.current_version()
         if version is None:
-            raise FileNotFoundError(f"No promoted artifact found for classifier {self.classifier!r}")
-        v_dir = self.root / version
-        head = _load_head(v_dir)
-        raw_profiles = json.loads((v_dir / "profiles.json").read_text(encoding="utf-8"))
-        profiles: dict[str, OperatingProfile] = {}
-        for name, p in raw_profiles.items():
-            db = p["default_band"]
-            default_band = ThresholdBand(
-                low=float(db["low"]),
-                high=float(db["high"]),
-                source=str(db.get("source", "artifact")),
-            )
-            class_bands = {
-                lbl: ThresholdBand(
-                    low=float(cb["low"]),
-                    high=float(cb["high"]),
-                    source=str(cb.get("source", "artifact")),
-                )
-                for lbl, cb in p.get("class_bands", {}).items()
-            }
-            profiles[name] = OperatingProfile(
-                name=str(p["name"]),
-                preset=p["preset"],
-                default_band=default_band,
-                class_bands=class_bands,
-                gray_fallback=p["gray_fallback"],
-                preferred_error=p["preferred_error"],
-                rationale=str(p.get("rationale", "")),
-            )
-        return version, head, profiles
+            raise FileNotFoundError(f"No current artifact promoted for classifier {self.classifier!r}")
+        return self.load_version_verified(version)
 
     def rollback(self, target_version: str | None = None) -> str:
         versions = self.list_versions()
-        if len(versions) < 2 and target_version is None:
-            raise RuntimeError(f"Cannot rollback {self.classifier!r}: fewer than two versions exist")
+        if not versions:
+            raise RuntimeError(f"No artifact versions available for {self.classifier!r}")
         if target_version is None:
-            cur = self.current_version()
-            if cur in versions:
-                idx = versions.index(cur)
-                if idx == 0:
-                    raise RuntimeError(f"Already at earliest version {cur!r}")
-                target_version = versions[idx - 1]
-            else:
+            current = self.current_version()
+            if current is None or current not in versions:
                 target_version = versions[-1]
+            else:
+                idx = versions.index(current)
+                if idx == 0:
+                    raise RuntimeError(
+                        f"Cannot rollback {self.classifier!r}: already at earliest version {current}"
+                    )
+                target_version = versions[idx - 1]
         self._swap_current(target_version)
         return target_version

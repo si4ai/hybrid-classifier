@@ -1,8 +1,8 @@
-"""Typed configuration schema for multi-classifier TOML configurations."""
+"""typed configuration schema for multi-classifier TOML configurations."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import re
 from typing import Any
 
@@ -23,6 +23,7 @@ class RuntimeConfig:
     artifact_dir: str = "artifacts"
     state_dir: str = "state"
     max_workers: int = 4
+    env_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,15 @@ class EncoderConfig:
 
 
 @dataclass(frozen=True)
+class FeatureAdapterConfig:
+    type: str = "text"
+    metadata_fields: tuple[str, ...] = ()
+    signal_keys: tuple[str, ...] = ()
+    include_text: bool = True
+    signal_prefix: str = "sig"
+
+
+@dataclass(frozen=True)
 class HeadConfig:
     type: str = "linear_logistic"
     learning_rate: float = 0.2
@@ -62,6 +72,13 @@ class JudgeConfig:
     endpoint: str = ""
     model: str = ""
     api_key_env: str = "OPENAI_API_KEY"
+    max_tokens_per_window: int | None = None
+    max_tokens: int | None = None
+    lease_ttl_s: float = 60.0
+    timeout_s: float = 30.0
+    budget_window: str = "default"
+    max_retries: int = 0
+    pricing_table_version: str = "none"
 
 
 @dataclass(frozen=True)
@@ -72,6 +89,7 @@ class ClassifierConfig:
     active_profiles: tuple[str, ...]
     profiles: dict[str, OperatingProfile]
     encoder: EncoderConfig = field(default_factory=EncoderConfig)
+    features: FeatureAdapterConfig = field(default_factory=FeatureAdapterConfig)
     head: HeadConfig = field(default_factory=HeadConfig)
     judge: JudgeConfig = field(default_factory=JudgeConfig)
     preload: bool = False
@@ -96,8 +114,28 @@ class ClassifierConfig:
                 )
         if self.encoder.dims <= 0:
             raise ValueError(f"Classifier {self.name!r} encoder.dims must be positive")
+        if self.features.type not in {"text", "dict_signals"}:
+            raise ValueError(
+                f"Classifier {self.name!r} unsupported features.type: {self.features.type!r}"
+            )
         if self.judge.max_calls_per_run < 0:
             raise ValueError(f"Classifier {self.name!r} judge.max_calls_per_run must be >= 0")
+        if self.judge.lease_ttl_s <= 0:
+            raise ValueError(f"Classifier {self.name!r} judge.lease_ttl_s must be positive")
+        if self.judge.timeout_s <= 0:
+            raise ValueError(f"Classifier {self.name!r} judge.timeout_s must be positive")
+        if self.judge.max_retries < 0:
+            raise ValueError(f"Classifier {self.name!r} judge.max_retries must be >= 0")
+        if self.judge.max_tokens_per_window is not None:
+            if self.judge.max_tokens_per_window < 0:
+                raise ValueError(
+                    f"Classifier {self.name!r} judge.max_tokens_per_window must be >= 0"
+                )
+            if self.judge.max_tokens is None or self.judge.max_tokens <= 0:
+                raise ValueError(
+                    f"Classifier {self.name!r} sets judge.max_tokens_per_window without an "
+                    "explicit positive judge.max_tokens provider bound"
+                )
 
 
 @dataclass(frozen=True)
@@ -117,41 +155,40 @@ class CatalogConfig:
         for clf in self.classifiers.values():
             clf.validate()
 
+    def to_canonical_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
 
 def build_profile(
     name: str,
     raw: dict[str, Any],
     presets: dict[PresetKind, PresetDefinition],
 ) -> OperatingProfile:
-    preset_name = raw.get("preset", name if name in presets else "balanced")
+    preset_name = raw.get("preset", "balanced")
     if preset_name not in presets:
         raise ValueError(f"Unknown preset {preset_name!r} for profile {name!r}")
-    base = presets[preset_name]
-    low = float(raw.get("low", base.default_band.low))
-    high = float(raw.get("high", base.default_band.high))
-    default_band = ThresholdBand(
-        low=low,
-        high=high,
-        source=f"profile:{name}",
-    )
+    preset = presets[preset_name]
+    low = float(raw.get("low", preset.default_band.low))
+    high = float(raw.get("high", preset.default_band.high))
+    source = "config" if ("low" in raw or "high" in raw) else "preset"
+    default_band = ThresholdBand(low=low, high=high, source=source)
+
     class_bands: dict[str, ThresholdBand] = {}
     for label, override in raw.get("classes", {}).items():
         c_low = float(override.get("low", low))
         c_high = float(override.get("high", high))
-        class_bands[label] = ThresholdBand(
-            low=c_low,
-            high=c_high,
-            source=f"profile:{name}:class:{label}",
-        )
-    fallback: GrayFallback = raw.get("gray_fallback", base.gray_fallback)
-    if fallback not in ("accept", "reject", "undecided"):
-        raise ValueError(f"Invalid gray_fallback {fallback!r} for profile {name!r}")
+        class_bands[label] = ThresholdBand(low=c_low, high=c_high, source="config_class")
+
+    gray_fallback: GrayFallback = raw.get("gray_fallback", preset.gray_fallback)
+    if gray_fallback not in ("accept", "reject", "undecided"):
+        raise ValueError(f"Invalid gray_fallback {gray_fallback!r} for profile {name!r}")
+
     return OperatingProfile(
         name=name,
         preset=preset_name,
         default_band=default_band,
         class_bands=class_bands,
-        gray_fallback=fallback,
-        preferred_error=raw.get("preferred_error", base.preferred_error),
-        rationale=str(raw.get("rationale", base.rationale)),
+        gray_fallback=gray_fallback,
+        preferred_error=raw.get("preferred_error", preset.preferred_error),
+        rationale=raw.get("rationale", preset.rationale),
     )
