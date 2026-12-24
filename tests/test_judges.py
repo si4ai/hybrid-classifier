@@ -139,3 +139,44 @@ def test_openai_compatible_judge_with_mock_transport(tmp_path: Path) -> None:
     assert res.actual_tokens == 20
     assert len(res.verdicts) == 1
     assert res.verdicts[0].accepted_labels == ("cat.b",)
+
+
+def test_send_without_ledger_refuses_non_dispatched_lease(tmp_path: Path) -> None:
+    """with no ledger, only the DispatchedLease type check guards the transport."""
+
+    calls: list[int] = []
+
+    def fake_transport(req: urllib.request.Request, timeout: float) -> bytes:
+        calls.append(1)
+        return b"{}"
+
+    judge = OpenAICompatibleJudge(
+        "https://example.invalid/v1/chat/completions",
+        "judge-model",
+        transport=fake_transport,
+    )
+    ledger, dispatched = _claim_lease(tmp_path, "call-no-ledger", attempt=1)
+    unclaimed = LeaseToken(
+        reservation_id=dispatched.reservation_id,
+        window_id=dispatched.window_id,
+        call_id=dispatched.call_id,
+        attempt=dispatched.attempt,
+        reserved_tokens=dispatched.reserved_tokens,
+        lease_expires_at=dispatched.lease_expires_at,
+    )
+    lookalike = {
+        "reservation_id": dispatched.reservation_id,
+        "window_id": dispatched.window_id,
+        "call_id": dispatched.call_id,
+        "attempt": dispatched.attempt,
+    }
+    for impostor in (unclaimed, lookalike, "dispatched", None):
+        with pytest.raises(UnrecordedJudgeCallError):
+            judge.send(_sample_request(), lease=impostor, ledger=None)  # type: ignore[arg-type]
+    assert calls == []
+
+    # A real DispatchedLease passes the type check and reaches the transport.
+    with pytest.raises(Exception) as reached:
+        judge.send(_sample_request(), lease=dispatched, ledger=None)
+    assert not isinstance(reached.value, UnrecordedJudgeCallError)
+    assert calls == [1]

@@ -23,7 +23,7 @@ Role names only; no personal or machine names.
 Revision History / SPIN Verification:
 - Rev 0 (draft): initial protocol specification for review.
 - Rev 1 (this revision): folds in the Auditor's SPIN 6.5.1 pass
-  (/workspace/aud45/spin/{budget_ledger.pml,promotion_store.pml,run.sh};
+  (SPIN models budget_ledger.pml and promotion_store.pml, driven by run.sh;
   13/13 checks matched expectation). Four counterexamples/races closed:
   1. Protocol A, Sec 1.7 T1/T2: replay of a dispatched row returned a reusable
      lease / no-op, allowing two provider sends on one (call_id, attempt)
@@ -599,6 +599,14 @@ R1 SERVE_READ / PREDICT_READ   (lock-free)
   2. If the process holds a loaded snapshot for v with verified hashes, use it.
      Otherwise load vNNNN/manifest.json, verify manifest_sha256 and each file
      hash, load head and profiles, cache the immutable snapshot keyed by v.
+     Legacy 0.1.0 compatibility: a manifest written by 0.1.0 has no
+     manifest_sha256 (absent or null) and no files hash map; it is accepted
+     as a legacy unhashed version when head.json and profiles.json exist and
+     load cleanly. A manifest that carries a files hash map but no
+     manifest_sha256, or a manifest_sha256 that is empty, malformed, or
+     mismatched, still fails closed with manifest_hash_mismatch. Versions
+     written by 0.1.1 always record manifest_sha256, so the next train or
+     promotion moves current to a strictly verified version.
   3. Pin that snapshot for the whole request; Prediction.artifact_version = v.
   4. Verification failure: do not serve v; respond with an error (HTTP 500
      with code artifact_integrity, or CLI exit 2) and log
