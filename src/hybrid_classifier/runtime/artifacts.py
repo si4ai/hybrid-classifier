@@ -278,7 +278,11 @@ class ArtifactStore:
         return version
 
     def verify_version(self, version: str) -> dict[str, Any]:
-        """verify manifest_sha256 and all listed file hashes; hard-refuse on any mismatch."""
+        """verify manifest_sha256 and all listed file hashes; hard-refuse on any mismatch.
+
+        A legacy 0.1.0 manifest without manifest_sha256 (absent or null) and without a
+        files hash map is accepted when head.json and profiles.json exist and load.
+        """
 
         v_dir = self.root / version
         manifest_path = v_dir / "manifest.json"
@@ -294,7 +298,11 @@ class ArtifactStore:
             raise ManifestHashMismatchError(
                 f"{self.classifier}/{version}: manifest.json must be a JSON object"
             )
-        recorded_digest = manifest.get("manifest_sha256")
+        if "manifest_sha256" not in manifest or manifest["manifest_sha256"] is None:
+            # Legacy 0.1.0 artifacts carry no manifest_sha256 and no files hash map.
+            # Accept them only when the required files exist and load cleanly.
+            return self._verify_legacy_unhashed(version, v_dir, manifest)
+        recorded_digest = manifest["manifest_sha256"]
         if not isinstance(recorded_digest, str) or not recorded_digest:
             raise ManifestHashMismatchError(
                 f"{self.classifier}/{version}: manifest_sha256 missing"
@@ -342,6 +350,32 @@ class ArtifactStore:
         )
         self._swap_current(version)
         return version
+
+    def _verify_legacy_unhashed(
+        self, version: str, v_dir: Path, manifest: dict[str, Any]
+    ) -> dict[str, Any]:
+        """accept a legacy 0.1.0 manifest (no manifest_sha256) if its files load cleanly."""
+
+        if "files" in manifest:
+            # 0.1.0 never wrote a files hash map; a hashed-era manifest that lost
+            # its digest is treated as tampered and fails closed.
+            raise ManifestHashMismatchError(
+                f"{self.classifier}/{version}: manifest_sha256 missing"
+            )
+        for rel_name in ("head.json", "profiles.json"):
+            if not (v_dir / rel_name).is_file():
+                raise ManifestHashMismatchError(
+                    f"{self.classifier}/{version}: legacy artifact file {rel_name!r} missing"
+                )
+        try:
+            _load_head(v_dir)
+            raw_profiles = json.loads((v_dir / "profiles.json").read_text(encoding="utf-8"))
+            _deserialize_profiles(raw_profiles)
+        except Exception as exc:
+            raise ManifestHashMismatchError(
+                f"{self.classifier}/{version}: legacy artifact files unreadable: {exc}"
+            ) from exc
+        return manifest
 
     def load_version_verified(
         self, version: str
