@@ -5,6 +5,9 @@ on:
     branches: ["main", "release/**"]
   pull_request:
   workflow_dispatch:
+  # release.yml calls this workflow at a v* tag, so the ci_gate runs
+  # before anything is built for pypi.
+  workflow_call:
 
 permissions:
   contents: read
