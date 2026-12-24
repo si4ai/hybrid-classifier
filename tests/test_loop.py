@@ -328,3 +328,120 @@ def test_cli_loop_run_and_rollback(tmp_path: Path, capsys: pytest.CaptureFixture
     with pytest.raises(SystemExit) as exc:
         main(["loop", "--help"])
     assert exc.value.code == 0
+
+
+# ---- rollback guard: only promoted versions can become current ---------------
+
+
+def _flipped(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    out = []
+    for rec in rows:
+        flipped = dict(rec)
+        flipped["labels"] = ["layer.ui"] if rec["labels"] == ["layer.api"] else ["layer.api"]
+        out.append(flipped)
+    return out
+
+
+def _rollback_cli(cfg_path: Path, *extra: str) -> int:
+    return main(
+        ["loop", "rollback", "--config", str(cfg_path), "--classifier", "demo", *extra]
+    )
+
+
+def test_rollback_refuses_gate_rejected_version_and_skips_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Reproduce the 0.1.0 remeasure sequence: promote, reject, --to-version rejected, promote, default rollback."""
+
+    catalog, cfg_path = _catalog(tmp_path)
+    heldout = rows_from_records(_records("h"))
+    good = rows_from_records(_records("a") + _records("b"))
+    store = ArtifactStore(tmp_path / "artifacts", "demo")
+    promotions = PromotionStore(store)
+
+    first = LoopPipeline(catalog, "demo").run(good, heldout)
+    assert first.decision == "promote" and first.current_version == "v0001"
+
+    second = LoopPipeline(catalog, "demo").run(rows_from_records(_flipped(_records("a") + _records("b"))), heldout)
+    assert second.decision == "reject" and second.candidate_version == "v0002"
+    assert store.current_version() == "v0001"
+
+    capsys.readouterr()
+    assert _rollback_cli(cfg_path, "--to-version", "v0002") == 2
+    err = capsys.readouterr().err
+    assert "never promoted" in err and "v0002" in err
+    assert store.current_version() == "v0001"
+    assert promotions.history() == ["v0001"]
+
+    third = LoopPipeline(catalog, "demo").run(good + rows_from_records(_records("c")), heldout)
+    assert third.decision == "promote" and third.current_version == "v0003"
+
+    assert _rollback_cli(cfg_path) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["current_version"] == "v0001"
+    assert store.current_version() == "v0001"
+    assert "v0002" not in promotions.history()
+
+
+def test_rollback_to_promoted_version_still_works(tmp_path: Path) -> None:
+    catalog, _ = _catalog(tmp_path)
+    heldout = rows_from_records(_records("h"))
+    good = rows_from_records(_records("a") + _records("b"))
+    assert LoopPipeline(catalog, "demo").run(good, heldout).decision == "promote"
+    second = LoopPipeline(catalog, "demo").run(good + rows_from_records(_records("c")), heldout)
+    assert second.decision == "promote"
+    later = second.current_version
+    assert later is not None and later != "v0001"
+    store = ArtifactStore(tmp_path / "artifacts", "demo")
+    assert LoopPipeline(catalog, "demo").rollback("v0001") == "v0001"
+    # The later version was promoted earlier and dropped from the recorded history by the rollback.
+    assert LoopPipeline(catalog, "demo").rollback(later) == later
+    assert store.current_version() == later
+    assert PromotionStore(store).history() == ["v0001", later]
+
+
+def test_rollback_repairs_history_polluted_by_rejected_version(tmp_path: Path) -> None:
+    """A history written by the buggy 0.1.0 rollback must not lead back to a rejected version."""
+
+    catalog, _ = _catalog(tmp_path)
+    heldout = rows_from_records(_records("h"))
+    good = rows_from_records(_records("a") + _records("b"))
+    assert LoopPipeline(catalog, "demo").run(good, heldout).decision == "promote"
+    assert LoopPipeline(catalog, "demo").run(rows_from_records(_flipped(_records("a") + _records("b"))), heldout).decision == "reject"
+    store = ArtifactStore(tmp_path / "artifacts", "demo")
+    promotions = PromotionStore(store)
+
+    # Simulate the old bug: the rejected v0002 was made current and appended to history.
+    store._swap_current("v0002")
+    promotions._write_history(["v0001", "v0002"])
+    assert LoopPipeline(catalog, "demo").rollback() == "v0001"
+    assert store.current_version() == "v0001"
+
+    # Polluted history with a later promoted version on top.
+    store._swap_current("v0001")
+    promotions._write_history(["v0001"])
+    third = LoopPipeline(catalog, "demo").run(good + rows_from_records(_records("c")), heldout)
+    assert third.decision == "promote"
+    promoted_third = third.current_version
+    promotions._write_history(["v0001", "v0002", promoted_third])
+    assert LoopPipeline(catalog, "demo").rollback() == "v0001"
+    assert store.current_version() == "v0001"
+    assert promotions.history() == ["v0001"]
+
+
+def test_rollback_accepts_version_trained_outside_loop(tmp_path: Path) -> None:
+    catalog, _ = _catalog(tmp_path)
+    items = [Item(id=str(r["id"]), text=str(r["text"])) for r in _records("t")]
+    labels = [list(r["labels"]) for r in _records("t")]  # type: ignore[arg-type]
+    trained = catalog.train("demo", items, labels)
+    heldout = rows_from_records(_records("h"))
+    good = rows_from_records(_records("a") + _records("b"))
+    result = LoopPipeline(catalog, "demo").run(good, heldout)
+    store = ArtifactStore(tmp_path / "artifacts", "demo")
+    assert result.decision == "promote"
+    assert LoopPipeline(catalog, "demo").rollback() == trained
+    assert store.current_version() == trained
+    # and an explicit rollback back to it is accepted as well
+    assert LoopPipeline(catalog, "demo").rollback(result.current_version) == result.current_version
+    assert LoopPipeline(catalog, "demo").rollback(trained) == trained
+    assert store.current_version() == trained

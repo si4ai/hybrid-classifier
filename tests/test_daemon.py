@@ -218,3 +218,27 @@ def test_cli_serve_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert exc.value.code == 0
     out = capsys.readouterr().out
     assert "--host" in out and "--port" in out and "--config" in out
+
+
+def test_cli_serve_port_in_use_reports_clean_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import socket
+
+    cfg_path, _ = _setup(tmp_path)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        port = holder.getsockname()[1]
+        code = main(
+            ["serve", "--config", str(cfg_path), "--host", "127.0.0.1", "--port", str(port)]
+        )
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "Traceback" not in captured.err
+    lines = [line for line in captured.err.splitlines() if line.strip()]
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert "cannot bind hc serve" in payload["error"]
+    assert str(port) in payload["error"]
+    assert captured.out == ""

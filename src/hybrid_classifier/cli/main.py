@@ -164,7 +164,18 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
-    server = build_server(catalog, host=args.host, port=args.port)
+    try:
+        server = build_server(catalog, host=args.host, port=args.port)
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        print(
+            json.dumps(
+                {"error": f"cannot bind hc serve to {args.host}:{args.port}: {reason}"},
+                sort_keys=True,
+            ),
+            file=sys.stderr,
+        )
+        return 2
     host, port = server.server_address[:2]
     print(
         json.dumps(
@@ -219,7 +230,7 @@ def _cmd_loop_rollback(args: argparse.Namespace) -> int:
     pipeline = LoopPipeline(catalog, args.classifier)
     try:
         target = pipeline.rollback(args.to_version)
-    except (RuntimeError, FileNotFoundError) as exc:
+    except (RuntimeError, ValueError, FileNotFoundError) as exc:
         print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
         return 2
     print(
@@ -370,7 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rb = loop_sub.add_parser("rollback", help="Roll back to the previously promoted version.")
     p_rb.add_argument("--config", required=True, help="Path to TOML config.")
     p_rb.add_argument("--classifier", required=True, help="Named classifier.")
-    p_rb.add_argument("--to-version", default=None, help="Explicit version to roll back to.")
+    p_rb.add_argument("--to-version", default=None, help="Explicit previously promoted version to roll back to (gate-rejected versions are refused).")
     p_rb.set_defaults(func=_cmd_loop_rollback)
 
     return parser

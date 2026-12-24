@@ -69,4 +69,22 @@ hc loop run --config examples/hybrid-classifier.toml --classifier rco_concepts -
 hc loop rollback --config examples/hybrid-classifier.toml --classifier rco_concepts
 ```
 
+### Bundled labeled example dataset
+
+`examples/rco_concepts.labeled.jsonl` holds 108 labeled rows (36 each for `layer.api`,
+`layer.ui`, and `parse.codegen`) in 12 `group` values, one per example repository, so the
+loop's group split keeps every group on one side. Each line is a JSON object with `id`,
+`text`, `labels`, and `group`. Run the loop on it straight from a source checkout:
+
+```bash
+hc loop run --config examples/hybrid-classifier.toml --classifier rco_concepts \
+  --input examples/rco_concepts.labeled.jsonl
+hc loop run --config examples/hybrid-classifier.toml --classifier rco_concepts \
+  --input examples/rco_concepts.labeled.jsonl --trainer prototype
+hc loop rollback --config examples/hybrid-classifier.toml --classifier rco_concepts
+```
+
+`hc loop rollback --to-version vNNNN` accepts only a version that was promoted; a
+gate-rejected candidate is refused with exit code 2 and `current` stays unchanged.
+
 Docker and MCP stay tabled for 0.2.0+.
