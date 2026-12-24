@@ -1,0 +1,108 @@
+{"id": "layer.api-0-0", "text": "http api rest endpoint json handler module file repo0 item0", "labels": ["layer.api"], "group": "repo0"}
+{"id": "layer.api-0-1", "text": "fastapi route controller api request file test repo0 item1", "labels": ["layer.api"], "group": "repo0"}
+{"id": "layer.api-0-2", "text": "graphql api schema resolver endpoint call core repo0 item2", "labels": ["layer.api"], "group": "repo0"}
+{"id": "layer.ui-0-0", "text": "react button dom widget ui component module file repo0 item0", "labels": ["layer.ui"], "group": "repo0"}
+{"id": "layer.ui-0-1", "text": "css modal stylesheet view ui layout file test repo0 item1", "labels": ["layer.ui"], "group": "repo0"}
+{"id": "layer.ui-0-2", "text": "ui dropdown menu widget render page call core repo0 item2", "labels": ["layer.ui"], "group": "repo0"}
+{"id": "parse.codegen-0-0", "text": "parser ast codegen emit source module file repo0 item0", "labels": ["parse.codegen"], "group": "repo0"}
+{"id": "parse.codegen-0-1", "text": "lexer token grammar parse input file test repo0 item1", "labels": ["parse.codegen"], "group": "repo0"}
+{"id": "parse.codegen-0-2", "text": "compiler codegen ir lowering pass call core repo0 item2", "labels": ["parse.codegen"], "group": "repo0"}
+{"id": "layer.api-1-0", "text": "fastapi route controller api request test call repo1 item0", "labels": ["layer.api"], "group": "repo1"}
+{"id": "layer.api-1-1", "text": "graphql api schema resolver endpoint node node repo1 item1", "labels": ["layer.api"], "group": "repo1"}
+{"id": "layer.api-1-2", "text": "rest api auth token endpoint response core module repo1 item2", "labels": ["layer.api"], "group": "repo1"}
+{"id": "layer.ui-1-0", "text": "css modal stylesheet view ui layout test call repo1 item0", "labels": ["layer.ui"], "group": "repo1"}
+{"id": "layer.ui-1-1", "text": "ui dropdown menu widget render page node node repo1 item1", "labels": ["layer.ui"], "group": "repo1"}
+{"id": "layer.ui-1-2", "text": "frontend ui component css theme view core module repo1 item2", "labels": ["layer.ui"], "group": "repo1"}
+{"id": "parse.codegen-1-0", "text": "lexer token grammar parse input test call repo1 item0", "labels": ["parse.codegen"], "group": "repo1"}
+{"id": "parse.codegen-1-1", "text": "compiler codegen ir lowering pass node node repo1 item1", "labels": ["parse.codegen"], "group": "repo1"}
+{"id": "parse.codegen-1-2", "text": "syntax tree visitor codegen module core module repo1 item2", "labels": ["parse.codegen"], "group": "repo1"}
+{"id": "layer.api-2-0", "text": "graphql api schema resolver endpoint module test repo2 item0", "labels": ["layer.api"], "group": "repo2"}
+{"id": "layer.api-2-1", "text": "rest api auth token endpoint response file core repo2 item1", "labels": ["layer.api"], "group": "repo2"}
+{"id": "layer.api-2-2", "text": "api gateway route handler json body call file repo2 item2", "labels": ["layer.api"], "group": "repo2"}
+{"id": "layer.ui-2-0", "text": "ui dropdown menu widget render page module test repo2 item0", "labels": ["layer.ui"], "group": "repo2"}
+{"id": "layer.ui-2-1", "text": "frontend ui component css theme view file core repo2 item1", "labels": ["layer.ui"], "group": "repo2"}
+{"id": "layer.ui-2-2", "text": "html page ui button click widget call file repo2 item2", "labels": ["layer.ui"], "group": "repo2"}
+{"id": "parse.codegen-2-0", "text": "compiler codegen ir lowering pass module test repo2 item0", "labels": ["parse.codegen"], "group": "repo2"}
+{"id": "parse.codegen-2-1", "text": "syntax tree visitor codegen module file core repo2 item1", "labels": ["parse.codegen"], "group": "repo2"}
+{"id": "parse.codegen-2-2", "text": "transpile source map parse output call file repo2 item2", "labels": ["parse.codegen"], "group": "repo2"}
+{"id": "layer.api-3-0", "text": "rest api auth token endpoint response test node repo3 item0", "labels": ["layer.api"], "group": "repo3"}
+{"id": "layer.api-3-1", "text": "api gateway route handler json body node module repo3 item1", "labels": ["layer.api"], "group": "repo3"}
+{"id": "layer.api-3-2", "text": "openapi api spec endpoint client core call repo3 item2", "labels": ["layer.api"], "group": "repo3"}
+{"id": "layer.ui-3-0", "text": "frontend ui component css theme view test node repo3 item0", "labels": ["layer.ui"], "group": "repo3"}
+{"id": "layer.ui-3-1", "text": "html page ui button click widget node module repo3 item1", "labels": ["layer.ui"], "group": "repo3"}
+{"id": "layer.ui-3-2", "text": "vue ui component template style page core call repo3 item2", "labels": ["layer.ui"], "group": "repo3"}
+{"id": "parse.codegen-3-0", "text": "syntax tree visitor codegen module test node repo3 item0", "labels": ["parse.codegen"], "group": "repo3"}
+{"id": "parse.codegen-3-1", "text": "transpile source map parse output node module repo3 item1", "labels": ["parse.codegen"], "group": "repo3"}
+{"id": "parse.codegen-3-2", "text": "parser grammar ast node visitor core call repo3 item2", "labels": ["parse.codegen"], "group": "repo3"}
+{"id": "layer.api-4-0", "text": "api gateway route handler json body module core repo4 item0", "labels": ["layer.api"], "group": "repo4"}
+{"id": "layer.api-4-1", "text": "openapi api spec endpoint client file file repo4 item1", "labels": ["layer.api"], "group": "repo4"}
+{"id": "layer.api-4-2", "text": "http api rest endpoint json handler call test repo4 item2", "labels": ["layer.api"], "group": "repo4"}
+{"id": "layer.ui-4-0", "text": "html page ui button click widget module core repo4 item0", "labels": ["layer.ui"], "group": "repo4"}
+{"id": "layer.ui-4-1", "text": "vue ui component template style page file file repo4 item1", "labels": ["layer.ui"], "group": "repo4"}
+{"id": "layer.ui-4-2", "text": "react button dom widget ui component call test repo4 item2", "labels": ["layer.ui"], "group": "repo4"}
+{"id": "parse.codegen-4-0", "text": "transpile source map parse output module core repo4 item0", "labels": ["parse.codegen"], "group": "repo4"}
+{"id": "parse.codegen-4-1", "text": "parser grammar ast node visitor file file repo4 item1", "labels": ["parse.codegen"], "group": "repo4"}
+{"id": "parse.codegen-4-2", "text": "parser ast codegen emit source call test repo4 item2", "labels": ["parse.codegen"], "group": "repo4"}
+{"id": "layer.api-5-0", "text": "openapi api spec endpoint client test module repo5 item0", "labels": ["layer.api"], "group": "repo5"}
+{"id": "layer.api-5-1", "text": "http api rest endpoint json handler node call repo5 item1", "labels": ["layer.api"], "group": "repo5"}
+{"id": "layer.api-5-2", "text": "fastapi route controller api request core node repo5 item2", "labels": ["layer.api"], "group": "repo5"}
+{"id": "layer.ui-5-0", "text": "vue ui component template style page test module repo5 item0", "labels": ["layer.ui"], "group": "repo5"}
+{"id": "layer.ui-5-1", "text": "react button dom widget ui component node call repo5 item1", "labels": ["layer.ui"], "group": "repo5"}
+{"id": "layer.ui-5-2", "text": "css modal stylesheet view ui layout core node repo5 item2", "labels": ["layer.ui"], "group": "repo5"}
+{"id": "parse.codegen-5-0", "text": "parser grammar ast node visitor test module repo5 item0", "labels": ["parse.codegen"], "group": "repo5"}
+{"id": "parse.codegen-5-1", "text": "parser ast codegen emit source node call repo5 item1", "labels": ["parse.codegen"], "group": "repo5"}
+{"id": "parse.codegen-5-2", "text": "lexer token grammar parse input core node repo5 item2", "labels": ["parse.codegen"], "group": "repo5"}
+{"id": "layer.api-6-0", "text": "http api rest endpoint json handler module file repo6 item0", "labels": ["layer.api"], "group": "repo6"}
+{"id": "layer.api-6-1", "text": "fastapi route controller api request file test repo6 item1", "labels": ["layer.api"], "group": "repo6"}
+{"id": "layer.api-6-2", "text": "graphql api schema resolver endpoint call core repo6 item2", "labels": ["layer.api"], "group": "repo6"}
+{"id": "layer.ui-6-0", "text": "react button dom widget ui component module file repo6 item0", "labels": ["layer.ui"], "group": "repo6"}
+{"id": "layer.ui-6-1", "text": "css modal stylesheet view ui layout file test repo6 item1", "labels": ["layer.ui"], "group": "repo6"}
+{"id": "layer.ui-6-2", "text": "ui dropdown menu widget render page call core repo6 item2", "labels": ["layer.ui"], "group": "repo6"}
+{"id": "parse.codegen-6-0", "text": "parser ast codegen emit source module file repo6 item0", "labels": ["parse.codegen"], "group": "repo6"}
+{"id": "parse.codegen-6-1", "text": "lexer token grammar parse input file test repo6 item1", "labels": ["parse.codegen"], "group": "repo6"}
+{"id": "parse.codegen-6-2", "text": "compiler codegen ir lowering pass call core repo6 item2", "labels": ["parse.codegen"], "group": "repo6"}
+{"id": "layer.api-7-0", "text": "fastapi route controller api request test call repo7 item0", "labels": ["layer.api"], "group": "repo7"}
+{"id": "layer.api-7-1", "text": "graphql api schema resolver endpoint node node repo7 item1", "labels": ["layer.api"], "group": "repo7"}
+{"id": "layer.api-7-2", "text": "rest api auth token endpoint response core module repo7 item2", "labels": ["layer.api"], "group": "repo7"}
+{"id": "layer.ui-7-0", "text": "css modal stylesheet view ui layout test call repo7 item0", "labels": ["layer.ui"], "group": "repo7"}
+{"id": "layer.ui-7-1", "text": "ui dropdown menu widget render page node node repo7 item1", "labels": ["layer.ui"], "group": "repo7"}
+{"id": "layer.ui-7-2", "text": "frontend ui component css theme view core module repo7 item2", "labels": ["layer.ui"], "group": "repo7"}
+{"id": "parse.codegen-7-0", "text": "lexer token grammar parse input test call repo7 item0", "labels": ["parse.codegen"], "group": "repo7"}
+{"id": "parse.codegen-7-1", "text": "compiler codegen ir lowering pass node node repo7 item1", "labels": ["parse.codegen"], "group": "repo7"}
+{"id": "parse.codegen-7-2", "text": "syntax tree visitor codegen module core module repo7 item2", "labels": ["parse.codegen"], "group": "repo7"}
+{"id": "layer.api-8-0", "text": "graphql api schema resolver endpoint module test repo8 item0", "labels": ["layer.api"], "group": "repo8"}
+{"id": "layer.api-8-1", "text": "rest api auth token endpoint response file core repo8 item1", "labels": ["layer.api"], "group": "repo8"}
+{"id": "layer.api-8-2", "text": "api gateway route handler json body call file repo8 item2", "labels": ["layer.api"], "group": "repo8"}
+{"id": "layer.ui-8-0", "text": "ui dropdown menu widget render page module test repo8 item0", "labels": ["layer.ui"], "group": "repo8"}
+{"id": "layer.ui-8-1", "text": "frontend ui component css theme view file core repo8 item1", "labels": ["layer.ui"], "group": "repo8"}
+{"id": "layer.ui-8-2", "text": "html page ui button click widget call file repo8 item2", "labels": ["layer.ui"], "group": "repo8"}
+{"id": "parse.codegen-8-0", "text": "compiler codegen ir lowering pass module test repo8 item0", "labels": ["parse.codegen"], "group": "repo8"}
+{"id": "parse.codegen-8-1", "text": "syntax tree visitor codegen module file core repo8 item1", "labels": ["parse.codegen"], "group": "repo8"}
+{"id": "parse.codegen-8-2", "text": "transpile source map parse output call file repo8 item2", "labels": ["parse.codegen"], "group": "repo8"}
+{"id": "layer.api-9-0", "text": "rest api auth token endpoint response test node repo9 item0", "labels": ["layer.api"], "group": "repo9"}
+{"id": "layer.api-9-1", "text": "api gateway route handler json body node module repo9 item1", "labels": ["layer.api"], "group": "repo9"}
+{"id": "layer.api-9-2", "text": "openapi api spec endpoint client core call repo9 item2", "labels": ["layer.api"], "group": "repo9"}
+{"id": "layer.ui-9-0", "text": "frontend ui component css theme view test node repo9 item0", "labels": ["layer.ui"], "group": "repo9"}
+{"id": "layer.ui-9-1", "text": "html page ui button click widget node module repo9 item1", "labels": ["layer.ui"], "group": "repo9"}
+{"id": "layer.ui-9-2", "text": "vue ui component template style page core call repo9 item2", "labels": ["layer.ui"], "group": "repo9"}
+{"id": "parse.codegen-9-0", "text": "syntax tree visitor codegen module test node repo9 item0", "labels": ["parse.codegen"], "group": "repo9"}
+{"id": "parse.codegen-9-1", "text": "transpile source map parse output node module repo9 item1", "labels": ["parse.codegen"], "group": "repo9"}
+{"id": "parse.codegen-9-2", "text": "parser grammar ast node visitor core call repo9 item2", "labels": ["parse.codegen"], "group": "repo9"}
+{"id": "layer.api-10-0", "text": "api gateway route handler json body module core repo10 item0", "labels": ["layer.api"], "group": "repo10"}
+{"id": "layer.api-10-1", "text": "openapi api spec endpoint client file file repo10 item1", "labels": ["layer.api"], "group": "repo10"}
+{"id": "layer.api-10-2", "text": "http api rest endpoint json handler call test repo10 item2", "labels": ["layer.api"], "group": "repo10"}
+{"id": "layer.ui-10-0", "text": "html page ui button click widget module core repo10 item0", "labels": ["layer.ui"], "group": "repo10"}
+{"id": "layer.ui-10-1", "text": "vue ui component template style page file file repo10 item1", "labels": ["layer.ui"], "group": "repo10"}
+{"id": "layer.ui-10-2", "text": "react button dom widget ui component call test repo10 item2", "labels": ["layer.ui"], "group": "repo10"}
+{"id": "parse.codegen-10-0", "text": "transpile source map parse output module core repo10 item0", "labels": ["parse.codegen"], "group": "repo10"}
+{"id": "parse.codegen-10-1", "text": "parser grammar ast node visitor file file repo10 item1", "labels": ["parse.codegen"], "group": "repo10"}
+{"id": "parse.codegen-10-2", "text": "parser ast codegen emit source call test repo10 item2", "labels": ["parse.codegen"], "group": "repo10"}
+{"id": "layer.api-11-0", "text": "openapi api spec endpoint client test module repo11 item0", "labels": ["layer.api"], "group": "repo11"}
+{"id": "layer.api-11-1", "text": "http api rest endpoint json handler node call repo11 item1", "labels": ["layer.api"], "group": "repo11"}
+{"id": "layer.api-11-2", "text": "fastapi route controller api request core node repo11 item2", "labels": ["layer.api"], "group": "repo11"}
+{"id": "layer.ui-11-0", "text": "vue ui component template style page test module repo11 item0", "labels": ["layer.ui"], "group": "repo11"}
+{"id": "layer.ui-11-1", "text": "react button dom widget ui component node call repo11 item1", "labels": ["layer.ui"], "group": "repo11"}
+{"id": "layer.ui-11-2", "text": "css modal stylesheet view ui layout core node repo11 item2", "labels": ["layer.ui"], "group": "repo11"}
+{"id": "parse.codegen-11-0", "text": "parser grammar ast node visitor test module repo11 item0", "labels": ["parse.codegen"], "group": "repo11"}
+{"id": "parse.codegen-11-1", "text": "parser ast codegen emit source node call repo11 item1", "labels": ["parse.codegen"], "group": "repo11"}
+{"id": "parse.codegen-11-2", "text": "lexer token grammar parse input core node repo11 item2", "labels": ["parse.codegen"], "group": "repo11"}

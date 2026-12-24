@@ -203,14 +203,75 @@ class PromotionStore:
             history.append(version)
         self._write_history(history)
 
-    def rollback(self, target_version: str | None = None) -> str:
-        """Return to the previously promoted version (or an explicit promoted target)."""
+    def _manifest(self, version: str) -> dict[str, Any]:
+        manifest = self.store.root / version / "manifest.json"
+        if not manifest.is_file():
+            return {}
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
 
-        history = self._read_history()
+    def _gate_promote(self, version: str) -> bool | None:
+        """The loop gate decision in a version manifest (None when the version has no gate)."""
+
+        gate = self._manifest(version).get("gate")
+        if isinstance(gate, dict) and "promote" in gate:
+            return bool(gate["promote"])
+        return None
+
+    def promoted_versions(self) -> set[str]:
+        """Versions that were ever promoted.
+
+        Loop candidates are written before the gate decides, so a version directory alone
+        never proves promotion. A loop version counts when its manifest records a passing
+        gate; it stays eligible after a rollback drops it from the recorded history.
+        Versions written outside the loop (for example by `hc train`) carry no gate and
+        became current when written, so they count too. Recorded history entries count
+        unless their gate rejected them (an earlier release could append a rejected
+        version to the history through `--to-version`).
+        """
+
+        versions = self.store.list_versions()
+        promoted = {v for v in self._read_history() if v in versions}
+        for v in versions:
+            manifest = self._manifest(v)
+            decision = self._gate_promote(v)
+            if decision is True:
+                promoted.add(v)
+            elif decision is None and "gate" not in manifest and "loop_run_id" not in manifest:
+                promoted.add(v)
+        return {v for v in promoted if self._gate_promote(v) is not False}
+
+    def promoted_history(self) -> list[str]:
+        """Recorded promotion history with gate-rejected or missing entries removed."""
+
+        promoted = self.promoted_versions()
+        out: list[str] = []
+        for v in self._read_history():
+            if v in promoted and (not out or out[-1] != v):
+                out.append(v)
+        return out
+
+    def rollback(self, target_version: str | None = None) -> str:
+        """Return to the previously promoted version (or an explicit promoted target).
+
+        Only versions that were promoted can become current through rollback: a
+        gate-rejected candidate is refused, and rejected entries that an earlier release
+        may have written into the history are skipped.
+        """
+
+        history = self.promoted_history()
         current = self.store.current_version()
         if target_version is not None:
             if target_version not in self.store.list_versions():
                 raise FileNotFoundError(f"Unknown version {target_version!r}")
+            if target_version not in self.promoted_versions():
+                raise ValueError(
+                    f"Cannot rollback to {target_version!r}: version was never promoted"
+                    " (gate-rejected candidates cannot become current)"
+                )
             self.store._swap_current(target_version)
             if target_version in history:
                 history = history[: history.index(target_version) + 1]
@@ -221,10 +282,13 @@ class PromotionStore:
         if current in history:
             idx = history.index(current)
         else:
+            # current is rejected, unpromoted, or unset: step back to the latest promoted one.
             idx = len(history)
         if idx <= 0:
             raise RuntimeError("Cannot rollback: no previously promoted version")
         target = history[idx - 1]
+        if target == current:
+            raise RuntimeError("Cannot rollback: no previously promoted version")
         self.store._swap_current(target)
         self._write_history(history[:idx])
         return target
