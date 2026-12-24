@@ -8,8 +8,18 @@ from pathlib import Path
 from typing import Any
 
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
+from hybrid_classifier.heads.prototype import PrototypeHead
 from hybrid_classifier.models import OperatingProfile, ThresholdBand
 from hybrid_classifier.protocols import HeadStrategy
+
+
+def _load_head(v_dir: Path) -> HeadStrategy:
+    """Load a saved head by the type recorded in head.json."""
+
+    payload = json.loads((v_dir / "head.json").read_text(encoding="utf-8"))
+    if payload.get("type") == PrototypeHead.name:
+        return PrototypeHead.load(v_dir)
+    return LinearLogisticHead.load(v_dir)
 
 
 class ArtifactStore:
@@ -107,12 +117,12 @@ class ArtifactStore:
         self._swap_current(version)
         return version
 
-    def load_current(self) -> tuple[str, LinearLogisticHead, dict[str, OperatingProfile]]:
+    def load_current(self) -> tuple[str, HeadStrategy, dict[str, OperatingProfile]]:
         version = self.current_version()
         if version is None:
             raise FileNotFoundError(f"No promoted artifact found for classifier {self.classifier!r}")
         v_dir = self.root / version
-        head = LinearLogisticHead.load(v_dir)
+        head = _load_head(v_dir)
         raw_profiles = json.loads((v_dir / "profiles.json").read_text(encoding="utf-8"))
         profiles: dict[str, OperatingProfile] = {}
         for name, p in raw_profiles.items():
