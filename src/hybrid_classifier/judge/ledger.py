@@ -353,16 +353,28 @@ class SqliteBudgetLedger:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(
-            str(self.db_path),
-            timeout=self.busy_timeout_ms / 1000.0,
-            isolation_level=None,
-            check_same_thread=False,
-        )
-        conn.execute(f"PRAGMA busy_timeout = {int(self.busy_timeout_ms)}")
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = FULL")
-        return conn
+        deadline = time.monotonic() + max(1.0, self.busy_timeout_ms / 1000.0)
+        delay = 0.01
+        while True:
+            conn = sqlite3.connect(
+                str(self.db_path),
+                timeout=self.busy_timeout_ms / 1000.0,
+                isolation_level=None,
+                check_same_thread=False,
+            )
+            try:
+                conn.execute(f"PRAGMA busy_timeout = {int(self.busy_timeout_ms)}")
+                conn.execute("PRAGMA journal_mode = WAL")
+                conn.execute("PRAGMA synchronous = FULL")
+                return conn
+            except sqlite3.OperationalError as exc:
+                conn.close()
+                if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                    raise
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(delay)
+                delay = min(0.1, delay * 1.5)
 
     def _next_seq(self, cur: sqlite3.Cursor) -> int:
         cur.execute("INSERT OR IGNORE INTO ledger_meta(key, value) VALUES ('seq', 0)")
@@ -381,57 +393,68 @@ class SqliteBudgetLedger:
 
     def _init_db(self) -> None:
         now = time.time()
+        deadline = time.monotonic() + max(1.0, self.busy_timeout_ms / 1000.0)
+        delay = 0.01
         with self._thread_lock:
-            conn = self._connect()
-            try:
-                conn.executescript(_SCHEMA_SQL)
-                conn.execute("BEGIN IMMEDIATE")
+            while True:
+                conn = self._connect()
                 try:
-                    cur = conn.cursor()
-                    existing = cur.execute(
-                        "SELECT cap_tokens, cap_calls, lease_ttl_s, window_id "
-                        "FROM budget_config WHERE classifier = ?",
-                        (self.classifier,),
-                    ).fetchone()
-                    if existing is None:
-                        cur.execute(
-                            "INSERT INTO budget_config(classifier, cap_tokens, cap_calls, "
-                            "lease_ttl_s, window_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-                            (
-                                self.classifier,
-                                self.cap_tokens,
-                                self.cap_calls,
-                                self.lease_ttl_s,
-                                self.window_id,
-                                now,
-                            ),
-                        )
-                    else:
-                        if (
-                            existing[0] != self.cap_tokens
-                            or existing[1] != self.cap_calls
-                            or float(existing[2]) != self.lease_ttl_s
-                            or existing[3] != self.window_id
-                        ):
+                    conn.executescript(_SCHEMA_SQL)
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        cur = conn.cursor()
+                        existing = cur.execute(
+                            "SELECT cap_tokens, cap_calls, lease_ttl_s, window_id "
+                            "FROM budget_config WHERE classifier = ?",
+                            (self.classifier,),
+                        ).fetchone()
+                        if existing is None:
                             cur.execute(
-                                "UPDATE budget_config SET cap_tokens = ?, cap_calls = ?, "
-                                "lease_ttl_s = ?, window_id = ?, updated_at = ? "
-                                "WHERE classifier = ?",
+                                "INSERT INTO budget_config(classifier, cap_tokens, cap_calls, "
+                                "lease_ttl_s, window_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
                                 (
+                                    self.classifier,
                                     self.cap_tokens,
                                     self.cap_calls,
                                     self.lease_ttl_s,
                                     self.window_id,
                                     now,
-                                    self.classifier,
                                 ),
                             )
-                    conn.execute("COMMIT")
-                except Exception:
-                    conn.execute("ROLLBACK")
-                    raise
-            finally:
-                conn.close()
+                        else:
+                            if (
+                                existing[0] != self.cap_tokens
+                                or existing[1] != self.cap_calls
+                                or float(existing[2]) != self.lease_ttl_s
+                                or existing[3] != self.window_id
+                            ):
+                                cur.execute(
+                                    "UPDATE budget_config SET cap_tokens = ?, cap_calls = ?, "
+                                    "lease_ttl_s = ?, window_id = ?, updated_at = ? "
+                                    "WHERE classifier = ?",
+                                    (
+                                        self.cap_tokens,
+                                        self.cap_calls,
+                                        self.lease_ttl_s,
+                                        self.window_id,
+                                        now,
+                                        self.classifier,
+                                    ),
+                                )
+                        conn.execute("COMMIT")
+                    except Exception:
+                        conn.execute("ROLLBACK")
+                        raise
+                    return
+                except sqlite3.OperationalError as exc:
+                    if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(delay)
+                    delay = min(0.1, delay * 1.5)
+                finally:
+                    conn.close()
 
     def _reap_expired_tx(
         self,

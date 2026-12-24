@@ -242,7 +242,11 @@ def test_sigkill_reserved_vs_dispatched_and_late_settle(tmp_path: Path) -> None:
     )
     p_r.start()
     p_d.start()
+    deadline = time.monotonic() + 15.0
     while not (ready_r.exists() and ready_d.exists()):
+        assert p_r.is_alive(), f"reserved worker exited early with code {p_r.exitcode}"
+        assert p_d.is_alive(), f"dispatched worker exited early with code {p_d.exitcode}"
+        assert time.monotonic() < deadline, "timed out waiting for SIGKILL test workers"
         time.sleep(0.02)
     os.kill(p_r.pid, signal.SIGKILL)
     os.kill(p_d.pid, signal.SIGKILL)
