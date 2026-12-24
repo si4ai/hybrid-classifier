@@ -1,4 +1,4 @@
-"""Core domain models and value objects for hybrid-classifier."""
+"""core domain models and value objects for hybrid-classifier."""
 
 from __future__ import annotations
 
@@ -10,11 +10,18 @@ DecisionKind = Literal["accept", "gray", "reject", "undecided"]
 PresetKind = Literal["recall", "balanced", "precision"]
 GrayFallback = Literal["accept", "reject", "undecided"]
 EscalationMode = Literal["sync", "async", "off"]
+EscalationStatus = Literal[
+    "judged",
+    "unescalated:budget",
+    "unescalated:judge_off",
+    "unescalated:no_verdict",
+    "unescalated:error",
+]
 
 
 @dataclass(frozen=True)
 class Item:
-    """Immutable input item to classify."""
+    """immutable input item to classify."""
 
     id: str
     text: str
@@ -31,7 +38,7 @@ class Item:
 
 @dataclass(frozen=True)
 class ThresholdBand:
-    """Dual-band decision interval: < low reject, [low, high] gray, > high accept."""
+    """dual-band decision interval: < low reject, [low, high] gray, > high accept."""
 
     low: float
     high: float
@@ -53,7 +60,7 @@ class ThresholdBand:
 
 @dataclass(frozen=True)
 class OperatingProfile:
-    """Named operating profile controlling precision/recall bias and gray-zone handling."""
+    """named operating profile controlling precision/recall bias and gray-zone handling."""
 
     name: str
     preset: PresetKind
@@ -69,7 +76,7 @@ class OperatingProfile:
 
 @dataclass(frozen=True)
 class JudgeRequest:
-    """Outbound escalation request for an item placed in the gray zone."""
+    """outbound escalation request for an item placed in the gray zone."""
 
     classifier: str
     item_id: str
@@ -82,7 +89,7 @@ class JudgeRequest:
 
 @dataclass(frozen=True)
 class JudgeVerdict:
-    """Verdict returned by a JudgeAdapter."""
+    """verdict returned by a JudgeAdapter."""
 
     item_id: str
     accepted_labels: tuple[str, ...]
@@ -94,7 +101,7 @@ class JudgeVerdict:
 
 @dataclass(frozen=True)
 class EscalationRecord:
-    """Audit record written when an item enters the gray zone."""
+    """audit record written when an item enters the gray zone."""
 
     classifier: str
     item_id: str
@@ -104,11 +111,12 @@ class EscalationRecord:
     judge_called: bool
     verdict: JudgeVerdict | None = None
     fallback_applied: bool = False
+    escalation_status: EscalationStatus = "unescalated:no_verdict"
 
 
 @dataclass(frozen=True)
 class ProfileDecision:
-    """Classification result for a single operating profile on one item."""
+    """classification result for a single operating profile on one item."""
 
     profile: str
     preset: PresetKind
@@ -121,7 +129,7 @@ class ProfileDecision:
 
 @dataclass(frozen=True)
 class Prediction:
-    """Single-pass prediction holding shared scores and per-profile decisions."""
+    """single-pass prediction holding shared scores and per-profile decisions."""
 
     classifier: str
     item_id: str
@@ -138,7 +146,7 @@ class Prediction:
 
 @dataclass(frozen=True)
 class EvalMetrics:
-    """Evaluation metrics keeping precision and recall explicit alongside F1."""
+    """evaluation metrics keeping precision and recall explicit alongside F1 and honest savings."""
 
     classifier: str
     profile: str
@@ -150,11 +158,14 @@ class EvalMetrics:
     per_label: dict[str, dict[str, float]] = field(default_factory=dict)
     escalation_rate: float = 0.0
     judge_calls: int = 0
+    budget_unescalated_count: int = 0
+    budget_unescalated_rate: float = 0.0
+    resolved_locally_pct: float = 0.0
 
 
 @dataclass(frozen=True)
 class ResourceSnapshot:
-    """Point-in-time system resource reading and bottleneck diagnosis."""
+    """point-in-time system resource reading and bottleneck diagnosis."""
 
     stage: str
     classifier: str | None

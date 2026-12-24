@@ -1,12 +1,14 @@
-"""System resource monitor tracking CPU, RAM, disk, open FDs, and optional GPU."""
+"""system resource monitor with single background sampler thread and immutable snapshots."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 import os
 from pathlib import Path
 import resource
 import shutil
 import subprocess
+import threading
 
 from hybrid_classifier.models import ResourceSnapshot
 
@@ -108,13 +110,25 @@ def _identify_bottleneck(
 
 
 class SystemResourceMonitor:
-    """Samples local CPU, RAM, disk, FD, and optional GPU metrics per stage."""
+    """single-thread background sampler publishing immutable ResourceSnapshot values."""
 
-    def __init__(self, disk_path: str | Path = ".", *, probe_gpu: bool = True) -> None:
+    def __init__(
+        self,
+        disk_path: str | Path = ".",
+        *,
+        probe_gpu: bool = True,
+        interval_s: float = 0.25,
+    ) -> None:
         self.disk_path = Path(disk_path)
         self.probe_gpu = probe_gpu
+        self.interval_s = max(0.01, float(interval_s))
+        self._latest: ResourceSnapshot | None = None
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lifecycle_lock = threading.Lock()
+        self._sample_count = 0
 
-    def snapshot(self, stage: str, classifier: str | None = None) -> ResourceSnapshot:
+    def _collect(self, stage: str, classifier: str | None = None) -> ResourceSnapshot:
         cpu_pct = _read_cpu_percent()
         ram_used, ram_total = _read_ram_mb()
         usage = shutil.disk_usage(self.disk_path)
@@ -149,3 +163,62 @@ class SystemResourceMonitor:
             gpu_vram_total_mb=gpu_total,
             bottleneck=bottleneck,
         )
+
+    def _sampler_loop(self) -> None:
+        while not self._stop_event.is_set():
+            snap = self._collect(stage="background", classifier=None)
+            # Atomic reference swap: readers observe an immutable snapshot lock-free.
+            self._latest = snap
+            self._sample_count += 1
+            self._stop_event.wait(self.interval_s)
+
+    def start(self) -> "SystemResourceMonitor":
+        """start the single background sampler thread if not already running."""
+
+        with self._lifecycle_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return self
+            self._stop_event.clear()
+            self._latest = self._collect(stage="background", classifier=None)
+            self._sample_count += 1
+            self._thread = threading.Thread(
+                target=self._sampler_loop,
+                name="hc-resource-monitor",
+                daemon=True,
+            )
+            self._thread.start()
+            return self
+
+    def stop(self, timeout_s: float = 2.0) -> None:
+        """stop the background sampler thread cleanly."""
+
+        with self._lifecycle_lock:
+            thread = self._thread
+            if thread is None:
+                return
+            self._stop_event.set()
+            thread.join(timeout=timeout_s)
+            self._thread = None
+
+    @property
+    def running(self) -> bool:
+        thread = self._thread
+        return thread is not None and thread.is_alive()
+
+    @property
+    def sample_count(self) -> int:
+        return self._sample_count
+
+    def __enter__(self) -> "SystemResourceMonitor":
+        return self.start()
+
+    def __exit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.stop()
+
+    def snapshot(self, stage: str, classifier: str | None = None) -> ResourceSnapshot:
+        """return an immutable ResourceSnapshot (lock-free read when sampler is running)."""
+
+        latest = self._latest
+        if latest is not None and self.running:
+            return replace(latest, stage=stage, classifier=classifier)
+        return self._collect(stage=stage, classifier=classifier)
