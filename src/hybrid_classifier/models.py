@@ -1,0 +1,170 @@
+"""Core domain models and value objects for hybrid-classifier."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import hashlib
+from typing import Any, Literal
+
+DecisionKind = Literal["accept", "gray", "reject", "undecided"]
+PresetKind = Literal["recall", "balanced", "precision"]
+GrayFallback = Literal["accept", "reject", "undecided"]
+EscalationMode = Literal["sync", "async", "off"]
+
+
+@dataclass(frozen=True)
+class Item:
+    """Immutable input item to classify."""
+
+    id: str
+    text: str
+    metadata: dict[str, Any] = field(default_factory=dict)
+    content_sha: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.id:
+            raise ValueError("Item.id must be non-empty")
+        if not self.content_sha:
+            digest = hashlib.sha256(self.text.encode("utf-8")).hexdigest()
+            object.__setattr__(self, "content_sha", digest)
+
+
+@dataclass(frozen=True)
+class ThresholdBand:
+    """Dual-band decision interval: < low reject, [low, high] gray, > high accept."""
+
+    low: float
+    high: float
+    source: str = "preset"
+
+    def __post_init__(self) -> None:
+        if not (0.0 <= self.low <= self.high <= 1.0):
+            raise ValueError(
+                f"Invalid ThresholdBand: require 0.0 <= low ({self.low}) <= high ({self.high}) <= 1.0"
+            )
+
+    def classify_score(self, score: float) -> Literal["accept", "gray", "reject"]:
+        if score > self.high:
+            return "accept"
+        if score < self.low:
+            return "reject"
+        return "gray"
+
+
+@dataclass(frozen=True)
+class OperatingProfile:
+    """Named operating profile controlling precision/recall bias and gray-zone handling."""
+
+    name: str
+    preset: PresetKind
+    default_band: ThresholdBand
+    class_bands: dict[str, ThresholdBand] = field(default_factory=dict)
+    gray_fallback: GrayFallback = "undecided"
+    preferred_error: Literal["false_positive", "false_negative", "equal"] = "equal"
+    rationale: str = ""
+
+    def band_for(self, label: str) -> ThresholdBand:
+        return self.class_bands.get(label, self.default_band)
+
+
+@dataclass(frozen=True)
+class JudgeRequest:
+    """Outbound escalation request for an item placed in the gray zone."""
+
+    classifier: str
+    item_id: str
+    text: str
+    candidate_labels: tuple[str, ...]
+    scores: dict[str, float]
+    profiles: tuple[str, ...]
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class JudgeVerdict:
+    """Verdict returned by a JudgeAdapter."""
+
+    item_id: str
+    accepted_labels: tuple[str, ...]
+    rejected_labels: tuple[str, ...]
+    judge_id: str
+    confidence: float = 1.0
+    notes: str = ""
+
+
+@dataclass(frozen=True)
+class EscalationRecord:
+    """Audit record written when an item enters the gray zone."""
+
+    classifier: str
+    item_id: str
+    profiles: tuple[str, ...]
+    gray_labels: tuple[str, ...]
+    scores: dict[str, float]
+    judge_called: bool
+    verdict: JudgeVerdict | None = None
+    fallback_applied: bool = False
+
+
+@dataclass(frozen=True)
+class ProfileDecision:
+    """Classification result for a single operating profile on one item."""
+
+    profile: str
+    preset: PresetKind
+    accepted_labels: tuple[str, ...]
+    decisions: dict[str, DecisionKind]
+    gray_labels: tuple[str, ...]
+    escalated: bool
+    verdict: JudgeVerdict | None = None
+
+
+@dataclass(frozen=True)
+class Prediction:
+    """Single-pass prediction holding shared scores and per-profile decisions."""
+
+    classifier: str
+    item_id: str
+    scores: dict[str, float]
+    by_profile: dict[str, ProfileDecision]
+    artifact_version: str = "unversioned"
+    escalations: tuple[EscalationRecord, ...] = ()
+
+    def for_profile(self, profile: str) -> ProfileDecision:
+        if profile not in self.by_profile:
+            raise KeyError(f"Profile {profile!r} not present in prediction for {self.classifier!r}")
+        return self.by_profile[profile]
+
+
+@dataclass(frozen=True)
+class EvalMetrics:
+    """Evaluation metrics keeping precision and recall explicit alongside F1."""
+
+    classifier: str
+    profile: str
+    precision: float
+    recall: float
+    micro_f1: float
+    macro_f1: float
+    zero_f1_count: int
+    per_label: dict[str, dict[str, float]] = field(default_factory=dict)
+    escalation_rate: float = 0.0
+    judge_calls: int = 0
+
+
+@dataclass(frozen=True)
+class ResourceSnapshot:
+    """Point-in-time system resource reading and bottleneck diagnosis."""
+
+    stage: str
+    classifier: str | None
+    cpu_percent: float
+    ram_used_mb: float
+    ram_total_mb: float
+    disk_free_gb: float
+    open_fds: int
+    fd_limit: int
+    gpu_util_percent: float | None = None
+    gpu_vram_used_mb: float | None = None
+    gpu_vram_total_mb: float | None = None
+    bottleneck: str = "none"

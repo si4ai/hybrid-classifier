@@ -1,0 +1,157 @@
+"""Typed configuration schema for multi-classifier TOML configurations."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import re
+from typing import Any
+
+from hybrid_classifier.config.presets import BUILTIN_PRESETS, PresetDefinition
+from hybrid_classifier.models import (
+    EscalationMode,
+    GrayFallback,
+    OperatingProfile,
+    PresetKind,
+    ThresholdBand,
+)
+
+CLASSIFIER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    artifact_dir: str = "artifacts"
+    state_dir: str = "state"
+    max_workers: int = 4
+
+
+@dataclass(frozen=True)
+class EncoderCacheConfig:
+    max_batch_size: int = 64
+    max_wait_ms: int = 5
+    embedding_cache: bool = True
+
+
+@dataclass(frozen=True)
+class EncoderConfig:
+    type: str = "hash_projection"
+    encoder_id: str = "hash-proj-v1"
+    revision: str = "1"
+    device: str = "cpu"
+    dtype: str = "float32"
+    dims: int = 128
+    model_name: str = ""
+
+
+@dataclass(frozen=True)
+class HeadConfig:
+    type: str = "linear_logistic"
+    learning_rate: float = 0.2
+    epochs: int = 80
+    l2: float = 0.01
+
+
+@dataclass(frozen=True)
+class JudgeConfig:
+    adapter: str = "noop"
+    mode: EscalationMode = "off"
+    max_calls_per_run: int = 200
+    max_concurrency: int = 4
+    queue_dir: str = ""
+    command: tuple[str, ...] = ()
+    endpoint: str = ""
+    model: str = ""
+    api_key_env: str = "OPENAI_API_KEY"
+
+
+@dataclass(frozen=True)
+class ClassifierConfig:
+    name: str
+    labels: tuple[str, ...]
+    default_profile: str
+    active_profiles: tuple[str, ...]
+    profiles: dict[str, OperatingProfile]
+    encoder: EncoderConfig = field(default_factory=EncoderConfig)
+    head: HeadConfig = field(default_factory=HeadConfig)
+    judge: JudgeConfig = field(default_factory=JudgeConfig)
+    preload: bool = False
+
+    def validate(self) -> None:
+        if not CLASSIFIER_NAME_RE.match(self.name):
+            raise ValueError(f"Invalid classifier name: {self.name!r}")
+        if not self.labels:
+            raise ValueError(f"Classifier {self.name!r} must declare at least one label")
+        if len(set(self.labels)) != len(self.labels):
+            raise ValueError(f"Classifier {self.name!r} contains duplicate labels")
+        if not self.profiles:
+            raise ValueError(f"Classifier {self.name!r} must define at least one profile")
+        if self.default_profile not in self.profiles:
+            raise ValueError(
+                f"Classifier {self.name!r} default_profile {self.default_profile!r} not in profiles"
+            )
+        for profile_name in self.active_profiles:
+            if profile_name not in self.profiles:
+                raise ValueError(
+                    f"Classifier {self.name!r} active_profile {profile_name!r} not in profiles"
+                )
+        if self.encoder.dims <= 0:
+            raise ValueError(f"Classifier {self.name!r} encoder.dims must be positive")
+        if self.judge.max_calls_per_run < 0:
+            raise ValueError(f"Classifier {self.name!r} judge.max_calls_per_run must be >= 0")
+
+
+@dataclass(frozen=True)
+class CatalogConfig:
+    runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
+    encoder_cache: EncoderCacheConfig = field(default_factory=EncoderCacheConfig)
+    presets: dict[PresetKind, PresetDefinition] = field(
+        default_factory=lambda: dict(BUILTIN_PRESETS)
+    )
+    classifiers: dict[str, ClassifierConfig] = field(default_factory=dict)
+
+    def validate(self) -> None:
+        if self.runtime.max_workers <= 0:
+            raise ValueError("runtime.max_workers must be positive")
+        if self.encoder_cache.max_batch_size <= 0:
+            raise ValueError("encoder_cache.max_batch_size must be positive")
+        for clf in self.classifiers.values():
+            clf.validate()
+
+
+def build_profile(
+    name: str,
+    raw: dict[str, Any],
+    presets: dict[PresetKind, PresetDefinition],
+) -> OperatingProfile:
+    preset_name = raw.get("preset", name if name in presets else "balanced")
+    if preset_name not in presets:
+        raise ValueError(f"Unknown preset {preset_name!r} for profile {name!r}")
+    base = presets[preset_name]
+    low = float(raw.get("low", base.default_band.low))
+    high = float(raw.get("high", base.default_band.high))
+    default_band = ThresholdBand(
+        low=low,
+        high=high,
+        source=f"profile:{name}",
+    )
+    class_bands: dict[str, ThresholdBand] = {}
+    for label, override in raw.get("classes", {}).items():
+        c_low = float(override.get("low", low))
+        c_high = float(override.get("high", high))
+        class_bands[label] = ThresholdBand(
+            low=c_low,
+            high=c_high,
+            source=f"profile:{name}:class:{label}",
+        )
+    fallback: GrayFallback = raw.get("gray_fallback", base.gray_fallback)
+    if fallback not in ("accept", "reject", "undecided"):
+        raise ValueError(f"Invalid gray_fallback {fallback!r} for profile {name!r}")
+    return OperatingProfile(
+        name=name,
+        preset=preset_name,
+        default_band=default_band,
+        class_bands=class_bands,
+        gray_fallback=fallback,
+        preferred_error=raw.get("preferred_error", base.preferred_error),
+        rationale=str(raw.get("rationale", base.rationale)),
+    )

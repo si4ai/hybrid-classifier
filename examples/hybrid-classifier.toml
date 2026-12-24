@@ -1,0 +1,110 @@
+[runtime]
+artifact_dir = "artifacts"
+state_dir = "state"
+max_workers = 4
+
+[encoder_cache]
+max_batch_size = 64
+max_wait_ms = 5
+embedding_cache = true
+
+[presets.recall]
+objective = "max_recall_at_precision_floor"
+precision_floor = 0.45
+gray_fallback = "accept"
+preferred_error = "false_positive"
+rationale = "Discovery and agent context tools prefer extra candidates over missed relevant items."
+
+[presets.balanced]
+objective = "max_f1"
+gray_fallback = "undecided"
+preferred_error = "equal"
+rationale = "Balanced operating point treats false positives and false negatives equally."
+
+[presets.precision]
+objective = "max_precision_at_recall_floor"
+recall_floor = 0.60
+gray_fallback = "reject"
+preferred_error = "false_negative"
+rationale = "Trigger and wake filters prefer dropping uncertain events over burning tokens on false wakes."
+
+[classifiers.rco_concepts]
+labels = ["layer.api", "layer.ui", "parse.codegen"]
+default_profile = "recall"
+active_profiles = ["recall", "balanced", "precision"]
+preload = true
+
+[classifiers.rco_concepts.encoder]
+type = "hash_projection"
+encoder_id = "hash-proj-v1"
+revision = "1"
+device = "cpu"
+dtype = "float32"
+dims = 128
+
+[classifiers.rco_concepts.head]
+type = "linear_logistic"
+learning_rate = 0.2
+epochs = 80
+l2 = 0.01
+
+[classifiers.rco_concepts.profiles.recall]
+preset = "recall"
+low = 0.30
+high = 0.55
+
+[classifiers.rco_concepts.profiles.recall.classes."parse.codegen"]
+low = 0.20
+high = 0.50
+
+[classifiers.rco_concepts.profiles.balanced]
+preset = "balanced"
+low = 0.40
+high = 0.65
+
+[classifiers.rco_concepts.profiles.precision]
+preset = "precision"
+low = 0.55
+high = 0.80
+
+[classifiers.rco_concepts.judge]
+adapter = "noop"
+mode = "off"
+max_calls_per_run = 200
+max_concurrency = 4
+
+[classifiers.mill_wake]
+labels = ["wake.urgent", "wake.ignore"]
+default_profile = "precision"
+active_profiles = ["precision", "balanced"]
+preload = true
+
+[classifiers.mill_wake.encoder]
+type = "hash_projection"
+encoder_id = "hash-proj-v1"
+revision = "1"
+device = "cpu"
+dtype = "float32"
+dims = 128
+
+[classifiers.mill_wake.head]
+type = "linear_logistic"
+learning_rate = 0.2
+epochs = 80
+l2 = 0.01
+
+[classifiers.mill_wake.profiles.precision]
+preset = "precision"
+low = 0.60
+high = 0.85
+
+[classifiers.mill_wake.profiles.balanced]
+preset = "balanced"
+low = 0.40
+high = 0.65
+
+[classifiers.mill_wake.judge]
+adapter = "noop"
+mode = "off"
+max_calls_per_run = 100
+max_concurrency = 2
