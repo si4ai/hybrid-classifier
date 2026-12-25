@@ -161,8 +161,34 @@ class SinglePassScorer:
         )
         vectors = self.encoder_cache.encode_items(self.encoder_key, adapted_items)
         raw_scores = self.head.predict_scores(vectors)
+        return self.score_from_scores(
+            items,
+            raw_scores,
+            adapted_items=adapted_items,
+            profiles=requested,
+            allow_judge=allow_judge,
+            judge_all_labels=judge_all_labels,
+        )
+
+    def score_from_scores(
+        self,
+        items: Sequence[Item],
+        raw_scores: Sequence[dict[str, float]],
+        *,
+        adapted_items: Sequence[Item] | None = None,
+        profiles: Sequence[str] | None = None,
+        allow_judge: bool = True,
+        judge_all_labels: bool | None = None,
+    ) -> list[Prediction]:
+        if not items:
+            return []
+        requested = tuple(profiles) if profiles is not None else (self.default_profile,)
+        for p_name in requested:
+            if p_name not in self.profiles:
+                raise KeyError(f"Unknown profile {p_name!r} for classifier {self.classifier!r}")
+        adapted_items = list(adapted_items) if adapted_items is not None else list(items)
         score_rows = (
-            self.calibrator.transform(raw_scores) if self.calibrator is not None else raw_scores
+            self.calibrator.transform(raw_scores) if self.calibrator is not None else list(raw_scores)
         )
 
         # First pass: local threshold bands across all requested profiles.
