@@ -26,7 +26,7 @@ Revision History / SPIN Verification:
 - Rev 0: initial protocol specification for review.
 - Rev 1 (this revision): folds in the Auditor's SPIN 6.5.1 pass
   (SPIN models budget_ledger.pml and promotion_store.pml, driven by run.sh;
-  13/13 checks matched expectation). Four counterexamples/races closed:
+  14/14 checks matched expectation). Four counterexamples/races closed:
   1. Protocol A, Sec 1.7 T1/T2: replay of a dispatched row returned a reusable
      lease / no-op, allowing two provider sends on one (call_id, attempt)
      (counterexample depth 27). Closed by one-shot T2 claim, AlreadyDispatched
@@ -667,7 +667,7 @@ Model files, located under verify/spin/ in the repository:
 
     verify/spin/budget_ledger.pml
     verify/spin/promotion_store.pml
-    verify/spin/run.sh          (runs all 13 checks and compares expectations)
+    verify/spin/run.sh          (runs all 14 checks and compares expectations)
     verify/spin/README.md       (assumptions, bounds, run commands, results)
 
 Protocol A model (budget_ledger.pml):

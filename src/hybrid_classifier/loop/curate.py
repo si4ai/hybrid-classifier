@@ -198,3 +198,123 @@ class CurateStage:
             dropped_duplicates=dropped,
             split_method="group_hash",
         )
+
+
+def curate_judged_rows(
+    items: Sequence[LabeledRow | Item],
+    predictions: Sequence[Any],
+    *,
+    all_labels: Sequence[str] | None = None,
+    require_full_verdict: bool = False,
+    fallback_profile: str = "recall",
+) -> list[LabeledRow]:
+    """Turn Judge-escalated predictions into curated LabeledRow training examples.
+
+    Precision-vs-recall curation tradeoff:
+    - Full-label curation (the default in mine_gray_items) sends every classifier
+      label to the Judge whenever an item has any gray label, so the stored row
+      records the Judge's complete multi-label verdict without backfilling non-gray
+      labels from the local model. Backfilling from an early low-recall local model
+      injects false negatives into the training set and causes later loop cycles to
+      regress and reject. Paying extra candidate-label tokens on escalated items
+      prefers recall completeness during training curation over saving prompt tokens.
+    - When a verdict only covers a subset of labels (partial verdict, e.g. legacy
+      gray-only escalation), require_full_verdict=True skips the row rather than
+      backfilling; require_full_verdict=False merges the verdict over gray labels
+      with the local fallback_profile decisions.
+    """
+
+    by_id: dict[str, tuple[Item, str]] = {}
+    for entry in items:
+        if isinstance(entry, LabeledRow):
+            by_id[entry.item.id] = (entry.item, entry.group)
+        else:
+            grp = str(entry.metadata.get("group", "") or "")
+            by_id[entry.id] = (entry, grp)
+
+    expected_set = set(all_labels) if all_labels is not None else None
+    curated: list[LabeledRow] = []
+
+    for pred in predictions:
+        for esc in pred.escalations:
+            if esc.escalation_status != "judged" or esc.verdict is None:
+                continue
+            if pred.item_id not in by_id:
+                continue
+            item, group = by_id[pred.item_id]
+            verdict = esc.verdict
+            judged_union = set(verdict.accepted_labels) | set(verdict.rejected_labels)
+            is_full = (
+                expected_set is not None and expected_set.issubset(judged_union)
+            ) or (
+                expected_set is None
+                and len(judged_union) >= len(pred.scores)
+                and len(pred.scores) > 0
+            )
+            if is_full:
+                labels = tuple(sorted(set(verdict.accepted_labels)))
+            elif require_full_verdict:
+                continue
+            else:
+                gray = set(esc.gray_labels)
+                p_dec = pred.by_profile.get(fallback_profile)
+                local_acc = set(p_dec.accepted_labels) if p_dec is not None else set()
+                merged = (local_acc - gray) | (set(verdict.accepted_labels) & gray)
+                labels = tuple(sorted(merged))
+            curated.append(LabeledRow(item=item, labels=labels, group=group))
+    return curated
+
+
+def mine_gray_items(
+    catalog: Any,
+    classifier: str,
+    pool: Sequence[LabeledRow | Item],
+    *,
+    profiles: Sequence[str] | None = None,
+    cycle_id: str | None = None,
+    budget_window: str | None = None,
+) -> tuple[list[LabeledRow], list[Any]]:
+    """Score a pool, escalate gray items with full-label verdicts, and return curated rows.
+
+    Budget window policy:
+    - If budget_window is passed explicitly, that window is used.
+    - Else if the classifier's judge.budget_window is "cycle" (or "default" when
+      cycle_id is supplied), each cycle gets its own per-cycle ledger window
+      (f"cycle:{cycle_id}" or a fresh cycle window) so one cycle does not starve
+      later cycles.
+    - If judge.budget_window is "loop" (or another explicit static name), all
+      cycles share that single ledger window as configured.
+    """
+
+    handle = catalog.load(classifier)
+    spec = handle.config
+    items = [entry.item if isinstance(entry, LabeledRow) else entry for entry in pool]
+    req_profiles = (
+        tuple(profiles)
+        if profiles is not None
+        else (tuple(spec.active_profiles) or (spec.default_profile,))
+    )
+
+    effective_window = budget_window
+    if effective_window is None:
+        if spec.judge.budget_window == "cycle":
+            effective_window = f"cycle:{cycle_id}" if cycle_id else None
+        elif spec.judge.budget_window == "default" and cycle_id is not None:
+            effective_window = f"cycle:{cycle_id}"
+
+    preds = catalog.predict(
+        classifier,
+        items,
+        profiles=req_profiles,
+        allow_judge=True,
+        judge_all_labels=True,
+        budget_window=effective_window,
+    )
+    curated = curate_judged_rows(
+        pool,
+        preds,
+        all_labels=spec.labels,
+        require_full_verdict=False,
+        fallback_profile=spec.default_profile,
+    )
+    return curated, preds
