@@ -19,6 +19,23 @@ from hybrid_classifier.search.space_loader import (
 from hybrid_classifier.telemetry.bundles import default_env_id
 
 
+SEARCH_UNSUPPORTED_TASKS = ("estimator", "anomaly")
+
+
+def _reject_unsupported_search_task(cls_cfg: Any) -> None:
+    """search trials train label-set heads scored by F1; estimator and anomaly need other objectives."""
+    from hybrid_classifier.tasks import default_registry
+
+    registry = default_registry()
+    task = cls_cfg.task if registry.has(cls_cfg.task) else "classifier"
+    name = registry.get(task).name
+    if name in SEARCH_UNSUPPORTED_TASKS:
+        supported = [n for n in registry.names() if n not in SEARCH_UNSUPPORTED_TASKS]
+        raise ValueError(
+            f"hc search does not support task {cls_cfg.task!r}; supported tasks: {supported}"
+        )
+
+
 def cmd_search(args: argparse.Namespace) -> int:
     """run parallel recipe search and emit JSON report (plus optional env-stamped bundle)."""
 
@@ -27,6 +44,7 @@ def cmd_search(args: argparse.Namespace) -> int:
         if args.classifier not in cfg.classifiers:
             raise ValueError(f"unknown classifier {args.classifier!r}")
         cls_cfg = cfg.classifiers[args.classifier]
+        _reject_unsupported_search_task(cls_cfg)
 
         if args.space:
             space = load_search_space(args.space, classifier=args.classifier)
@@ -87,6 +105,16 @@ def cmd_search(args: argparse.Namespace) -> int:
         return 2
 
     print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    if report.total_trials > 0 and report.completed_trials == 0:
+        errors = sorted({str(t.error) for t in report.trials if t.error})
+        print(
+            json.dumps(
+                {"error": "all search trials failed", "failed_trials": report.failed_trials, "trial_errors": errors},
+                sort_keys=True,
+            ),
+            file=sys.stderr,
+        )
+        return 2
     return 0
 
 

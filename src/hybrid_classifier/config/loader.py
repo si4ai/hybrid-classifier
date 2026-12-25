@@ -332,4 +332,24 @@ def load_config(
 
     raw_bytes = Path(path).read_bytes()
     data = tomllib.loads(raw_bytes.decode("utf-8"))
-    return load_config_dict(data, cli_overrides=cli_overrides)
+    cfg = load_config_dict(data, cli_overrides=cli_overrides)
+    return _resolve_miner_paths(cfg, Path(path).resolve().parent)
+
+
+def _resolve_miner_paths(cfg: CatalogConfig, base_dir: Path) -> CatalogConfig:
+    """make relative configured miner paths relative to the config file directory."""
+
+    changed = False
+    classifiers = dict(cfg.classifiers)
+    for name, clf in cfg.classifiers.items():
+        miners = []
+        for miner in clf.miners:
+            if miner.path and not Path(miner.path).is_absolute():
+                miner = replace(miner, path=str(base_dir / miner.path))
+                changed = True
+            miners.append(miner)
+        if changed:
+            classifiers[name] = replace(clf, miners=tuple(miners))
+    if not changed:
+        return cfg
+    return replace(cfg, classifiers=classifiers)
