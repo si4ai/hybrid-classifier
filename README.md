@@ -32,7 +32,7 @@ flowchart TB
         direction LR
         ENC["shared warm EncoderCache<br/>HashProjection | SentenceTransformer<br/>(content-hash cache + batching)"]:::live
         FA["FeatureAdapter / SignalProvider seam<br/>pluggable structured signals"]:::live
-        DOM["domain signal packs<br/>RCO facts/graph | messaging metadata<br/>PR/doc structure | security/log rules"]:::planned
+        DOM["domain signal packs<br/>RCO graph | mill events<br/>doc/PR structure"]:::live
     end
 
     subgraph RT["3. single-pass multi-profile runtime (ClassifierPool)"]
@@ -41,7 +41,9 @@ flowchart TB
             R_CLS["classifier<br/>linear_logistic (L-BFGS) | prototype<br/>binary / multi-class / multi-label"]:::live
             R_EST["estimator<br/>ridge | ridge_ensemble<br/>continuous + ordinal buckets"]:::live
             R_TASKS["task recipes<br/>binary | multiclass | ranker / router<br/>anomaly / outlier | cascade / hierarchical"]:::live
-            R_ADV["additional recipes<br/>pairwise similarity | parallel search engine<br/>dashboard"]:::planned
+            R_PAIR["pairwise similarity<br/>task = pairwise"]:::live
+            R_SEARCH["parallel search engine<br/>hc search"]:::live
+            R_DASH["dashboard"]:::planned
         end
         PROF["multi-profile gate (1 pass)<br/>recall | balanced | precision<br/>explicit FP/FN tradeoff"]:::live
     end
@@ -52,7 +54,7 @@ flowchart TB
         DEDUP["gray-zone dedup<br/>1 Judge call across profiles"]:::live
         LEDGER["BudgetLedger (SQLite)<br/>cross-process reserve-then-settle<br/>budget hit -> unescalated:budget"]:::live
         JDG["outbound Judge adapters<br/>OpenAICompatible | CliStdio<br/>FileQueue | NoopJudge"]:::live
-        WH_OUT["outbound webhooks and actions<br/>alert / route / ticket / callback"]:::planned
+        WH_OUT["outbound webhooks and actions<br/>ActionGate | webhook | callback | log"]:::live
     end
 
     subgraph MULTI["5. multi-environment fleet and collation"]
@@ -64,7 +66,7 @@ flowchart TB
 
     subgraph LOOP["6. five-stage self-improvement loop (hc loop run)"]
         direction LR
-        DIST["domain distillers and miners<br/>hard-negative / gray-zone mining"]:::planned
+        DIST["domain distillers and miners<br/>EscalationLogMiner | HardNegativeMiner"]:::live
         CUR["1. curate<br/>grouped disjoint splits<br/>+ leak check"]:::live
         TRN["2. train<br/>L-BFGS | prototype<br/>ridge | ensemble"]:::live
         CAL["3. calibrate<br/>OOF BandCalibrator or<br/>estimator spread policy"]:::live
@@ -74,20 +76,24 @@ flowchart TB
 
     PY & CLI & HTTP --> ENC
     WH_IN & MCP -.-> HTTP
-    DOM -.-> FA
-    ENC & FA --> R_CLS & R_EST & R_TASKS & R_ADV
-    R_CLS & R_EST & R_TASKS & R_ADV --> PROF
+    DOM --> FA
+    ENC & FA --> R_CLS & R_EST & R_TASKS & R_PAIR & R_SEARCH
+    ENC & FA -.-> R_DASH
+    R_CLS & R_EST & R_TASKS & R_PAIR & R_SEARCH --> PROF
+    R_DASH -.-> PROF
 
     PROF -->|"confident"| LOCAL
     PROF -->|"gray zone"| DEDUP --> LEDGER --> JDG
-    LOCAL & JDG -.-> WH_OUT
+    LOCAL & JDG --> WH_OUT
 
     JDG -->|"verdicts + labels"| CUR
     LOCAL & JDG --> BUND
-    ENVS -.-> BUND -.-> COLL -.-> DIST -.-> CUR
+    ENVS -.-> BUND -.-> COLL
+    COLL --> DIST --> CUR
 
     CUR --> TRN --> CAL --> EVL --> PRM
-    PRM -->|"atomic reload"| R_CLS & R_EST & R_TASKS & R_ADV
+    PRM -->|"atomic reload"| R_CLS & R_EST & R_TASKS & R_PAIR
+    PRM -.-> R_DASH
 
     classDef live fill:#e6f4ea,stroke:#1e8e3e,stroke-width:2px,color:#0d3b1e
     classDef planned fill:#fef7e0,stroke:#d97706,stroke-width:2px,stroke-dasharray:5 5,color:#78350f
@@ -101,13 +107,15 @@ flowchart TB
 | --- | --- | --- | --- | --- |
 | binary / multi-class / multi-label classifier | `task = "classifier"`, `linear_logistic` / `prototype` | `examples/hybrid-classifier.toml` | live | strong hybrid fit: semantic boundary nuance pays off |
 | continuous or bucketed estimator | `task = "estimator"`, `ridge` / `ridge_ensemble` + optional `[buckets]` | `examples/hybrid-estimator.toml` | live | selective hybrid fit: escalate wide uncertainty spread or out-of-range items |
-| domain-signal enriched classifier | `FeatureAdapter` seam + text embeddings | - | live seam; domain packs planned | strong hybrid fit: cheap structured signals shrink the gray zone |
+| domain-signal enriched classifier | `FeatureAdapter` seam + text embeddings | `features.type` = `rco_graph`, `mill_event`, or `document_structure` | live | strong hybrid fit: cheap structured signals shrink the gray zone |
 | binary classifier | `task = "binary"`, positive-label score with gray band | `labels = ["spam"]` (exactly one positive label) | live | strong hybrid fit: borderline positive scores benefit from LLM judgment |
 | multiclass classifier | `task = "multiclass"`, softmax single winner, top-1 and margin gate | `labels = ["billing", "shipping", "account"]` (one class per row) | live | strong hybrid fit: close top-1 versus top-2 races benefit from LLM judgment |
 | intent / routing / ranker | `task = "ranker"` (alias `router`), ranked candidates and margin gate | `labels = ["route.billing", "route.shipping", "route.account"]` (routing targets) | live | strong hybrid fit: ambiguous edge cases benefit from LLM judgment |
 | hierarchical / cascade head | `task = "cascade"` (alias `hierarchical`), coarse-to-fine stages | `labels = ["sports/soccer", "sports/tennis", "tech/phones"]` (coarse/fine paths) | live | selective hybrid fit: escalate mainly at the top routing gate |
 | anomaly / outlier detector | `task = "anomaly"` (aliases `outlier`, `novelty`), centroid anomaly score | train on normal rows (`labels = []`); flag rows far from the normal centroid | live | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
-| pairwise similarity, parallel search engine, and dashboard | planned recipes | - | planned | - |
+| pairwise similarity | `task = "pairwise"` (aliases `similarity`, `pair`), one positive label | `left` and `right` fields, or `left || right` text | live | strong hybrid fit: borderline pair scores benefit from LLM judgment |
+| parallel search engine | `hc search` (monte carlo or successive halving) and cross-env `hc collate` | `--out-bundle` trial telemetry, then `hc collate` | live | not a task recipe: ranks recipe trials; the dashboard stays planned for 0.2.0 |
+| dashboard | planned for 0.2.0 | - | planned | - |
 
 ## Key capabilities (Phase 1)
 
@@ -197,6 +205,79 @@ earlier promoted version.
 gate-rejected candidate is refused with exit code 2 and `current` stays unchanged.
 
 Docker and MCP stay tabled for 0.2.0+.
+
+
+## 0.1.5 additions
+
+- **Pairwise similarity (`task = "pairwise"`, aliases `similarity`, `pair`):** scores whether
+  two texts match. Declare exactly one positive label. A pair is `left` and `right` fields
+  in JSONL, `left || right` text, or CLI `--left` and `--right`. The same five-stage loop
+  trains, calibrates, evaluates, and promotes it. All 8 task recipes are live.
+- **Domain miners:** `EscalationLogMiner` (`type = "escalation_log"`) reads judge-verified
+  escalation logs, and `HardNegativeMiner` (`type = "hard_negative"`) reads scored rows for
+  confident errors and near-boundary items. Configured `[[classifiers.<name>.miners]]`
+  entries, and CLI `--miner-log`, feed stage 1 curation. Mined rows whose `group` is already
+  in the held-out split are skipped, so the leak check still holds.
+- **Parallel search (`hc search`) and cross-env `hc collate`:** `monte_carlo` or `halving`
+  runs recipe trials in parallel (worker count capped by `runtime.max_workers`), reports
+  bootstrap confidence intervals, a pareto frontier, and a challenger-versus-incumbent
+  decision. `--out-bundle` writes an env-stamped trial bundle; `hc collate` merges bundles
+  from several environments into one `search_summary`.
+- **Domain signal packs:** set `[classifiers.<name>.features] type` to `rco_graph`,
+  `mill_event`, or `document_structure`. Each pack is a `FeatureAdapter` over ordinary
+  metadata and text, with no dependency on an external tool.
+- **Outbound actions:** `ActionGate` is precision-biased by default (`min_confidence` 0.80,
+  unresolved gray-zone items do not fire unless `allow_gray = true`). A false action spends
+  a side effect; a missed action leaves a confident item unsent. `WebhookActionAdapter`,
+  `CallbackActionAdapter`, and `LogActionAdapter` deliver a gated event. This is library
+  API, not an inbound queue trigger. Inbound webhooks and queues, the MCP server and
+  Docker, simultaneous cloud runners, and the dashboard stay planned for 0.2.0.
+
+```bash
+# pairwise: train on JSONL rows with left, right, labels, and group
+hc train --config pairwise.toml --classifier dup_check --input pairs.jsonl
+hc classify --config pairwise.toml --classifier dup_check \
+  --left "auth token expired during login" \
+  --right "login failed because auth token expired" --no-judge
+hc loop run --config pairwise.toml --classifier dup_check --input pairs.jsonl
+
+# miners: configured [[classifiers.triage.miners]], or an escalation log on the CLI
+hc loop run --config miners.toml --classifier triage --input train.jsonl \
+  --heldout heldout.jsonl --miner-log escalations.jsonl
+
+# parallel search, then collate env-stamped trial bundles
+hc search --config examples/hybrid-classifier.toml --classifier rco_concepts \
+  --input examples/rco_concepts.labeled.jsonl --strategy monte_carlo \
+  --trials 4 --workers 2 --env-id env-workstation --out-bundle workstation.json
+hc collate --input workstation.json --input cloud.json --output collated_search.json
+```
+
+```toml
+# pairwise recipe
+[classifiers.dup_check]
+task = "pairwise"
+labels = ["similar"]
+
+# domain miner feeding stage 1
+[[classifiers.triage.miners]]
+type = "escalation_log"
+path = "escalations.jsonl"
+require_verdict = true
+
+# reference signal pack
+[classifiers.pack_clf.features]
+type = "rco_graph"
+```
+
+```python
+from hybrid_classifier.actions import ActionGate, WebhookActionAdapter
+
+gate = ActionGate()  # precision-biased: min_confidence 0.80, allow_gray False
+adapter = WebhookActionAdapter(url="https://example.invalid/hooks/alerts")
+receipt = gate.dispatch(prediction, adapter, profile="precision")
+# receipt.dispatched is False when the gate skips the prediction
+```
+
 
 ## estimator mode (0.1.2)
 
