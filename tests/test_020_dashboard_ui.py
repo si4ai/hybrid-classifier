@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html.parser import HTMLParser
 import json
 import re
 import shutil
@@ -13,10 +14,34 @@ import pytest
 from hybrid_classifier.dashboard.view import DASHBOARD_HTML
 
 
+class _ScriptExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self._in_script = False
+        self.blocks: list[str] = []
+        self._buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "script":
+            self._in_script = True
+            self._buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "script" and self._in_script:
+            self.blocks.append("".join(self._buf))
+            self._in_script = False
+            self._buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_script:
+            self._buf.append(data)
+
+
 def _extract_script(html: str) -> str:
-    match = re.search(r"<script>(.*?)</script>", html, re.S)
-    assert match is not None, "DASHBOARD_HTML must contain an inline <script> block"
-    return match.group(1)
+    parser = _ScriptExtractor()
+    parser.feed(html)
+    assert parser.blocks, "DASHBOARD_HTML must contain an inline <script> block"
+    return parser.blocks[0]
 
 
 def test_dashboard_html_structure_and_read_only_guarantees() -> None:
