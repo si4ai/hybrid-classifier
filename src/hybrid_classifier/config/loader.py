@@ -16,6 +16,7 @@ from hybrid_classifier.config.presets import BUILTIN_PRESETS, PresetDefinition
 from hybrid_classifier.config.schema import (
     CatalogConfig,
     ClassifierConfig,
+    EstimatorModelConfig,
     EncoderCacheConfig,
     EncoderConfig,
     FeatureAdapterConfig,
@@ -23,6 +24,11 @@ from hybrid_classifier.config.schema import (
     JudgeConfig,
     RuntimeConfig,
     build_profile,
+)
+from hybrid_classifier.estimators.policy import (
+    BUILTIN_ESTIMATOR_PRESETS,
+    BucketSpec,
+    EstimatorProfile,
 )
 from hybrid_classifier.models import PresetKind, ThresholdBand
 
@@ -55,6 +61,38 @@ def _parse_presets(raw_presets: dict[str, Any]) -> dict[PresetKind, PresetDefini
     return merged
 
 
+def _parse_estimator_profiles(
+    name: str,
+    table: dict[str, Any],
+    default_profile: str,
+    active_profiles: tuple[str, ...],
+) -> dict[str, EstimatorProfile]:
+    raw_profiles = dict(table.get("profiles", {}))
+    for needed in (default_profile, *active_profiles):
+        if needed not in raw_profiles:
+            if needed in BUILTIN_ESTIMATOR_PRESETS:
+                raw_profiles[needed] = {"preset": needed}
+            else:
+                raise ValueError(f"Estimator {name!r} references undefined profile {needed!r}")
+    profiles: dict[str, EstimatorProfile] = {}
+    for p_name, p_table in raw_profiles.items():
+        preset_name = str(p_table.get("preset", p_name if p_name in BUILTIN_ESTIMATOR_PRESETS else "balanced"))
+        if preset_name not in BUILTIN_ESTIMATOR_PRESETS:
+            raise ValueError(f"Unknown estimator preset {preset_name!r} for profile {p_name!r}")
+        preset = BUILTIN_ESTIMATOR_PRESETS[preset_name]
+        overridden = "max_relative_width" in p_table or "interval_z" in p_table
+        profiles[p_name] = EstimatorProfile(
+            name=p_name,
+            preset=preset_name,
+            max_relative_width=float(p_table.get("max_relative_width", preset.max_relative_width)),
+            interval_z=float(p_table.get("interval_z", 1.96)),
+            preferred_error=preset.preferred_error,
+            rationale=str(p_table.get("rationale", preset.rationale)),
+            source="config" if overridden else "preset",
+        )
+    return profiles
+
+
 def _parse_classifier(
     name: str,
     table: dict[str, Any],
@@ -62,21 +100,27 @@ def _parse_classifier(
 ) -> ClassifierConfig:
     labels = tuple(str(x) for x in table.get("labels", ()))
     raw_profiles = dict(table.get("profiles", {}))
-    default_profile = str(table.get("default_profile", "balanced"))
+    task = str(table.get("task", table.get("mode", "classifier")))
+    if "task" in table and "mode" in table and str(table["task"]) != str(table["mode"]):
+        raise ValueError(f"Classifier {name!r} sets conflicting task and mode")
+    default_profile = str(
+        table.get("default_profile", "balanced")
+    )
     raw_active = table.get("active_profiles", [default_profile])
     active_profiles = tuple(str(x) for x in raw_active)
 
     profiles = {}
-    for p_name, p_table in raw_profiles.items():
-        profiles[p_name] = build_profile(p_name, p_table, presets)
-    for needed in (default_profile, *active_profiles):
-        if needed not in profiles:
-            if needed in presets:
-                profiles[needed] = build_profile(needed, {"preset": needed}, presets)
-            else:
-                raise ValueError(
-                    f"Classifier {name!r} references undefined profile {needed!r}"
-                )
+    if task != "estimator":
+        for p_name, p_table in raw_profiles.items():
+            profiles[p_name] = build_profile(p_name, p_table, presets)
+        for needed in (default_profile, *active_profiles):
+            if needed not in profiles:
+                if needed in presets:
+                    profiles[needed] = build_profile(needed, {"preset": needed}, presets)
+                else:
+                    raise ValueError(
+                        f"Classifier {name!r} references undefined profile {needed!r}"
+                    )
 
     enc_raw = table.get("encoder", {})
     encoder = EncoderConfig(
@@ -128,6 +172,27 @@ def _parse_classifier(
         pricing_table_version=str(judge_raw.get("pricing_table_version", "none")),
     )
 
+    estimator_profiles: dict[str, EstimatorProfile] = {}
+    buckets: BucketSpec | None = None
+    est_raw = table.get("estimator", {})
+    estimator = EstimatorModelConfig(
+        type=str(est_raw.get("type", "ridge_ensemble")),
+        l2=float(est_raw.get("l2", 1.0)),
+        members=int(est_raw.get("members", 5)),
+        seed=int(est_raw.get("seed", 0)),
+    )
+    if task == "estimator":
+        estimator_profiles = _parse_estimator_profiles(
+            name, table, default_profile, active_profiles
+        )
+        profiles = {}
+        buckets_raw = table.get("buckets")
+        if buckets_raw:
+            buckets = BucketSpec(
+                edges=tuple(float(x) for x in buckets_raw.get("edges", ())),
+                labels=tuple(str(x) for x in buckets_raw.get("labels", ())),
+            )
+
     return ClassifierConfig(
         name=name,
         labels=labels,
@@ -139,6 +204,11 @@ def _parse_classifier(
         head=head,
         judge=judge,
         preload=bool(table.get("preload", False)),
+        task=task,
+        target=str(table.get("target", "target")),
+        estimator=estimator,
+        estimator_profiles=estimator_profiles,
+        buckets=buckets,
     )
 
 

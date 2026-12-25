@@ -68,6 +68,10 @@ def rows_from_records(records: Iterable[dict[str, Any]]) -> list[LabeledRow]:
         if "text" not in rec:
             raise ValueError(f"record {idx} is missing 'text'")
         meta = dict(rec.get("metadata", {}))
+        for key, val in rec.items():
+            # Estimator targets (and other numeric top-level fields) ride in metadata.
+            if key not in {"id", "text", "labels", "group", "metadata"} and key not in meta:
+                meta[key] = val
         group = str(rec.get("group", meta.get("group", "")) or "")
         rows.append(
             LabeledRow(

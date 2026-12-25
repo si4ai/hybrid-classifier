@@ -113,7 +113,7 @@ class DaemonClient:
         *,
         profiles: Sequence[str] | None = None,
         allow_judge: bool = True,
-    ) -> list[RemotePrediction]:
+    ) -> list[Any]:
         """Classify a batch through the warm daemon."""
 
         payload = wire.build_classify_payload(
@@ -123,7 +123,10 @@ class DaemonClient:
             allow_judge=allow_judge,
         )
         body = self._call("POST", wire.PATH_CLASSIFY, payload)
-        return [_prediction_from_dict(p) for p in body.get("predictions", [])]
+        return [
+            p if p.get("task") == "estimator" else _prediction_from_dict(p)
+            for p in body.get("predictions", [])
+        ]
 
     def predict(
         self,
@@ -133,7 +136,7 @@ class DaemonClient:
         profile: str | None = None,
         profiles: Sequence[str] | None = None,
         allow_judge: bool = True,
-    ) -> list[RemotePrediction]:
+    ) -> list[Any]:
         """Same signature as ClassifierCatalog.predict (Adapter for CLI callers)."""
 
         if profiles is None and profile is not None:

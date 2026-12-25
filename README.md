@@ -88,3 +88,32 @@ hc loop rollback --config examples/hybrid-classifier.toml --classifier rco_conce
 gate-rejected candidate is refused with exit code 2 and `current` stays unchanged.
 
 Docker and MCP stay tabled for 0.2.0+.
+
+## Estimator mode (0.1.2)
+
+A named entry can set `task = "estimator"` (alias `mode = "estimator"`) to estimate a
+continuous target instead of assigning labels. See `examples/hybrid-estimator.toml`.
+
+- **Strategy:** `ridge` (single pure-Python ridge regression) or `ridge_ensemble`
+  (bootstrap ridge ensemble, default). No new dependencies.
+- **Uncertainty gray zone:** each profile flags an item gray when the predictive spread
+  (ensemble disagreement plus training residual spread) divided by the training target
+  std exceeds the profile `max_relative_width`, or when the estimate falls outside the
+  training target range. Gray items are escalated to the configured Judge when
+  `judge.mode` is not `off`; a verdict whose `notes` carry `estimate=<number>` replaces
+  the local value.
+- **Escalation tradeoff:** a false escalation spends a Judge call on a reliable local
+  estimate; a missed escalation returns an unreliable estimate without review. Presets:
+  `recall` (`max_relative_width` 0.25, escalates more, prefers false escalations),
+  `balanced` (0.40), `precision` (0.70, escalates less, prefers missed escalations).
+  Override `max_relative_width` or `interval_z` per profile in TOML.
+- **Optional ordinal buckets:** `[classifiers.<name>.buckets]` maps the estimate to a
+  bucket label.
+- **Artifacts:** `head.json` holds the estimator and `profiles.json` the escalation
+  policy, both covered by the manifest SHA-256 file hashes.
+- **CLI:** `hc train`, `hc predict` (alias `hc classify`, also via `--daemon-url`),
+  `hc eval` (mae, rmse, r2, local mae, escalation rate, interval coverage, bucket
+  accuracy), and `hc loop run` / `hc loop rollback` (held-out mae gate) dispatch on the
+  configured task. `hc serve` serves estimators through `POST /classify`.
+- **Library:** `ClassifierCatalog.train_estimator`, `predict`, and
+  `evaluate_estimator`.
