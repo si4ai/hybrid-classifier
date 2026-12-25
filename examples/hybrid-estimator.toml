@@ -1,0 +1,62 @@
+# Example estimator-mode configuration: continuous-value estimation with
+# uncertainty gray-zone judge escalation.
+#
+# task = "estimator" (alias: mode = "estimator") switches a named entry from
+# multi-label classification to continuous estimation. Training and evaluation
+# JSONL rows carry a numeric target (default key "target", configurable with
+# the top-level "target" key).
+#
+# escalation tradeoff: a gray item is one whose prediction interval is wide
+# relative to the training target spread, or whose estimate falls outside the
+# training target range. Escalating it costs one judge call.
+# - false escalation: a reliable local estimate is sent to the judge (wasted cost).
+# - missed escalation: an unreliable local estimate is kept without review.
+# recall (max_relative_width 0.25) escalates more and prefers false escalations;
+# precision (0.70) escalates less and prefers missed escalations; balanced (0.40)
+# weighs both equally. Override max_relative_width or interval_z per profile.
+
+[runtime]
+artifact_dir = "artifacts"
+state_dir = "state"
+max_workers = 4
+
+[classifiers.job_cost]
+task = "estimator"
+target = "cost"
+default_profile = "balanced"
+active_profiles = ["recall", "balanced", "precision"]
+preload = true
+
+[classifiers.job_cost.encoder]
+type = "hash_projection"
+dims = 128
+
+[classifiers.job_cost.features]
+type = "dict_signals"
+signal_keys = ["size", "depth"]
+
+[classifiers.job_cost.estimator]
+type = "ridge_ensemble"
+l2 = 1.0
+members = 5
+seed = 0
+
+[classifiers.job_cost.profiles.recall]
+preset = "recall"
+
+[classifiers.job_cost.profiles.balanced]
+preset = "balanced"
+
+[classifiers.job_cost.profiles.precision]
+preset = "precision"
+max_relative_width = 0.75
+
+# Optional ordinal buckets over the continuous estimate.
+[classifiers.job_cost.buckets]
+edges = [20.0, 50.0]
+labels = ["small", "medium", "large"]
+
+[classifiers.job_cost.judge]
+adapter = "noop"
+mode = "off"
+max_calls_per_run = 100

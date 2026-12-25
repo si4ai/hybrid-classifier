@@ -7,6 +7,12 @@ import re
 from typing import Any
 
 from hybrid_classifier.config.presets import BUILTIN_PRESETS, PresetDefinition
+from hybrid_classifier.estimators.policy import (
+    BUILTIN_ESTIMATOR_PRESETS,
+    BucketSpec,
+    EstimatorProfile,
+)
+from hybrid_classifier.estimators.ridge import ESTIMATOR_HEAD_TYPES
 from hybrid_classifier.models import (
     EscalationMode,
     GrayFallback,
@@ -81,6 +87,19 @@ class JudgeConfig:
     pricing_table_version: str = "none"
 
 
+TASK_KINDS = ("classifier", "estimator")
+
+
+@dataclass(frozen=True)
+class EstimatorModelConfig:
+    """estimator strategy selection: ridge (single) or ridge_ensemble (bootstrap)."""
+
+    type: str = "ridge_ensemble"
+    l2: float = 1.0
+    members: int = 5
+    seed: int = 0
+
+
 @dataclass(frozen=True)
 class ClassifierConfig:
     name: str
@@ -93,10 +112,27 @@ class ClassifierConfig:
     head: HeadConfig = field(default_factory=HeadConfig)
     judge: JudgeConfig = field(default_factory=JudgeConfig)
     preload: bool = False
+    task: str = "classifier"
+    target: str = "target"
+    estimator: EstimatorModelConfig = field(default_factory=EstimatorModelConfig)
+    estimator_profiles: dict[str, EstimatorProfile] = field(default_factory=dict)
+    buckets: BucketSpec | None = None
+
+    @property
+    def is_estimator(self) -> bool:
+        return self.task == "estimator"
 
     def validate(self) -> None:
         if not CLASSIFIER_NAME_RE.match(self.name):
             raise ValueError(f"Invalid classifier name: {self.name!r}")
+        if self.task not in TASK_KINDS:
+            raise ValueError(
+                f"classifier {self.name!r} unsupported task {self.task!r}; "
+                f"choose one of {list(TASK_KINDS)}"
+            )
+        if self.is_estimator:
+            self._validate_estimator()
+            return
         if not self.labels:
             raise ValueError(f"Classifier {self.name!r} must declare at least one label")
         if len(set(self.labels)) != len(self.labels):
@@ -136,6 +172,38 @@ class ClassifierConfig:
                     f"Classifier {self.name!r} sets judge.max_tokens_per_window without an "
                     "explicit positive judge.max_tokens provider bound"
                 )
+
+    def _validate_estimator(self) -> None:
+        if not self.target:
+            raise ValueError(f"estimator {self.name!r} target must be non-empty")
+        if self.estimator.type not in ESTIMATOR_HEAD_TYPES:
+            raise ValueError(
+                f"estimator {self.name!r} unsupported estimator.type {self.estimator.type!r}; "
+                f"choose one of {list(ESTIMATOR_HEAD_TYPES)}"
+            )
+        if self.estimator.l2 < 0.0:
+            raise ValueError(f"estimator {self.name!r} estimator.l2 must be >= 0")
+        if self.estimator.members <= 0:
+            raise ValueError(f"estimator {self.name!r} estimator.members must be positive")
+        if not self.estimator_profiles:
+            raise ValueError(f"estimator {self.name!r} must define at least one profile")
+        if self.default_profile not in self.estimator_profiles:
+            raise ValueError(
+                f"estimator {self.name!r} default_profile {self.default_profile!r} not in profiles"
+            )
+        for profile_name in self.active_profiles:
+            if profile_name not in self.estimator_profiles:
+                raise ValueError(
+                    f"estimator {self.name!r} active_profile {profile_name!r} not in profiles"
+                )
+        if self.encoder.dims <= 0:
+            raise ValueError(f"estimator {self.name!r} encoder.dims must be positive")
+        if self.features.type not in {"text", "dict_signals"}:
+            raise ValueError(
+                f"estimator {self.name!r} unsupported features.type: {self.features.type!r}"
+            )
+        if self.judge.max_calls_per_run < 0:
+            raise ValueError(f"estimator {self.name!r} judge.max_calls_per_run must be >= 0")
 
 
 @dataclass(frozen=True)
