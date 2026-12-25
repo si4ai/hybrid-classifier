@@ -7,6 +7,108 @@ It runs a fast local classifier for high-confidence items and escalates only unc
 concurrently while evaluating multiple operating profiles (`recall`, `balanced`, `precision`,
 or custom) in a single embedding and scoring pass.
 
+## Architecture and self-improvement loop
+
+The diagram shows the full vision for `hybrid-classifier`. Nodes drawn solid green are live; nodes drawn dashed amber are planned.
+
+```mermaid
+flowchart TB
+    subgraph LEGEND["legend"]
+        direction LR
+        L1["live"]:::live
+        L2["planned"]:::planned
+    end
+
+    subgraph IN["1. inbound interfaces and triggers"]
+        direction LR
+        PY["python library<br/>ClassifierCatalog"]:::live
+        CLI["CLI<br/>hc classify / predict"]:::live
+        HTTP["local HTTP daemon<br/>hc serve: POST /classify"]:::live
+        WH_IN["webhooks and queues<br/>HTTP / SQS / PubSub / EventBridge"]:::planned
+        MCP["MCP server and Docker<br/>containerized / agent tool"]:::planned
+    end
+
+    subgraph FEAT["2. encoders and domain signal adapters"]
+        direction LR
+        ENC["shared warm EncoderCache<br/>HashProjection | SentenceTransformer<br/>(content-hash cache + batching)"]:::live
+        FA["FeatureAdapter / SignalProvider seam<br/>pluggable structured signals"]:::live
+        DOM["domain signal packs<br/>RCO facts/graph | messaging metadata<br/>PR/doc structure | security/log rules"]:::planned
+    end
+
+    subgraph RT["3. single-pass multi-profile runtime (ClassifierPool)"]
+        direction LR
+        subgraph REC["task and head recipes (.toml)"]
+            R_CLS["classifier<br/>linear_logistic (L-BFGS) | prototype<br/>binary / multi-class / multi-label"]:::live
+            R_EST["estimator<br/>ridge | ridge_ensemble<br/>continuous + ordinal buckets"]:::live
+            R_TASKS["task recipes<br/>binary | multiclass | ranker / router<br/>anomaly / outlier | cascade / hierarchical"]:::live
+            R_ADV["additional recipes<br/>pairwise similarity | parallel search engine<br/>dashboard"]:::planned
+        end
+        PROF["multi-profile gate (1 pass)<br/>recall | balanced | precision<br/>explicit FP/FN tradeoff"]:::live
+    end
+
+    subgraph OUT["4. resolution, Judge escalation and actions"]
+        direction LR
+        LOCAL["fast local result<br/>resolved_locally"]:::live
+        DEDUP["gray-zone dedup<br/>1 Judge call across profiles"]:::live
+        LEDGER["BudgetLedger (SQLite)<br/>cross-process reserve-then-settle<br/>budget hit -> unescalated:budget"]:::live
+        JDG["outbound Judge adapters<br/>OpenAICompatible | CliStdio<br/>FileQueue | NoopJudge"]:::live
+        WH_OUT["outbound webhooks and actions<br/>alert / route / ticket / callback"]:::planned
+    end
+
+    subgraph MULTI["5. multi-environment fleet and collation"]
+        direction LR
+        ENVS["simultaneous runners<br/>local GPU workstation | cloud VMs<br/>AWS / GCP / Azure runners"]:::planned
+        BUND["env-stamped telemetry bundles<br/>JSONL scores, Judge spend,<br/>ResourceMonitor snapshots"]:::live
+        COLL["hc collate<br/>cross-env drift, bottleneck,<br/>and pooled loop dataset (no raw payloads)"]:::live
+    end
+
+    subgraph LOOP["6. five-stage self-improvement loop (hc loop run)"]
+        direction LR
+        DIST["domain distillers and miners<br/>hard-negative / gray-zone mining"]:::planned
+        CUR["1. curate<br/>grouped disjoint splits<br/>+ leak check"]:::live
+        TRN["2. train<br/>L-BFGS | prototype<br/>ridge | ensemble"]:::live
+        CAL["3. calibrate<br/>OOF BandCalibrator or<br/>estimator spread policy"]:::live
+        EVL["4. held-out eval<br/>F1 / MAE / gray rate<br/>+ token savings vs LLM"]:::live
+        PRM["5. promote / rollback<br/>held-out gate -> SHA-256<br/>manifest + atomic current"]:::live
+    end
+
+    PY & CLI & HTTP --> ENC
+    WH_IN & MCP -.-> HTTP
+    DOM -.-> FA
+    ENC & FA --> R_CLS & R_EST & R_TASKS & R_ADV
+    R_CLS & R_EST & R_TASKS & R_ADV --> PROF
+
+    PROF -->|"confident"| LOCAL
+    PROF -->|"gray zone"| DEDUP --> LEDGER --> JDG
+    LOCAL & JDG -.-> WH_OUT
+
+    JDG -->|"verdicts + labels"| CUR
+    LOCAL & JDG --> BUND
+    ENVS -.-> BUND -.-> COLL -.-> DIST -.-> CUR
+
+    CUR --> TRN --> CAL --> EVL --> PRM
+    PRM -->|"atomic reload"| R_CLS & R_EST & R_TASKS & R_ADV
+
+    classDef live fill:#e6f4ea,stroke:#1e8e3e,stroke-width:2px,color:#0d3b1e
+    classDef planned fill:#fef7e0,stroke:#d97706,stroke-width:2px,stroke-dasharray:5 5,color:#78350f
+```
+
+## Recipes by classifier type
+
+`hc` is designed to train and serve all of these task types through the same five-stage loop (curate -> train -> calibrate -> held-out eval -> promote or rollback). Some types gain more from hybrid LLM Judge escalation than others, so the table says where escalation pays off and where local-only (`judge.mode = "off"`) is better.
+
+| recipe | task and head | example | status | hybrid LLM Judge fit |
+| --- | --- | --- | --- | --- |
+| binary / multi-class / multi-label classifier | `task = "classifier"`, `linear_logistic` / `prototype` | `examples/hybrid-classifier.toml` | live | strong hybrid fit: semantic boundary nuance pays off |
+| continuous or bucketed estimator | `task = "estimator"`, `ridge` / `ridge_ensemble` + optional `[buckets]` | `examples/hybrid-estimator.toml` | live | selective hybrid fit: escalate wide uncertainty spread or out-of-range items |
+| domain-signal enriched classifier | `FeatureAdapter` seam + text embeddings | - | live seam; domain packs planned | strong hybrid fit: cheap structured signals shrink the gray zone |
+| binary classifier | `task = "binary"`, positive-label score with gray band | `labels = ["spam"]` (exactly one positive label) | live | strong hybrid fit: borderline positive scores benefit from LLM judgment |
+| multiclass classifier | `task = "multiclass"`, softmax single winner, top-1 and margin gate | `labels = ["billing", "shipping", "account"]` (one class per row) | live | strong hybrid fit: close top-1 versus top-2 races benefit from LLM judgment |
+| intent / routing / ranker | `task = "ranker"` (alias `router`), ranked candidates and margin gate | `labels = ["route.billing", "route.shipping", "route.account"]` (routing targets) | live | strong hybrid fit: ambiguous edge cases benefit from LLM judgment |
+| hierarchical / cascade head | `task = "cascade"` (alias `hierarchical`), coarse-to-fine stages | `labels = ["sports/soccer", "sports/tennis", "tech/phones"]` (coarse/fine paths) | live | selective hybrid fit: escalate mainly at the top routing gate |
+| anomaly / outlier detector | `task = "anomaly"` (aliases `outlier`, `novelty`), centroid anomaly score | train on normal rows (`labels = []`); flag rows far from the normal centroid | live | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
+| pairwise similarity, parallel search engine, and dashboard | planned recipes | - | planned | - |
+
 ## Key capabilities (Phase 1)
 
 - **Multi-classifier runtime:** `ClassifierCatalog` manages isolated named classifiers with
@@ -83,6 +185,13 @@ hc loop run --config examples/hybrid-classifier.toml --classifier rco_concepts \
   --input examples/rco_concepts.labeled.jsonl --trainer prototype
 hc loop rollback --config examples/hybrid-classifier.toml --classifier rco_concepts
 ```
+
+`hc loop rollback` restores the previously promoted version, so it needs at least two
+promoted versions. In the recipe above the first run promotes `v0001` and the prototype
+run rejects `v0002`, so only one version has been promoted and `hc loop rollback` exits
+with code 2 (`Cannot rollback: no previously promoted version`) and leaves `current`
+unchanged. After a second promotion, the same command rolls `current` back to the
+earlier promoted version.
 
 `hc loop rollback --to-version vNNNN` accepts only a version that was promoted; a
 gate-rejected candidate is refused with exit code 2 and `current` stays unchanged.

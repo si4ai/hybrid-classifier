@@ -158,24 +158,9 @@ def build_classify_payload(
 def prediction_to_dict(pred: Any) -> dict[str, Any]:
     """Serialize a Prediction the same way for daemon responses and CLI output."""
 
-    if getattr(pred, "task", "classifier") == "estimator":
-        return pred.to_dict()
-    return {
-        "classifier": pred.classifier,
-        "item_id": pred.item_id,
-        "artifact_version": pred.artifact_version,
-        "scores": {k: round(v, 4) for k, v in pred.scores.items()},
-        "by_profile": {
-            pname: {
-                "preset": pdec.preset,
-                "accepted_labels": list(pdec.accepted_labels),
-                "decisions": dict(pdec.decisions),
-                "gray_labels": list(pdec.gray_labels),
-                "escalated": pdec.escalated,
-            }
-            for pname, pdec in pred.by_profile.items()
-        },
-    }
+    from hybrid_classifier.tasks import default_registry
+
+    return default_registry().task_of_prediction(pred).prediction_to_dict(pred)
 
 
 def error_payload(message: str, *, code: str) -> dict[str, Any]:

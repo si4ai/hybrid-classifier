@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hybrid-classifier"
-version = "0.1.3"
+version = "0.1.4"
 description = "General-purpose pre-LLM hybrid classifier engine with multi-classifier and concurrent precision/recall/balanced profile support"
 readme = "README.md"
 license = {text = "Apache-2.0"}

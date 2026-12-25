@@ -138,6 +138,14 @@ class DaemonService:
                     f"unknown classifier_id {request.classifier_id!r}", status=404
                 )
             try:
+                from hybrid_classifier.tasks import default_registry
+
+                # resolve the task strategy before scoring so hc serve dispatches
+                # through the same registry as the catalog, CLI, and loop.
+                if request.classifier_id in self.catalog.config.classifiers:
+                    default_registry().get(
+                        self.catalog.config.classifiers[request.classifier_id].task
+                    )
                 preds = self.catalog.predict(
                     request.classifier_id,
                     list(request.items),

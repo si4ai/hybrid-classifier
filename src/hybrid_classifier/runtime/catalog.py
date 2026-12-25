@@ -107,6 +107,19 @@ class ClassifierInfo:
 
 
 @dataclass(frozen=True)
+class HandleParts:
+    """shared per-classifier runtime pieces handed to a task strategy when loading."""
+
+    encoder_key: EncoderKey
+    store: ArtifactStore
+    lock: ClassifierLock
+    judge: JudgeAdapter
+    feature_adapter: FeatureAdapter
+    budget: JudgeBudget
+    ledger: SqliteBudgetLedger
+
+
+@dataclass(frozen=True)
 class VerifiedSnapshot:
     """immutable hash-verified artifact snapshot pinned for the duration of a request."""
 
@@ -393,41 +406,49 @@ class ClassifierCatalog:
                 violations=self.violations,
             )
 
-            if spec.is_estimator:
-                handle = self._load_estimator(
-                    spec, enc_key, store, lock, judge, feature_adapter, budget, ledger
-                )
-                self._loaded[name] = handle  # type: ignore[assignment]
-                return handle  # type: ignore[return-value]
+            from hybrid_classifier.tasks import strategy_for
 
-            if store.current_version() is not None:
-                version, head, profiles = store.load_current()
-            else:
-                head = LinearLogisticHead(
-                    learning_rate=spec.head.learning_rate,
-                    epochs=spec.head.epochs,
-                    l2=spec.head.l2,
-                )
-                profiles = dict(spec.profiles)
-                version = "unfitted"
-
-            handle = ClassifierHandle(
-                config=spec,
+            parts = HandleParts(
                 encoder_key=enc_key,
-                encoder_cache=self.encoder_cache,
-                artifacts=store,
+                store=store,
                 lock=lock,
                 judge=judge,
+                feature_adapter=feature_adapter,
                 budget=budget,
                 ledger=ledger,
-                feature_adapter=feature_adapter,
-                head=head,
-                profiles=profiles,
-                artifact_version=version,
-                violations=self.violations,
             )
+            handle = strategy_for(spec.task).load_handle(self, spec, parts)
             self._loaded[name] = handle
             return handle
+
+    def _load_classifier_handle(self, spec: ClassifierConfig, parts: HandleParts) -> ClassifierHandle:
+        store = parts.store
+        if store.current_version() is not None:
+            version, head, profiles = store.load_current()
+        else:
+            head = LinearLogisticHead(
+                learning_rate=spec.head.learning_rate,
+                epochs=spec.head.epochs,
+                l2=spec.head.l2,
+            )
+            profiles = dict(spec.profiles)
+            version = "unfitted"
+
+        return ClassifierHandle(
+            config=spec,
+            encoder_key=parts.encoder_key,
+            encoder_cache=self.encoder_cache,
+            artifacts=store,
+            lock=parts.lock,
+            judge=parts.judge,
+            budget=parts.budget,
+            ledger=parts.ledger,
+            feature_adapter=parts.feature_adapter,
+            head=head,
+            profiles=profiles,
+            artifact_version=version,
+            violations=self.violations,
+        )
 
     def _load_estimator(
         self,
@@ -501,13 +522,24 @@ class ClassifierCatalog:
         *,
         calibrate_bands: bool = False,
     ) -> str:
+        from hybrid_classifier.tasks import strategy_for
+
+        handle = self.load(name)
+        return strategy_for(handle.config.task).train_labels(
+            self, name, items, gold_labels, calibrate_bands=calibrate_bands
+        )
+
+    def _train_classifier(
+        self,
+        name: str,
+        items: Sequence[Item],
+        gold_labels: Sequence[Sequence[str]],
+        *,
+        calibrate_bands: bool = False,
+    ) -> str:
         from hybrid_classifier.loop.promote import PromotionStore
 
         handle = self.load(name)
-        if getattr(handle, "task", "classifier") == "estimator":
-            raise ValueError(
-                f"{name!r} is an estimator task; use ClassifierCatalog.train_estimator"
-            )
         adapted_items = handle.feature_adapter.adapt_items(items)
         with handle.lock.acquire():
             vectors = self.encoder_cache.encode_items(handle.encoder_key, adapted_items)
@@ -536,20 +568,32 @@ class ClassifierCatalog:
                 else:
                     oof_scores = head.predict_scores(vectors)
                     source_prefix = "calibrated"
+                from hybrid_classifier.calibration.bands import apply_gray_controls
+
                 calibrator = BandCalibrator()
                 tuned: dict[str, OperatingProfile] = {}
                 for p_name, prof in profiles.items():
                     band = calibrator.calibrate_band(
                         oof_scores, gold_labels, prof, source_prefix=source_prefix
                     )
+                    band, class_bands = apply_gray_controls(
+                        oof_scores,
+                        gold_labels,
+                        prof,
+                        band,
+                        calibrator,
+                        source_prefix=source_prefix,
+                    )
                     tuned[p_name] = OperatingProfile(
                         name=prof.name,
                         preset=prof.preset,
                         default_band=band,
-                        class_bands=dict(prof.class_bands),
+                        class_bands=class_bands,
                         gray_fallback=prof.gray_fallback,
                         preferred_error=prof.preferred_error,
                         rationale=prof.rationale,
+                        min_support_for_band=prof.min_support_for_band,
+                        max_gray_rate=prof.max_gray_rate,
                     )
                 profiles = tuned
 
@@ -572,12 +616,10 @@ class ClassifierCatalog:
         items: Sequence[Item],
         targets: Sequence[float],
     ) -> str:
+        from hybrid_classifier.tasks import strategy_for
+
         handle = self.load(name)
-        if getattr(handle, "task", "classifier") != "estimator":
-            raise ValueError(f"{name!r} is not an estimator task (set task = \"estimator\")")
-        version = handle.train(items, targets, self.violations)  # type: ignore[attr-defined]
-        self.reload(name)
-        return version
+        return strategy_for(handle.config.task).train_targets(self, name, items, targets)
 
     def predict(
         self,
@@ -605,9 +647,10 @@ class ClassifierCatalog:
             # default cycle window and the cap holds across calls. Named
             # cycles arrive as an explicit budget_window ("cycle:<cycle_id>").
             ledger_override = self.budget_ledger(name, window_id="cycle:default")
-        if getattr(handle, "task", "classifier") == "estimator":
-            return handle.predict(items, profiles=req_profiles, allow_judge=allow_judge)
-        return handle.predict(
+        from hybrid_classifier.tasks import strategy_for
+
+        return strategy_for(handle.config.task).predict(
+            handle,
             items,
             profiles=req_profiles,
             allow_judge=allow_judge,
@@ -623,11 +666,22 @@ class ClassifierCatalog:
         *,
         profiles: Sequence[str] | None = None,
     ) -> dict[str, EvalMetrics]:
+        from hybrid_classifier.tasks import strategy_for
+
         handle = self.load(name)
-        if getattr(handle, "task", "classifier") == "estimator":
-            raise ValueError(
-                f"{name!r} is an estimator task; use ClassifierCatalog.evaluate_estimator"
-            )
+        return strategy_for(handle.config.task).evaluate_labels(
+            self, name, items, gold_labels, profiles=profiles
+        )
+
+    def _evaluate_classifier(
+        self,
+        name: str,
+        items: Sequence[Item],
+        gold_labels: Sequence[Sequence[str]],
+        *,
+        profiles: Sequence[str] | None = None,
+    ) -> dict[str, EvalMetrics]:
+        handle = self.load(name)
         req = tuple(profiles) if profiles is not None else handle.config.active_profiles
         preds = handle.predict(items, profiles=req, allow_judge=False)
         return {
@@ -649,7 +703,9 @@ class ClassifierCatalog:
         *,
         profiles: Sequence[str] | None = None,
     ) -> dict[str, Any]:
+        from hybrid_classifier.tasks import strategy_for
+
         handle = self.load(name)
-        if getattr(handle, "task", "classifier") != "estimator":
-            raise ValueError(f"{name!r} is not an estimator task")
-        return handle.evaluate(items, targets, profiles=profiles)  # type: ignore[attr-defined]
+        return strategy_for(handle.config.task).evaluate_targets(
+            self, name, items, targets, profiles=profiles
+        )

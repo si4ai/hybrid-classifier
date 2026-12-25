@@ -110,7 +110,11 @@ def _parse_classifier(
     active_profiles = tuple(str(x) for x in raw_active)
 
     profiles = {}
-    if task != "estimator":
+    from hybrid_classifier.tasks import default_registry
+
+    registry = default_registry()
+    numeric_target = registry.has(task) and registry.get(task).uses_numeric_target()
+    if not numeric_target:
         for p_name, p_table in raw_profiles.items():
             profiles[p_name] = build_profile(p_name, p_table, presets)
         for needed in (default_profile, *active_profiles):
@@ -188,7 +192,7 @@ def _parse_classifier(
         members=int(est_raw.get("members", 5)),
         seed=int(est_raw.get("seed", 0)),
     )
-    if task == "estimator":
+    if numeric_target:
         estimator_profiles = _parse_estimator_profiles(
             name, table, default_profile, active_profiles
         )
@@ -216,6 +220,14 @@ def _parse_classifier(
         estimator=estimator,
         estimator_profiles=estimator_profiles,
         buckets=buckets,
+        cascade_delimiter=(
+            None if table.get("cascade_delimiter") is None else str(table["cascade_delimiter"])
+        ),
+        cascade_top2_fallback=(
+            None
+            if table.get("cascade_top2_fallback") is None
+            else bool(table["cascade_top2_fallback"])
+        ),
     )
 
 

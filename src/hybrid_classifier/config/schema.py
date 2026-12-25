@@ -120,6 +120,10 @@ class ClassifierConfig:
     estimator: EstimatorModelConfig = field(default_factory=EstimatorModelConfig)
     estimator_profiles: dict[str, EstimatorProfile] = field(default_factory=dict)
     buckets: BucketSpec | None = None
+    # cascade only: None infers the delimiter from labels ("/" default, ":" when labels use it).
+    cascade_delimiter: str | None = None
+    # cascade only: None turns the stage 1 top-2 coarse fallback on for the recall preset only.
+    cascade_top2_fallback: bool | None = None
 
     @property
     def is_estimator(self) -> bool:
@@ -128,14 +132,18 @@ class ClassifierConfig:
     def validate(self) -> None:
         if not CLASSIFIER_NAME_RE.match(self.name):
             raise ValueError(f"Invalid classifier name: {self.name!r}")
-        if self.task not in TASK_KINDS:
+        from hybrid_classifier.tasks import default_registry
+
+        registry = default_registry()
+        if not registry.has(self.task):
             raise ValueError(
                 f"classifier {self.name!r} unsupported task {self.task!r}; "
-                f"choose one of {list(TASK_KINDS)}"
+                f"choose one of {list(registry.names())}"
             )
-        if self.is_estimator:
-            self._validate_estimator()
-            return
+        registry.get(self.task).validate_config(self)
+        return
+
+    def _validate_classifier(self) -> None:
         if not self.labels:
             raise ValueError(f"Classifier {self.name!r} must declare at least one label")
         if len(set(self.labels)) != len(self.labels):
@@ -262,6 +270,21 @@ def build_profile(
     if gray_fallback not in ("accept", "reject", "undecided"):
         raise ValueError(f"Invalid gray_fallback {gray_fallback!r} for profile {name!r}")
 
+    min_support = raw.get("min_support_for_band", preset.min_support_for_band)
+    if min_support is not None:
+        min_support = int(min_support)
+        if min_support < 0:
+            raise ValueError(
+                f"min_support_for_band for profile {name!r} must be >= 0"
+            )
+    max_gray = raw.get("max_gray_rate", preset.max_gray_rate)
+    if max_gray is not None:
+        max_gray = float(max_gray)
+        if not (0.0 <= max_gray <= 1.0):
+            raise ValueError(
+                f"max_gray_rate for profile {name!r} must be between 0 and 1"
+            )
+
     return OperatingProfile(
         name=name,
         preset=preset_name,
@@ -270,4 +293,6 @@ def build_profile(
         gray_fallback=gray_fallback,
         preferred_error=raw.get("preferred_error", preset.preferred_error),
         rationale=raw.get("rationale", preset.rationale),
+        min_support_for_band=min_support,
+        max_gray_rate=max_gray,
     )

@@ -21,7 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Mapping, Sequence
 
-from hybrid_classifier.calibration.bands import BandCalibrator, compute_oof_scores
+from hybrid_classifier.calibration.bands import BandCalibrator, apply_gray_controls, compute_oof_scores
 from hybrid_classifier.config.presets import BUILTIN_PRESETS, PresetDefinition
 from hybrid_classifier.loop.curate import LabeledRow
 from hybrid_classifier.loop.train import Trainer
@@ -136,7 +136,15 @@ class CalibrateStage:
                 recall_floor=preset.recall_floor if preset.recall_floor is not None else 0.60,
             )
             band = calibrator.calibrate_band(scores, gold, prof, source_prefix=source_prefix)
-            tuned[name] = replace(prof, default_band=band)
+            band, class_bands = apply_gray_controls(
+                scores,
+                gold,
+                prof,
+                band,
+                calibrator,
+                source_prefix=source_prefix,
+            )
+            tuned[name] = replace(prof, default_band=band, class_bands=class_bands)
             report[name] = ProfileCalibration(
                 profile=name,
                 preset=prof.preset,
