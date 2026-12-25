@@ -628,6 +628,12 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from hybrid_classifier.mcp.server import serve_stdio
+
+    return serve_stdio()
+
+
 def _cmd_monitor(args: argparse.Namespace) -> int:
     monitor = SystemResourceMonitor(probe_gpu=not args.no_gpu)
     snap = monitor.snapshot(stage=args.stage, classifier=args.classifier)
@@ -807,6 +813,12 @@ def build_parser() -> argparse.ArgumentParser:
     from hybrid_classifier.search.cli import register_search_subcommand
 
     register_search_subcommand(sub)
+
+    p_mcp = sub.add_parser(
+        "mcp",
+        help="Run the MCP stdio server (JSON-RPC 2.0) exposing hc tools to agents.",
+    )
+    p_mcp.set_defaults(func=_cmd_mcp)
     apply_guides(parser)
 
     return parser

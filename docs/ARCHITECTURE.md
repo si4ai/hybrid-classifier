@@ -755,6 +755,13 @@ and profiles concurrently.
 | HTTP daemon | `hc serve`; `GET /v1/classifiers`, `POST /v1/classifiers`, `GET /v1/classifiers/{name}`, `POST /v1/classifiers/{name}/classify` (body may set `profile` or `profiles`), `POST /v1/classifiers/{name}/reload`, `GET /health`, `GET /metrics` | Preloads classifiers marked `preload = true` at startup so the first request is warm. |
 | MCP server | `hc mcp` exposing `list_classifiers`, `classify` (`classifier`, `profile`), `classify_profiles` (`classifier`, `profiles`), `classify_local`, `list_labels` (`classifier`) | Optional extra. |
 
+0.2.0 implementation: `hc mcp` lives in `src/hybrid_classifier/mcp/` (`jsonrpc.py`
+framing, `server.py` JSON-RPC dispatch over stdio, `tools.py` tool registry). Each tool
+is an adapter over the matching CLI command, so tool results equal the CLI JSON:
+`hc_classify`, `hc_search`, `hc_loop`, `hc_collate`, and `hc_status`. It uses only the
+standard library; the `mcp` extra is not required. The tool names in the table above
+were the earlier plan.
+
 ## 11. Docker (`docker/`)
 
 - `Dockerfile.cpu`: CPU-only image with models pre-downloaded for warm start.
@@ -762,6 +769,11 @@ and profiles concurrently.
 - `docker-compose.yml`: `cpu` and `gpu` profiles for the daemon serving several classifiers,
   plus a `loop` service for concurrent batch self-improvement runs. Runs on the local GPU
   workstation or on cloud CPU/GPU hosts.
+
+0.2.0 implementation: one multi-stage `Dockerfile` at the repository root with targets
+`cpu` (`python:3.12-slim`) and `cuda` (`nvidia/cuda` runtime), plus `.dockerignore`.
+Build with `docker build --target cpu` or `--target cuda`. Containers write run bundles
+that `hc collate` merges across environments.
 
 ## 12. Tests (`tests/`)
 
@@ -901,4 +913,4 @@ wheel install and CLI smoke test), `hygiene` (ASCII-only, home paths, personal e
 and committed build output), and `ci_gate` (green only if every needed job succeeded), ready
 to be a required check in branch rulesets.
 
-Tabled for 0.2.0+: Docker images and the MCP server.
+Docker images and the MCP server are implemented in 0.2.0 (sections 10 and 11).

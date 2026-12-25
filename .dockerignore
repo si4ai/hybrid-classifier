@@ -1,0 +1,38 @@
+# keep the build context small and free of caches, local state, and secrets
+.git
+.github
+.gitignore
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+dist
+build
+.venv
+venv
+artifacts
+state
+verify
+tests
+docs
+
+# secrets and credentials
+.env
+.env.*
+*.pem
+*.key
+*.p12
+.netrc
+.npmrc
+**/credentials*
+**/*token*
+**/*secret*
+
+# editor and OS files
+.idea
+.vscode
+.DS_Store

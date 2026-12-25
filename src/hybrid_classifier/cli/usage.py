@@ -193,6 +193,24 @@ GUIDES: dict[str, CommandGuide] = {
         defaults=("--output defaults to stdout.",),
         precedence="precedence: hc collate reads no .toml config.",
     ),
+    "hc mcp": CommandGuide(
+        example="hc mcp",
+        examples=(
+            "hc mcp",
+            'printf \'%s\\n\' \'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\' | hc mcp',
+        ),
+        defaults=(
+            "when to use: let an MCP client (agent host) call hc tools over stdio; "
+            "for a shell or script, call the hc commands directly instead.",
+            "no flags; reads newline-delimited JSON-RPC 2.0 requests on stdin until EOF.",
+            "tools: hc_classify, hc_search, hc_loop, hc_collate, hc_status.",
+        ),
+        precedence="precedence: hc mcp reads no .toml config; each tool call names its own config.",
+        notes=(
+            "output: one JSON-RPC response per line on stdout; diagnostics go to stderr. "
+            "a failed tool call returns isError true with the CLI JSON error and example_arguments.",
+        ),
+    ),
     "hc search": CommandGuide(
         example=(
             f"{_cfg('search')} --classifier rco_concepts --input {LABELED_EXAMPLE} "
