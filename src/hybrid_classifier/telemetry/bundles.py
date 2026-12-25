@@ -191,7 +191,7 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
         else:
             _add(p)
 
-    seen_runs: set[tuple[str, str]] = set()
+    seen_runs: set[tuple[str, ...]] = set()
 
     for file_path in expanded:
         if not file_path.exists():
@@ -217,9 +217,16 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
             if not isinstance(bundle, dict) or "envelope" not in bundle:
                 raise CorruptAuditLineError(file_path, 1, "bundle JSON must contain an envelope object")
             env_peek = bundle["envelope"]
-            if isinstance(env_peek, dict) and env_peek.get("run_id"):
+            run_key: tuple[str, ...] | None = None
+            if isinstance(env_peek, dict) and str(env_peek.get("run_id") or "").strip():
                 # copies of one bundle (same env_id and run_id) under different paths count once.
-                run_key = (str(env_peek.get("env_id", "env-default")), str(env_peek["run_id"]))
+                run_key = ("run", str(env_peek.get("env_id", "env-default")), str(env_peek["run_id"]))
+            elif isinstance(env_peek, dict):
+                # a bundle without a run_id is keyed by a content fingerprint, so copies of
+                # the same runless bundle count once while distinct runless bundles are kept.
+                canonical = json.dumps(bundle, sort_keys=True, separators=(",", ":"), default=str)
+                run_key = ("content", hashlib.sha256(canonical.encode("utf-8")).hexdigest())
+            if run_key is not None:
                 if run_key in seen_runs:
                     continue
                 seen_runs.add(run_key)
