@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import threading
-from typing import Sequence
+from typing import Any, Sequence
 
 from hybrid_classifier.calibration.bands import BandCalibrator
 from hybrid_classifier.config.schema import (
@@ -187,8 +187,15 @@ class ClassifierHandle:
             return None
         with self._snapshot_lock:
             cached = self._snapshots.get(version)
-            if cached is not None:
-                return cached
+        if cached is not None:
+            # Re-verify the cached version on every request so a version tampered
+            # after it was loaded (for example while hc serve is running) fails closed.
+            try:
+                self.artifacts.verify_version(version)
+            except ManifestHashMismatchError:
+                self.violations.record("manifest_hash_mismatch")
+                raise
+            return cached
         try:
             ver, head, profiles = self.artifacts.load_version_verified(version)
         except ManifestHashMismatchError:
@@ -244,7 +251,8 @@ class ClassifierCatalog:
             if name in self._loaded:
                 handle = self._loaded[name]
                 handle.judge = judge
-                handle._scorer.judge = judge
+                if hasattr(handle, "_scorer"):
+                    handle._scorer.judge = judge
 
     def set_feature_adapter(self, name: str, adapter: FeatureAdapter) -> None:
         with self._lock:
@@ -252,14 +260,15 @@ class ClassifierCatalog:
             if name in self._loaded:
                 handle = self._loaded[name]
                 handle.feature_adapter = adapter
-                handle._scorer.feature_adapter = adapter
+                if hasattr(handle, "_scorer"):
+                    handle._scorer.feature_adapter = adapter
 
     def budget_ledger(self, name: str) -> SqliteBudgetLedger:
         with self._lock:
             if name in self._loaded:
                 return self._loaded[name].ledger
             if name not in self._specs:
-                raise KeyError(f"Unknown classifier {name!r}")
+                raise KeyError(f"unknown classifier {name!r}")
             spec = self._specs[name]
             db_path = Path(self.config.runtime.state_dir) / name / "judge_budget.sqlite3"
             return SqliteBudgetLedger(
@@ -310,7 +319,7 @@ class ClassifierCatalog:
             if name in self._loaded:
                 return self._loaded[name]
             if name not in self._specs:
-                raise KeyError(f"Unknown classifier {name!r}")
+                raise KeyError(f"unknown classifier {name!r}")
             spec = self._specs[name]
             enc_key = _make_encoder_key(spec.encoder)
             self.encoder_cache.acquire(enc_key, lambda: _build_encoder(spec.encoder))
@@ -336,6 +345,13 @@ class ClassifierCatalog:
                 host_env_id=self.config.runtime.env_id or default_env_id(),
                 violations=self.violations,
             )
+
+            if spec.is_estimator:
+                handle = self._load_estimator(
+                    spec, enc_key, store, lock, judge, feature_adapter, budget, ledger
+                )
+                self._loaded[name] = handle  # type: ignore[assignment]
+                return handle  # type: ignore[return-value]
 
             if store.current_version() is not None:
                 version, head, profiles = store.load_current()
@@ -365,6 +381,42 @@ class ClassifierCatalog:
             )
             self._loaded[name] = handle
             return handle
+
+    def _load_estimator(
+        self,
+        spec: ClassifierConfig,
+        enc_key: EncoderKey,
+        store: ArtifactStore,
+        lock: ClassifierLock,
+        judge: JudgeAdapter,
+        feature_adapter: FeatureAdapter,
+        budget: JudgeBudget,
+        ledger: SqliteBudgetLedger,
+    ) -> Any:
+        from hybrid_classifier.estimators.handle import EstimatorHandle
+
+        snapshot = None
+        if store.current_version() is not None:
+            version, model, policy = store.load_current_estimator()
+            snapshot = EstimatorHandle.snapshot_from_policy(version, model, policy)
+        return EstimatorHandle(
+            config=spec,
+            encoder_key=enc_key,
+            encoder_cache=self.encoder_cache,
+            artifacts=store,
+            lock=lock,
+            judge=judge,
+            budget=budget,
+            ledger=ledger,
+            feature_adapter=feature_adapter,
+            snapshot=snapshot,
+            violations=self.violations,
+        )
+
+    def task_of(self, name: str) -> str:
+        if name not in self._specs:
+            raise KeyError(f"unknown classifier {name!r}")
+        return self._specs[name].task
 
     def get(self, name: str) -> ClassifierHandle:
         return self.load(name)
@@ -405,6 +457,10 @@ class ClassifierCatalog:
         from hybrid_classifier.loop.promote import PromotionStore
 
         handle = self.load(name)
+        if getattr(handle, "task", "classifier") == "estimator":
+            raise ValueError(
+                f"{name!r} is an estimator task; use ClassifierCatalog.train_estimator"
+            )
         adapted_items = handle.feature_adapter.adapt_items(items)
         with handle.lock.acquire():
             vectors = self.encoder_cache.encode_items(handle.encoder_key, adapted_items)
@@ -446,6 +502,19 @@ class ClassifierCatalog:
             self.reload(name)
             return version
 
+    def train_estimator(
+        self,
+        name: str,
+        items: Sequence[Item],
+        targets: Sequence[float],
+    ) -> str:
+        handle = self.load(name)
+        if getattr(handle, "task", "classifier") != "estimator":
+            raise ValueError(f"{name!r} is not an estimator task (set task = \"estimator\")")
+        version = handle.train(items, targets, self.violations)  # type: ignore[attr-defined]
+        self.reload(name)
+        return version
+
     def predict(
         self,
         name: str,
@@ -473,6 +542,10 @@ class ClassifierCatalog:
         profiles: Sequence[str] | None = None,
     ) -> dict[str, EvalMetrics]:
         handle = self.load(name)
+        if getattr(handle, "task", "classifier") == "estimator":
+            raise ValueError(
+                f"{name!r} is an estimator task; use ClassifierCatalog.evaluate_estimator"
+            )
         req = tuple(profiles) if profiles is not None else handle.config.active_profiles
         preds = handle.predict(items, profiles=req, allow_judge=False)
         return {
@@ -485,3 +558,16 @@ class ClassifierCatalog:
             )
             for p_name in req
         }
+
+    def evaluate_estimator(
+        self,
+        name: str,
+        items: Sequence[Item],
+        targets: Sequence[float],
+        *,
+        profiles: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        handle = self.load(name)
+        if getattr(handle, "task", "classifier") != "estimator":
+            raise ValueError(f"{name!r} is not an estimator task")
+        return handle.evaluate(items, targets, profiles=profiles)  # type: ignore[attr-defined]

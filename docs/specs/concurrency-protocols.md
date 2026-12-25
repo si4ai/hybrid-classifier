@@ -1,8 +1,10 @@
 # hybrid-classifier 0.1.1 concurrency protocol specification
 
-Status: DRAFT for protocol review (SPIN modeling, code-to-protocol conformance,
-runtime instrumentation). Target release: 0.1.1 (the instrumentation and budget
-release after 0.1.0). Baseline: release/0.1.0 at commit 203069f2, package version
+Status: implemented in 0.1.1 and kept as the reference specification for the
+concurrency protocols (SPIN modeling, code-to-protocol conformance, runtime
+instrumentation). Target release: 0.1.1 (the instrumentation and budget
+release after 0.1.0). The SPIN models are kept in the repository under verify/spin/.
+Baseline: release/0.1.0 at commit 203069f2, package version
 0.1.0 (pyproject.toml:7, src/hybrid_classifier/__init__.py:26).
 
 This document specifies two protocols:
@@ -21,7 +23,7 @@ behavior. Names marked NEW do not exist in 0.1.0 and are proposals for 0.1.1.
 Role names only; no personal or machine names.
 
 Revision History / SPIN Verification:
-- Rev 0 (draft): initial protocol specification for review.
+- Rev 0: initial protocol specification for review.
 - Rev 1 (this revision): folds in the Auditor's SPIN 6.5.1 pass
   (SPIN models budget_ledger.pml and promotion_store.pml, driven by run.sh;
   13/13 checks matched expectation). Four counterexamples/races closed:
@@ -661,11 +663,12 @@ P5 Crash atomicity.
 
 ### 3.1 SPIN model scope and abstraction map
 
-Proposed files (NEW, in the repository when 0.1.1 is built):
+Model files, located under verify/spin/ in the repository:
 
-    specs/spin/budget_ledger.pml
-    specs/spin/promotion_store.pml
-    specs/spin/README.md        (assumptions, bounds, run commands, results)
+    verify/spin/budget_ledger.pml
+    verify/spin/promotion_store.pml
+    verify/spin/run.sh          (runs all 13 checks and compares expectations)
+    verify/spin/README.md       (assumptions, bounds, run commands, results)
 
 Protocol A model (budget_ledger.pml):
 - Bounds: N = 3 caller processes; cap_calls CAP = 4; token cap modeled in

@@ -158,6 +158,8 @@ def build_classify_payload(
 def prediction_to_dict(pred: Any) -> dict[str, Any]:
     """Serialize a Prediction the same way for daemon responses and CLI output."""
 
+    if getattr(pred, "task", "classifier") == "estimator":
+        return pred.to_dict()
     return {
         "classifier": pred.classifier,
         "item_id": pred.item_id,
