@@ -784,9 +784,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     except KeyError as exc:
         message = str(exc.args[0]) if exc.args else str(exc)
-        if not message.startswith("unknown classifier"):
+        # loop pipelines raise "Unknown classifier" (capital U), so match case-insensitively.
+        folded = message.casefold()
+        if not (folded.startswith("unknown classifier") or folded.startswith("unknown profile")):
             raise
         print(json.dumps({"error": message}, sort_keys=True), file=sys.stderr)
+        return 2
+    except FileNotFoundError as exc:
+        # a missing input, config, or other file named on the command line
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
         return 2
 
 
