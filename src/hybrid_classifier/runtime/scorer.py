@@ -57,6 +57,8 @@ class SinglePassScorer:
         max_tokens: int | None = None,
         max_retries: int = 0,
         run_id: str | None = None,
+        judge_all_labels: bool = False,
+        all_labels: Sequence[str] | None = None,
     ) -> None:
         self.classifier = classifier
         self.encoder_key = encoder_key
@@ -74,6 +76,12 @@ class SinglePassScorer:
         self.max_tokens = max_tokens
         self.max_retries = max(0, int(max_retries))
         self.run_id = run_id or uuid.uuid4().hex[:12]
+        self.judge_all_labels = bool(judge_all_labels)
+        self.all_labels: tuple[str, ...] = (
+            tuple(all_labels)
+            if all_labels is not None
+            else tuple(getattr(head, "labels", ()))
+        )
 
     def _dispatch_with_ledger(
         self,
@@ -137,6 +145,7 @@ class SinglePassScorer:
         *,
         profiles: Sequence[str] | None = None,
         allow_judge: bool = True,
+        judge_all_labels: bool | None = None,
     ) -> list[Prediction]:
         if not items:
             return []
@@ -191,6 +200,9 @@ class SinglePassScorer:
         judge_called_indices: set[int] = set()
         escalation_status_by_idx: dict[int, EscalationStatus] = {}
         judge_enabled = allow_judge and self.escalation_mode != "off" and self.judge is not None
+        effective_judge_all = (
+            self.judge_all_labels if judge_all_labels is None else bool(judge_all_labels)
+        )
 
         if judge_enabled and gray_union_by_idx:
             if isinstance(self.judge, ManagedJudgeBase) and self.ledger is not None:
@@ -200,11 +212,16 @@ class SinglePassScorer:
                         escalation_status_by_idx[idx] = "unescalated:budget"
                         continue
                     item = adapted_items[idx]
+                    cand_labels = (
+                        (self.all_labels or tuple(score_rows[idx].keys()))
+                        if effective_judge_all
+                        else gray_labels
+                    )
                     jreq = JudgeRequest(
                         classifier=self.classifier,
                         item_id=item.id,
                         text=item.text,
-                        candidate_labels=gray_labels,
+                        candidate_labels=cand_labels,
                         scores=dict(score_rows[idx]),
                         profiles=esc_profiles,
                         metadata=dict(item.metadata),
@@ -229,12 +246,17 @@ class SinglePassScorer:
                         escalation_status_by_idx[idx] = "unescalated:budget"
                         continue
                     item = adapted_items[idx]
+                    cand_labels = (
+                        (self.all_labels or tuple(score_rows[idx].keys()))
+                        if effective_judge_all
+                        else gray_labels
+                    )
                     judge_requests.append(
                         JudgeRequest(
                             classifier=self.classifier,
                             item_id=item.id,
                             text=item.text,
-                            candidate_labels=gray_labels,
+                            candidate_labels=cand_labels,
                             scores=dict(score_rows[idx]),
                             profiles=esc_profiles,
                             metadata=dict(item.metadata),
@@ -274,12 +296,15 @@ class SinglePassScorer:
                     if verdict is not None:
                         accepted_set = set(verdict.accepted_labels)
                         rejected_set = set(verdict.rejected_labels)
-                        for lbl in prof_gray:
+                        target_labels = (
+                            tuple(dec_map.keys()) if effective_judge_all else prof_gray
+                        )
+                        for lbl in target_labels:
                             if lbl in accepted_set:
                                 dec_map[lbl] = "accept"
                             elif lbl in rejected_set:
                                 dec_map[lbl] = "reject"
-                            else:
+                            elif lbl in prof_gray:
                                 dec_map[lbl] = prof.gray_fallback
                                 any_fallback = True
                     else:

@@ -201,6 +201,10 @@ class LoopPipeline:
             encoder_key=self.encoder_key,
             encoder_cache=self.catalog.encoder_cache,
             presets=self.catalog.config.presets,
+            trainer=self.trainer,
+            labels=self.spec.labels,
+            n_folds=5,
+            seed=self.curate.seed,
         )
         tuned, calibration = calibrator.run(head, self.spec.profiles, split.train)
         self._record("calibrate", t0)
