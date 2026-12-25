@@ -170,15 +170,28 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
     schema_versions: set[str] = set()
     violations: dict[str, int] = {}
 
+    # a file named twice (directly, through a directory, or by another spelling of
+    # the same path) is collated once, so repeated inputs never double-count.
     expanded: list[Path] = []
+    seen_paths: set[Path] = set()
+
+    def _add(candidate: Path) -> None:
+        key = candidate.resolve()
+        if key in seen_paths:
+            return
+        seen_paths.add(key)
+        expanded.append(candidate)
+
     for raw in paths:
         p = Path(raw)
         if p.is_dir():
             for child in sorted(p.iterdir()):
                 if child.is_file() and child.suffix in {".jsonl", ".json"}:
-                    expanded.append(child)
+                    _add(child)
         else:
-            expanded.append(p)
+            _add(p)
+
+    seen_runs: set[tuple[str, str]] = set()
 
     for file_path in expanded:
         if not file_path.exists():
@@ -203,6 +216,13 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
                 raise CorruptAuditLineError(file_path, 1, str(exc)) from exc
             if not isinstance(bundle, dict) or "envelope" not in bundle:
                 raise CorruptAuditLineError(file_path, 1, "bundle JSON must contain an envelope object")
+            env_peek = bundle["envelope"]
+            if isinstance(env_peek, dict) and env_peek.get("run_id"):
+                # copies of one bundle (same env_id and run_id) under different paths count once.
+                run_key = (str(env_peek.get("env_id", "env-default")), str(env_peek["run_id"]))
+                if run_key in seen_runs:
+                    continue
+                seen_runs.add(run_key)
             bundles.append(bundle)
             env = bundle["envelope"]
             env_id = str(env.get("env_id", "env-default"))
@@ -221,7 +241,7 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
         else:
             raise CorruptAuditLineError(file_path, 1, f"unsupported file extension {file_path.suffix!r}")
 
-    return {
+    result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "input_files": [str(p) for p in expanded],
         "bundle_count": len(bundles),
@@ -233,3 +253,9 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
         "bundles": bundles,
         "records": records,
     }
+    from hybrid_classifier.search.collate import collate_search_bundles
+
+    search_summary = collate_search_bundles(result)
+    if search_summary is not None:
+        result["search_summary"] = search_summary
+    return result

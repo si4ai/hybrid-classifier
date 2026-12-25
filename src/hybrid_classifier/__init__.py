@@ -1,9 +1,18 @@
 """hybrid-classifier: pre-LLM hybrid classifier with multi-classifier and multi-profile support."""
 
+from hybrid_classifier.actions import (
+    ActionAdapter,
+    ActionEvent,
+    ActionGate,
+    ActionReceipt,
+)
 from hybrid_classifier.config import CatalogConfig, ClassifierConfig, load_config, load_config_dict
 from hybrid_classifier.features import (
     DictSignalAdapter,
+    DocumentStructureSignalAdapter,
     FeatureAdapter,
+    MillEventSignalAdapter,
+    RcoGraphSignalAdapter,
     SignalProvider,
     TextFeatureAdapter,
 )
@@ -36,9 +45,13 @@ from hybrid_classifier.runtime import (
     SinglePassScorer,
 )
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 __all__ = [
+    "ActionAdapter",
+    "ActionEvent",
+    "ActionGate",
+    "ActionReceipt",
     "ArtifactStore",
     "BudgetLedger",
     "BudgetSummary",
@@ -47,6 +60,7 @@ __all__ = [
     "ClassifierConfig",
     "ClassifierPool",
     "DictSignalAdapter",
+    "DocumentStructureSignalAdapter",
     "DispatchedLease",
     "EncoderCache",
     "EscalationRecord",
@@ -56,10 +70,12 @@ __all__ = [
     "JudgeRequest",
     "JudgeVerdict",
     "LeaseToken",
+    "MillEventSignalAdapter",
     "OperatingProfile",
     "PoolRequest",
     "Prediction",
     "ProfileDecision",
+    "RcoGraphSignalAdapter",
     "ResourceSnapshot",
     "SignalProvider",
     "SinglePassScorer",

@@ -5,6 +5,7 @@ from hybrid_classifier.config.presets import BUILTIN_PRESETS, PresetDefinition
 from hybrid_classifier.config.schema import (
     CatalogConfig,
     ClassifierConfig,
+    MinerConfig,
     EncoderCacheConfig,
     EncoderConfig,
     HeadConfig,
@@ -16,6 +17,7 @@ __all__ = [
     "BUILTIN_PRESETS",
     "CatalogConfig",
     "ClassifierConfig",
+    "MinerConfig",
     "EncoderCacheConfig",
     "EncoderConfig",
     "HeadConfig",

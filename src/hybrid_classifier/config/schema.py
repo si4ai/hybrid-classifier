@@ -13,6 +13,7 @@ from hybrid_classifier.estimators.policy import (
     EstimatorProfile,
 )
 from hybrid_classifier.estimators.ridge import ESTIMATOR_HEAD_TYPES
+from hybrid_classifier.features.packs import default_signal_pack_registry
 from hybrid_classifier.models import (
     EscalationMode,
     GrayFallback,
@@ -94,6 +95,22 @@ TASK_KINDS = ("classifier", "estimator")
 
 
 @dataclass(frozen=True)
+class MinerConfig:
+    """optional domain miner feeding candidate items into stage 1 curation."""
+
+    type: str = "escalation_log"
+    path: str = ""
+    limit: int = 200
+    only_escalated: bool = True
+    require_verdict: bool = True
+    high_confidence_fp_threshold: float = 0.70
+    high_confidence_fn_threshold: float = 0.30
+    boundary_center: float = 0.50
+    boundary_margin: float = 0.15
+    include_near_boundary: bool = True
+
+
+@dataclass(frozen=True)
 class EstimatorModelConfig:
     """estimator strategy selection: ridge (single) or ridge_ensemble (bootstrap)."""
 
@@ -124,6 +141,7 @@ class ClassifierConfig:
     cascade_delimiter: str | None = None
     # cascade only: None turns the stage 1 top-2 coarse fallback on for the recall preset only.
     cascade_top2_fallback: bool | None = None
+    miners: tuple[MinerConfig, ...] = ()
 
     @property
     def is_estimator(self) -> bool:
@@ -141,6 +159,15 @@ class ClassifierConfig:
                 f"choose one of {list(registry.names())}"
             )
         registry.get(self.task).validate_config(self)
+        from hybrid_classifier.miners import default_miner_registry
+
+        miners = default_miner_registry()
+        for miner in self.miners:
+            if not miners.has(miner.type):
+                raise ValueError(
+                    f"classifier {self.name!r} unknown miner type {miner.type!r}; "
+                    f"choose one of {list(miners.names())}"
+                )
         return
 
     def _validate_classifier(self) -> None:
@@ -161,7 +188,7 @@ class ClassifierConfig:
                 )
         if self.encoder.dims <= 0:
             raise ValueError(f"Classifier {self.name!r} encoder.dims must be positive")
-        if self.features.type not in {"text", "dict_signals"}:
+        if self.features.type not in {"text", "dict_signals"} and not default_signal_pack_registry().has(self.features.type):
             raise ValueError(
                 f"Classifier {self.name!r} unsupported features.type: {self.features.type!r}"
             )
@@ -217,7 +244,7 @@ class ClassifierConfig:
                 )
         if self.encoder.dims <= 0:
             raise ValueError(f"estimator {self.name!r} encoder.dims must be positive")
-        if self.features.type not in {"text", "dict_signals"}:
+        if self.features.type not in {"text", "dict_signals"} and not default_signal_pack_registry().has(self.features.type):
             raise ValueError(
                 f"estimator {self.name!r} unsupported features.type: {self.features.type!r}"
             )

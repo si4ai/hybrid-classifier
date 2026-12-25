@@ -22,6 +22,7 @@ from hybrid_classifier.config.schema import (
     FeatureAdapterConfig,
     HeadConfig,
     JudgeConfig,
+    MinerConfig,
     RuntimeConfig,
     build_profile,
 )
@@ -204,6 +205,31 @@ def _parse_classifier(
                 labels=tuple(str(x) for x in buckets_raw.get("labels", ())),
             )
 
+    miners_raw = table.get("miners", ())
+    miners: list[MinerConfig] = []
+    if isinstance(miners_raw, (list, tuple)):
+        for m_tbl in miners_raw:
+            if not isinstance(m_tbl, dict):
+                continue
+            miners.append(
+                MinerConfig(
+                    type=str(m_tbl.get("type", "escalation_log")),
+                    path=str(m_tbl.get("path", "")),
+                    limit=int(m_tbl.get("limit", 200)),
+                    only_escalated=bool(m_tbl.get("only_escalated", True)),
+                    require_verdict=bool(m_tbl.get("require_verdict", True)),
+                    high_confidence_fp_threshold=float(
+                        m_tbl.get("high_confidence_fp_threshold", 0.70)
+                    ),
+                    high_confidence_fn_threshold=float(
+                        m_tbl.get("high_confidence_fn_threshold", 0.30)
+                    ),
+                    boundary_center=float(m_tbl.get("boundary_center", 0.50)),
+                    boundary_margin=float(m_tbl.get("boundary_margin", 0.15)),
+                    include_near_boundary=bool(m_tbl.get("include_near_boundary", True)),
+                )
+            )
+
     return ClassifierConfig(
         name=name,
         labels=labels,
@@ -228,6 +254,7 @@ def _parse_classifier(
             if table.get("cascade_top2_fallback") is None
             else bool(table["cascade_top2_fallback"])
         ),
+        miners=tuple(miners),
     )
 
 
@@ -305,4 +332,24 @@ def load_config(
 
     raw_bytes = Path(path).read_bytes()
     data = tomllib.loads(raw_bytes.decode("utf-8"))
-    return load_config_dict(data, cli_overrides=cli_overrides)
+    cfg = load_config_dict(data, cli_overrides=cli_overrides)
+    return _resolve_miner_paths(cfg, Path(path).resolve().parent)
+
+
+def _resolve_miner_paths(cfg: CatalogConfig, base_dir: Path) -> CatalogConfig:
+    """make relative configured miner paths relative to the config file directory."""
+
+    changed = False
+    classifiers = dict(cfg.classifiers)
+    for name, clf in cfg.classifiers.items():
+        miners = []
+        for miner in clf.miners:
+            if miner.path and not Path(miner.path).is_absolute():
+                miner = replace(miner, path=str(base_dir / miner.path))
+                changed = True
+            miners.append(miner)
+        if changed:
+            classifiers[name] = replace(clf, miners=tuple(miners))
+    if not changed:
+        return cfg
+    return replace(cfg, classifiers=classifiers)

@@ -139,7 +139,11 @@ class EstimatorTask(TaskStrategy):
     def make_loop(self, catalog: Any, name: str, **options: Any) -> Any:
         from hybrid_classifier.estimators.loop import EstimatorLoop
 
-        allowed = {k: v for k, v in options.items() if k in ("heldout_fraction", "seed")}
+        allowed = {
+            k: v
+            for k, v in options.items()
+            if k in ("heldout_fraction", "seed", "miners", "miner_limit")
+        }
         return EstimatorLoop(catalog, name, **allowed)
 
     def prediction_to_dict(self, pred: Any) -> dict[str, Any]:

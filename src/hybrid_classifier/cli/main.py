@@ -39,8 +39,18 @@ def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
             continue
         row = json.loads(line)
         item_id = str(row.get("id", f"row-{idx}"))
-        text = str(row["text"])
         meta = dict(row.get("metadata", {}))
+        if "text" in row:
+            text = str(row["text"])
+        elif "left" in row and "right" in row:
+            text = f"{row['left']} || {row['right']}"
+        elif "text_a" in row and "text_b" in row:
+            text = f"{row['text_a']} || {row['text_b']}"
+        else:
+            raise KeyError("text")
+        for key in ("left", "right", "text_a", "text_b", "pair"):
+            if key in row and key not in meta:
+                meta[key] = row[key]
         items.append(Item(id=item_id, text=text, metadata=meta))
         labels.append([str(x) for x in row.get("labels", [])])
     return items, labels
@@ -175,6 +185,35 @@ def _prediction_rows(preds: Sequence[Any]) -> list[dict[str, object]]:
     return out
 
 
+def _reject_pair_flags_for_other_tasks(args: argparse.Namespace, cfg: Any) -> bool:
+    """--left/--right describe a pair, so they are only valid for pairwise classifiers."""
+    if getattr(args, "left", None) is None and getattr(args, "right", None) is None:
+        return False
+    spec = cfg.classifiers.get(args.classifier)
+    if spec is None:
+        return False
+    from hybrid_classifier.tasks import default_registry
+
+    registry = default_registry()
+    task = spec.task if registry.has(spec.task) else "classifier"
+    if registry.get(task).name == "pairwise":
+        return False
+    print(
+        json.dumps(
+            {
+                "error": (
+                    f"--left/--right are only supported for pairwise classifiers; "
+                    f"{args.classifier!r} is task {spec.task!r}"
+                ),
+                "task": spec.task,
+            },
+            sort_keys=True,
+        ),
+        file=sys.stderr,
+    )
+    return True
+
+
 def _cmd_predict(args: argparse.Namespace) -> int:
     daemon_url = getattr(args, "daemon_url", None)
     if daemon_url:
@@ -188,14 +227,24 @@ def _cmd_predict(args: argparse.Namespace) -> int:
             "threshold_high": args.threshold_high,
         }
     cfg = load_config(args.config, cli_overrides=overrides or None)
+    if _reject_pair_flags_for_other_tasks(args, cfg):
+        return 2
     catalog = ClassifierCatalog(cfg)
 
-    if args.text is not None:
+    if getattr(args, "left", None) is not None and getattr(args, "right", None) is not None:
+        items = [
+            Item(
+                id="cli-1",
+                text=f"{args.left} || {args.right}",
+                metadata={"left": args.left, "right": args.right},
+            )
+        ]
+    elif args.text is not None:
         items = [Item(id="cli-1", text=args.text)]
     elif args.input is not None:
         items, _ = _load_jsonl_items(args.input)
     else:
-        raise SystemExit("predict requires either --text or --input")
+        raise SystemExit("predict requires --text, --left/--right, or --input")
 
     profiles = tuple(args.profile) if args.profile else None
     try:
@@ -238,12 +287,22 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
 
     if args.threshold_low is not None or args.threshold_high is not None:
         raise SystemExit("--threshold-low/--threshold-high are not supported with --daemon-url")
-    if args.text is not None:
+    if _reject_pair_flags_for_other_tasks(args, load_config(args.config)):
+        return 2
+    if getattr(args, "left", None) is not None and getattr(args, "right", None) is not None:
+        items = [
+            Item(
+                id="cli-1",
+                text=f"{args.left} || {args.right}",
+                metadata={"left": args.left, "right": args.right},
+            )
+        ]
+    elif args.text is not None:
         items = [Item(id="cli-1", text=args.text)]
     elif args.input is not None:
         items, _ = _load_jsonl_items(args.input)
     else:
-        raise SystemExit("classify requires either --text or --input")
+        raise SystemExit("classify requires --text, --left/--right, or --input")
     profiles = tuple(args.profile) if args.profile else None
     client = DaemonClient(daemon_url)
     try:
@@ -327,6 +386,30 @@ class _LoopBuildFailed(Exception):
     """internal signal: building the loop failed and a JSON error was already printed."""
 
 
+def _attach_cli_miners(
+    catalog: ClassifierCatalog, args: argparse.Namespace, options: dict[str, Any]
+) -> None:
+    """add CLI --miner-log escalation miners to the loop options for every task type."""
+    miner_logs = getattr(args, "miner_log", None) or []
+    if not miner_logs:
+        return
+    from hybrid_classifier.miners import EscalationLogMiner, require_miner_source
+
+    # CLI --miner-log paths stay relative to the working directory.
+    require_miner_source(EscalationLogMiner.name, miner_logs)
+    if _strategy_for(catalog, args.classifier).uses_numeric_target():
+        # estimator rows are labeled by a numeric target, not by escalation or verdict.
+        miner = EscalationLogMiner(
+            miner_logs,
+            classifier=args.classifier,
+            only_escalated=False,
+            require_verdict=False,
+        )
+    else:
+        miner = EscalationLogMiner(miner_logs, classifier=args.classifier, require_verdict=True)
+    options["miners"] = [miner]
+
+
 def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: argparse.Namespace) -> Any:
     """build the task loop; unsupported tasks report a JSON error on stderr and exit 2."""
 
@@ -344,6 +427,7 @@ def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: arg
     elif getattr(args, "loop_command", None) == "run":
         options = {"heldout_fraction": args.heldout_fraction, "seed": args.seed}
     try:
+        _attach_cli_miners(catalog, args, options)
         return build_loop(catalog, args.classifier, **options)
     except ValueError as exc:
         try:
@@ -357,7 +441,11 @@ def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: arg
 def _cmd_loop_run(args: argparse.Namespace) -> int:
     from hybrid_classifier.loop.curate import load_rows_jsonl
 
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except ValueError as exc:
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 2
     catalog = ClassifierCatalog(cfg)
     rows = load_rows_jsonl(args.input)
     heldout = load_rows_jsonl(args.heldout) if args.heldout else None
@@ -517,6 +605,8 @@ def _add_predict_args(p: argparse.ArgumentParser, *, daemon: bool) -> None:
         help="Profile name (repeatable, e.g. --profile recall --profile precision).",
     )
     p.add_argument("--text", default=None, help="Single inline text to classify.")
+    p.add_argument("--left", default=None, help="Left text for a pairwise similarity check.")
+    p.add_argument("--right", default=None, help="Right text for a pairwise similarity check.")
     p.add_argument("--input", default=None, help="Input JSONL path.")
     p.add_argument("--threshold-low", type=float, default=None, help="CLI override for low.")
     p.add_argument("--threshold-high", type=float, default=None, help="CLI override for high.")
@@ -622,6 +712,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--heldout-fraction", type=float, default=0.25, help="Held-out fraction for group split."
     )
     p_run.add_argument("--seed", type=int, default=0, help="Deterministic split seed.")
+    p_run.add_argument(
+        "--miner-log",
+        action="append",
+        default=[],
+        help="Optional escalation JSONL log path to mine judge-verified rows into stage 1 (repeatable).",
+    )
     p_run.set_defaults(func=_cmd_loop_run)
 
     p_rb = loop_sub.add_parser("rollback", help="Roll back to the previously promoted version.")
@@ -658,6 +754,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_col.add_argument("--output", default=None, help="Optional output JSON path (atomic write).")
     p_col.set_defaults(func=_cmd_collate)
+
+    from hybrid_classifier.search.cli import register_search_subcommand
+
+    register_search_subcommand(sub)
 
     return parser
 

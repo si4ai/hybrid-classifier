@@ -65,17 +65,23 @@ def rows_from_records(records: Iterable[dict[str, Any]]) -> list[LabeledRow]:
 
     rows: list[LabeledRow] = []
     for idx, rec in enumerate(records, start=1):
-        if "text" not in rec:
-            raise ValueError(f"record {idx} is missing 'text'")
         meta = dict(rec.get("metadata", {}))
+        if "text" in rec:
+            text_val = str(rec["text"])
+        elif "left" in rec and "right" in rec:
+            text_val = f"{rec['left']} || {rec['right']}"
+        elif "text_a" in rec and "text_b" in rec:
+            text_val = f"{rec['text_a']} || {rec['text_b']}"
+        else:
+            raise ValueError(f"record {idx} is missing 'text'")
         for key, val in rec.items():
-            # estimator targets (and other numeric top-level fields) ride in metadata.
+            # estimator targets and pair sides ride in metadata.
             if key not in {"id", "text", "labels", "group", "metadata"} and key not in meta:
                 meta[key] = val
         group = str(rec.get("group", meta.get("group", "")) or "")
         rows.append(
             LabeledRow(
-                item=Item(id=str(rec.get("id", f"row-{idx}")), text=str(rec["text"]), metadata=meta),
+                item=Item(id=str(rec.get("id", f"row-{idx}")), text=text_val, metadata=meta),
                 labels=tuple(str(x) for x in rec.get("labels", [])),
                 group=group,
             )
@@ -319,3 +325,53 @@ def mine_gray_items(
         fallback_profile=spec.default_profile,
     )
     return curated, preds
+
+
+def merge_mined_rows(
+    base_rows: Sequence[LabeledRow],
+    mined_items: Sequence[Any],
+    *,
+    heldout_rows: Sequence[LabeledRow] | None = None,
+) -> tuple[list[LabeledRow], int, int]:
+    """merge labeled MinedItems into base_rows without leaking into heldout_rows.
+
+    when heldout_rows is given, any mined item whose id, content_sha, or group overlaps
+    the held-out split is excluded so stage 1 never leaks held-out data into training.
+    returns (merged_rows, added_count, skipped_heldout_count).
+    """
+    heldout_ids: set[str] = set()
+    heldout_shas: set[str] = set()
+    heldout_groups: set[str] = set()
+    if heldout_rows is not None:
+        for row in heldout_rows:
+            heldout_ids.add(row.item.id)
+            heldout_shas.add(row.item.content_sha)
+            if row.group:
+                heldout_groups.add(row.group)
+
+    merged = list(base_rows)
+    seen_ids = {r.item.id for r in merged}
+    seen_shas = {r.item.content_sha for r in merged}
+    added = 0
+    skipped_heldout = 0
+
+    for mined in mined_items:
+        if not getattr(mined, "has_label", True):
+            continue
+        row: LabeledRow = mined.to_labeled_row() if hasattr(mined, "to_labeled_row") else mined
+        if heldout_rows is not None:
+            if (
+                row.item.id in heldout_ids
+                or row.item.content_sha in heldout_shas
+                or (row.group and row.group in heldout_groups)
+            ):
+                skipped_heldout += 1
+                continue
+        if row.item.id in seen_ids or row.item.content_sha in seen_shas:
+            continue
+        seen_ids.add(row.item.id)
+        seen_shas.add(row.item.content_sha)
+        merged.append(row)
+        added += 1
+
+    return merged, added, skipped_heldout
