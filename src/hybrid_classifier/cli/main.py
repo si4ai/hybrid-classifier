@@ -39,8 +39,18 @@ def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
             continue
         row = json.loads(line)
         item_id = str(row.get("id", f"row-{idx}"))
-        text = str(row["text"])
         meta = dict(row.get("metadata", {}))
+        if "text" in row:
+            text = str(row["text"])
+        elif "left" in row and "right" in row:
+            text = f"{row['left']} || {row['right']}"
+        elif "text_a" in row and "text_b" in row:
+            text = f"{row['text_a']} || {row['text_b']}"
+        else:
+            raise KeyError("text")
+        for key in ("left", "right", "text_a", "text_b", "pair"):
+            if key in row and key not in meta:
+                meta[key] = row[key]
         items.append(Item(id=item_id, text=text, metadata=meta))
         labels.append([str(x) for x in row.get("labels", [])])
     return items, labels
@@ -190,12 +200,20 @@ def _cmd_predict(args: argparse.Namespace) -> int:
     cfg = load_config(args.config, cli_overrides=overrides or None)
     catalog = ClassifierCatalog(cfg)
 
-    if args.text is not None:
+    if getattr(args, "left", None) is not None and getattr(args, "right", None) is not None:
+        items = [
+            Item(
+                id="cli-1",
+                text=f"{args.left} || {args.right}",
+                metadata={"left": args.left, "right": args.right},
+            )
+        ]
+    elif args.text is not None:
         items = [Item(id="cli-1", text=args.text)]
     elif args.input is not None:
         items, _ = _load_jsonl_items(args.input)
     else:
-        raise SystemExit("predict requires either --text or --input")
+        raise SystemExit("predict requires --text, --left/--right, or --input")
 
     profiles = tuple(args.profile) if args.profile else None
     try:
@@ -238,12 +256,20 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
 
     if args.threshold_low is not None or args.threshold_high is not None:
         raise SystemExit("--threshold-low/--threshold-high are not supported with --daemon-url")
-    if args.text is not None:
+    if getattr(args, "left", None) is not None and getattr(args, "right", None) is not None:
+        items = [
+            Item(
+                id="cli-1",
+                text=f"{args.left} || {args.right}",
+                metadata={"left": args.left, "right": args.right},
+            )
+        ]
+    elif args.text is not None:
         items = [Item(id="cli-1", text=args.text)]
     elif args.input is not None:
         items, _ = _load_jsonl_items(args.input)
     else:
-        raise SystemExit("classify requires either --text or --input")
+        raise SystemExit("classify requires --text, --left/--right, or --input")
     profiles = tuple(args.profile) if args.profile else None
     client = DaemonClient(daemon_url)
     try:
@@ -343,6 +369,13 @@ def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: arg
         }
     elif getattr(args, "loop_command", None) == "run":
         options = {"heldout_fraction": args.heldout_fraction, "seed": args.seed}
+    miner_logs = getattr(args, "miner_log", None) or []
+    if miner_logs and not _strategy_for(catalog, args.classifier).uses_numeric_target():
+        from hybrid_classifier.miners import EscalationLogMiner
+
+        options["miners"] = [
+            EscalationLogMiner(miner_logs, classifier=args.classifier, require_verdict=True)
+        ]
     try:
         return build_loop(catalog, args.classifier, **options)
     except ValueError as exc:
@@ -517,6 +550,8 @@ def _add_predict_args(p: argparse.ArgumentParser, *, daemon: bool) -> None:
         help="Profile name (repeatable, e.g. --profile recall --profile precision).",
     )
     p.add_argument("--text", default=None, help="Single inline text to classify.")
+    p.add_argument("--left", default=None, help="Left text for a pairwise similarity check.")
+    p.add_argument("--right", default=None, help="Right text for a pairwise similarity check.")
     p.add_argument("--input", default=None, help="Input JSONL path.")
     p.add_argument("--threshold-low", type=float, default=None, help="CLI override for low.")
     p.add_argument("--threshold-high", type=float, default=None, help="CLI override for high.")
@@ -622,6 +657,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--heldout-fraction", type=float, default=0.25, help="Held-out fraction for group split."
     )
     p_run.add_argument("--seed", type=int, default=0, help="Deterministic split seed.")
+    p_run.add_argument(
+        "--miner-log",
+        action="append",
+        default=[],
+        help="Optional escalation JSONL log path to mine judge-verified rows into stage 1 (repeatable).",
+    )
     p_run.set_defaults(func=_cmd_loop_run)
 
     p_rb = loop_sub.add_parser("rollback", help="Roll back to the previously promoted version.")

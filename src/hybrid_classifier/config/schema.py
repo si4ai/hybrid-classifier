@@ -95,6 +95,22 @@ TASK_KINDS = ("classifier", "estimator")
 
 
 @dataclass(frozen=True)
+class MinerConfig:
+    """optional domain miner feeding candidate items into stage 1 curation."""
+
+    type: str = "escalation_log"
+    path: str = ""
+    limit: int = 200
+    only_escalated: bool = True
+    require_verdict: bool = True
+    high_confidence_fp_threshold: float = 0.70
+    high_confidence_fn_threshold: float = 0.30
+    boundary_center: float = 0.50
+    boundary_margin: float = 0.15
+    include_near_boundary: bool = True
+
+
+@dataclass(frozen=True)
 class EstimatorModelConfig:
     """estimator strategy selection: ridge (single) or ridge_ensemble (bootstrap)."""
 
@@ -125,6 +141,7 @@ class ClassifierConfig:
     cascade_delimiter: str | None = None
     # cascade only: None turns the stage 1 top-2 coarse fallback on for the recall preset only.
     cascade_top2_fallback: bool | None = None
+    miners: tuple[MinerConfig, ...] = ()
 
     @property
     def is_estimator(self) -> bool:

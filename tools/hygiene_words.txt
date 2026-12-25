@@ -1934,3 +1934,5 @@ stage
 trainer
 tunes
 unsupported
+pairwise
+prediction

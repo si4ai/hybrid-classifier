@@ -48,8 +48,13 @@ def _load_head(v_dir: Path) -> HeadStrategy:
     """load a saved head by the type recorded in head.json."""
 
     payload = json.loads((v_dir / "head.json").read_text(encoding="utf-8"))
-    if payload.get("type") == PrototypeHead.name:
+    head_type = payload.get("type")
+    if head_type == PrototypeHead.name:
         return PrototypeHead.load(v_dir)
+    if head_type == "pairwise_similarity":
+        from hybrid_classifier.tasks.pairwise.head import PairwiseSimilarityHead
+
+        return PairwiseSimilarityHead.load(v_dir)
     return LinearLogisticHead.load(v_dir)
 
 
