@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Iterable, Protocol, Sequence, runtime_checkable
 
+from hybrid_classifier.actions.protocol import ActionAdapter
 from hybrid_classifier.features.adapter import FeatureAdapter, SignalProvider
 from hybrid_classifier.judge.ledger import BudgetLedger
 from hybrid_classifier.models import (
@@ -106,6 +107,7 @@ class ResourceMonitor(Protocol):
 
 
 __all__ = [
+    "ActionAdapter",
     "BudgetLedger",
     "EncoderAdapter",
     "FeatureAdapter",
