@@ -6,7 +6,7 @@ from typing import Any, Sequence
 
 from hybrid_classifier.calibration.bands import BandCalibrator
 from hybrid_classifier.loop.promote import PromotionGate
-from hybrid_classifier.models import OperatingProfile
+from hybrid_classifier.models import OperatingProfile, ProfileDecision
 from hybrid_classifier.runtime.catalog import _build_encoder, _build_feature_adapter, _make_encoder_key
 from hybrid_classifier.tasks.base import JudgeContract, TaskStrategy
 from hybrid_classifier.tasks.pairwise.features import configured_signal_keys, encode_pairs
@@ -235,3 +235,34 @@ class PairwiseTask(TaskStrategy):
                 for pname, pdec in pred.by_profile.items()
             },
         }
+
+    def prediction_from_wire(self, payload: dict[str, Any]) -> Any:
+        # rebuild the pairwise prediction so the daemon CLI path keeps task,
+        # positive_label, similarity_score and cosine_similarity, matching local output.
+        scores = {k: float(v) for k, v in payload.get("scores", {}).items()}
+        positive = str(payload.get("positive_label", "") or "")
+        if not positive and len(scores) == 1:
+            positive = next(iter(scores))
+        return PairwisePrediction(
+            classifier=str(payload["classifier"]),
+            item_id=str(payload["item_id"]),
+            scores=scores,
+            by_profile={
+                name: ProfileDecision(
+                    profile=name,
+                    preset=p["preset"],
+                    accepted_labels=tuple(p.get("accepted_labels", [])),
+                    decisions=dict(p.get("decisions", {})),
+                    gray_labels=tuple(p.get("gray_labels", [])),
+                    escalated=bool(p.get("escalated", False)),
+                )
+                for name, p in payload.get("by_profile", {}).items()
+            },
+            artifact_version=str(payload.get("artifact_version", "unversioned")),
+            task=str(payload.get("task", PAIRWISE_TASK) or PAIRWISE_TASK),
+            positive_label=positive or "similar",
+            similarity_score=float(
+                payload.get("similarity_score", scores.get(positive, 0.0))
+            ),
+            cosine_similarity=float(payload.get("cosine_similarity", 0.0)),
+        )

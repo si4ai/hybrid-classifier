@@ -159,6 +159,15 @@ class ClassifierConfig:
                 f"choose one of {list(registry.names())}"
             )
         registry.get(self.task).validate_config(self)
+        from hybrid_classifier.miners import default_miner_registry
+
+        miners = default_miner_registry()
+        for miner in self.miners:
+            if not miners.has(miner.type):
+                raise ValueError(
+                    f"classifier {self.name!r} unknown miner type {miner.type!r}; "
+                    f"choose one of {list(miners.names())}"
+                )
         return
 
     def _validate_classifier(self) -> None:
