@@ -213,12 +213,19 @@ def _cmd_predict(args: argparse.Namespace) -> int:
             print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
             return 2
         raise
-    if preds and _strategy_for(catalog, args.classifier).uses_numeric_target():
+    if preds:
         from hybrid_classifier.tasks import default_registry
 
-        out_est = [default_registry().task_of_prediction(p).prediction_to_dict(p) for p in preds]
-        print(json.dumps(out_est, indent=2, sort_keys=True))
-        return 0
+        registry = default_registry()
+        if registry.task_of_prediction(preds[0]).name != "classifier":
+            # task-specific wire format: ranked order, margin and top-k (ranker),
+            # coarse/fine stage details (cascade), anomaly score, binary score,
+            # top-1 and margin (multiclass), estimator fields.
+            out_task = [registry.task_of_prediction(p).prediction_to_dict(p) for p in preds]
+            print(json.dumps(out_task, indent=2, sort_keys=True))
+            if is_strict_protocol() and catalog.violations.total() > 0:
+                return 2
+            return 0
     out = _prediction_rows(preds)
     print(json.dumps(out, indent=2, sort_keys=True))
     if is_strict_protocol() and catalog.violations.total() > 0:
@@ -252,6 +259,14 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
     if preds and isinstance(preds[0], dict):
         print(json.dumps(preds, indent=2, sort_keys=True))
         return 0
+    if preds:
+        from hybrid_classifier.tasks import default_registry
+
+        registry = default_registry()
+        if registry.task_of_prediction(preds[0]).name != "classifier":
+            out_task = [registry.task_of_prediction(p).prediction_to_dict(p) for p in preds]
+            print(json.dumps(out_task, indent=2, sort_keys=True))
+            return 0
     print(json.dumps(_prediction_rows(preds), indent=2, sort_keys=True))
     return 0
 

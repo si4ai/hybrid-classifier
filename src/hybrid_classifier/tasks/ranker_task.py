@@ -64,6 +64,13 @@ CALIBRATION_ACCURACY_TARGETS: dict[str, float] = {
     "precision": 0.90,
 }
 
+# Smallest calibrated margin threshold. A threshold of 0.0 would mark no route
+# gray (gray means margin < threshold), so calibration never goes below this
+# floor and --calibrate-bands cannot silently disable gray-zone escalation.
+# The floor is one calibration grid step, below the recall preset default (0.05),
+# and keeps precision >= balanced >= recall > 0.
+MIN_CALIBRATED_MARGIN_THRESHOLD = 0.01
+
 _GRAY_FALLBACK: dict[str, str] = {
     "recall": "accept",
     "balanced": "undecided",
@@ -148,6 +155,10 @@ def calibrate_margin_thresholds(
                 break
         if picked is None:
             chosen[preset] = (default, "ranker:preset")
+        elif picked < MIN_CALIBRATED_MARGIN_THRESHOLD:
+            # local top-1 already meets the target at threshold 0.0; keep a
+            # small gray zone instead of disabling escalation.
+            chosen[preset] = (MIN_CALIBRATED_MARGIN_THRESHOLD, f"ranker:{source_prefix}:floor")
         else:
             chosen[preset] = (picked, f"ranker:{source_prefix}")
     order = ["recall", "balanced", "precision"]
@@ -417,66 +428,78 @@ class RankerHandle:
         if not items:
             raise ValueError(f"ranker {self.config.name!r} needs at least one training row")
         gold = self._gold(gold_labels, len(items))
-        spec = self.config
         with self.lock.acquire():
-            vectors = self._vectors(items)
-            head = LinearLogisticHead(
-                learning_rate=spec.head.learning_rate,
-                epochs=spec.head.epochs,
-                l2=spec.head.l2,
-            )
-            head.fit(vectors, gold, spec.labels)
-            profiles: dict[str, OperatingProfile] = {}
-            for name, prof in spec.profiles.items():
-                profiles[name] = replace(
-                    prof,
-                    default_band=ThresholdBand(
-                        low=DEFAULT_MARGIN_THRESHOLDS.get(prof.preset, 0.15),
-                        high=1.0,
-                        source="ranker:preset",
-                    ),
-                )
-            if calibrate_bands:
-                groups = [str(it.metadata.get("group", "") or it.content_sha) for it in items]
-                trainer = LinearLogisticTrainer(
-                    learning_rate=spec.head.learning_rate,
-                    epochs=spec.head.epochs,
-                    l2=spec.head.l2,
-                )
-                oof_scores, folds_used = compute_oof_scores(
-                    vectors, gold, spec.labels, groups, trainer
-                )
-                if oof_scores and folds_used >= 2:
-                    source_prefix = "calibrated:oof"
-                else:
-                    oof_scores = head.predict_scores(vectors)
-                    source_prefix = "calibrated"
-                oof_ranked = [
-                    rank_scores(normalize_scores(s, spec.labels)) for s in oof_scores
-                ]
-                presets = sorted({p.preset for p in profiles.values()})
-                tuned = calibrate_margin_thresholds(
-                    oof_ranked, gold, presets, source_prefix=source_prefix
-                )
-                for name, prof in list(profiles.items()):
-                    thr, source = tuned[prof.preset]
-                    profiles[name] = replace(
-                        prof,
-                        default_band=ThresholdBand(low=thr, high=1.0, source=source),
-                    )
+            head, profiles = self.fit(items, gold, calibrate_bands=calibrate_bands)
             prom = PromotionStore(self.artifacts, lock=self.lock, violations=violations)
             version = prom.train_publish(
                 head,
                 profiles,
                 manifest_extra={
                     "task": "ranker",
-                    "encoder_id": spec.encoder.encoder_id,
-                    "encoder_revision": spec.encoder.revision,
+                    "encoder_id": self.config.encoder.encoder_id,
+                    "encoder_revision": self.config.encoder.revision,
                     "train_items": len(items),
                     "calibrated": bool(calibrate_bands),
                 },
             )
         return version
+
+    def fit(
+        self,
+        items: Sequence[Any],
+        gold: Sequence[Sequence[str]],
+        *,
+        calibrate_bands: bool = False,
+    ) -> tuple[LinearLogisticHead, dict[str, OperatingProfile]]:
+        """fit the ranker head and margin thresholds without publishing an artifact."""
+
+        spec = self.config
+        vectors = self._vectors(items)
+        head = LinearLogisticHead(
+            learning_rate=spec.head.learning_rate,
+            epochs=spec.head.epochs,
+            l2=spec.head.l2,
+        )
+        head.fit(vectors, gold, spec.labels)
+        profiles: dict[str, OperatingProfile] = {}
+        for name, prof in spec.profiles.items():
+            profiles[name] = replace(
+                prof,
+                default_band=ThresholdBand(
+                    low=DEFAULT_MARGIN_THRESHOLDS.get(prof.preset, 0.15),
+                    high=1.0,
+                    source="ranker:preset",
+                ),
+            )
+        if calibrate_bands:
+            groups = [str(it.metadata.get("group", "") or it.content_sha) for it in items]
+            trainer = LinearLogisticTrainer(
+                learning_rate=spec.head.learning_rate,
+                epochs=spec.head.epochs,
+                l2=spec.head.l2,
+            )
+            oof_scores, folds_used = compute_oof_scores(
+                vectors, gold, spec.labels, groups, trainer
+            )
+            if oof_scores and folds_used >= 2:
+                source_prefix = "calibrated:oof"
+            else:
+                oof_scores = head.predict_scores(vectors)
+                source_prefix = "calibrated"
+            oof_ranked = [
+                rank_scores(normalize_scores(s, spec.labels)) for s in oof_scores
+            ]
+            presets = sorted({p.preset for p in profiles.values()})
+            tuned = calibrate_margin_thresholds(
+                oof_ranked, gold, presets, source_prefix=source_prefix
+            )
+            for name, prof in list(profiles.items()):
+                thr, source = tuned[prof.preset]
+                profiles[name] = replace(
+                    prof,
+                    default_band=ThresholdBand(low=thr, high=1.0, source=source),
+                )
+        return head, profiles
 
     # -- judge -------------------------------------------------------------
     def _judge_dispatch(self, request: JudgeRequest) -> tuple[JudgeVerdict | None, str]:
@@ -658,43 +681,179 @@ class RankerLoopResult:
     classifier: str
     task: str
     decision: str
-    version: str
-    eval: dict[str, Any] = field(default_factory=dict)
+    candidate_version: str | None
+    incumbent_version: str | None
+    current_version: str | None
+    profile: str
+    split: dict[str, Any] = field(default_factory=dict)
+    candidate_eval: dict[str, Any] | None = None
+    incumbent_eval: dict[str, Any] | None = None
+    gate: dict[str, Any] = field(default_factory=dict)
+    protocol_violations: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 class RankerLoop:
-    """minimal ranker loop: train with out-of-fold margin calibration, then evaluate."""
+    """ranker self-improvement loop: curate, train, calibrate, held-out eval, gate, promote.
 
-    def __init__(self, catalog: Any, name: str) -> None:
+    Matches the classifier and estimator loops: the candidate is staged with
+    save_candidate and becomes current only when the held-out gate promotes it.
+    A rejected candidate stays off current, and rollback returns to a previously
+    promoted version through PromotionStore (gate-rejected versions are refused).
+
+    Gate (held-out, default profile): with no incumbent the candidate is promoted.
+    Otherwise it is promoted only when its held-out top-1 accuracy is not below the
+    incumbent's by more than top1_tolerance, so a regressed candidate never becomes
+    current.
+    """
+
+    def __init__(
+        self,
+        catalog: Any,
+        name: str,
+        *,
+        heldout_fraction: float = 0.25,
+        seed: int = 0,
+        top1_tolerance: float = 0.0,
+        **_options: Any,
+    ) -> None:
+        from hybrid_classifier.loop.curate import CurateStage
+
         self.catalog = catalog
         self.name = name
+        self.curate = CurateStage(heldout_fraction=heldout_fraction, seed=seed)
+        self.top1_tolerance = top1_tolerance
+
+    def _evaluate(
+        self,
+        handle: Any,
+        head: LinearLogisticHead,
+        profiles: dict[str, OperatingProfile],
+        rows: Sequence[Any],
+        model: str,
+    ) -> dict[str, Any]:
+        gold = handle._gold([tuple(r.labels) for r in rows], len(rows))
+        ranked_rows = handle._rank_vectors(head, handle._vectors([r.item for r in rows]))
+        profile = handle.config.default_profile
+        prof = profiles.get(profile) or handle.config.profiles[profile]
+        thr = margin_threshold_for(prof)
+        k = top_k_for(prof, len(handle.config.labels))
+        ranked = [order for _, order in ranked_rows]
+        gray = [margin_of(order) < thr for order in ranked]
+        routes: list[str | None] = []
+        for order, is_gray in zip(ranked, gray):
+            top = order[0][0] if order else None
+            if is_gray and _GRAY_FALLBACK.get(prof.preset, "undecided") != "accept":
+                routes.append(None)
+            else:
+                routes.append(top)
+        metrics = compute_ranker_metrics(
+            classifier=self.name,
+            profile=profile,
+            preset=prof.preset,
+            ranked=ranked,
+            gold_labels=gold,
+            routes=routes,
+            gray=gray,
+            escalated=[False] * len(ranked),
+            top_k=k,
+        )
+        payload = metrics.to_dict()
+        payload["model"] = model
+        return payload
 
     def run(self, rows: Sequence[Any], heldout: Sequence[Any] | None = None) -> RankerLoopResult:
         import uuid
 
-        items = [r.item for r in rows]
-        gold = [tuple(r.labels) for r in rows]
-        version = self.catalog.train(self.name, items, gold, calibrate_bands=True)
-        eval_rows = list(heldout) if heldout else list(rows)
-        metrics = self.catalog.evaluate(
-            self.name, [r.item for r in eval_rows], [tuple(r.labels) for r in eval_rows]
+        run_id = uuid.uuid4().hex[:12]
+        handle = self.catalog.load(self.name)
+        store = handle.artifacts
+        promotions = PromotionStore(store, lock=handle.lock, violations=self.catalog.violations)
+        baseline = store.read_current_target()
+        split = self.curate.run(self.name, rows, heldout)
+        train_items = [r.item for r in split.train]
+        train_gold = handle._gold([tuple(r.labels) for r in split.train], len(split.train))
+        head, profiles = handle.fit(train_items, train_gold, calibrate_bands=True)
+
+        candidate_eval = self._evaluate(handle, head, profiles, split.heldout, "candidate")
+        incumbent_eval: dict[str, Any] | None = None
+        if baseline is not None:
+            inc = handle._load(baseline)
+            incumbent_eval = self._evaluate(
+                handle, inc.head, handle._profiles(inc), split.heldout, "incumbent"
+            )
+
+        if incumbent_eval is None:
+            promote = True
+            reason = "no incumbent"
+        else:
+            limit = incumbent_eval["top1_accuracy"] - self.top1_tolerance
+            promote = candidate_eval["top1_accuracy"] >= limit
+            reason = (
+                "held-out top-1 accuracy not worse than incumbent"
+                if promote
+                else "held-out top-1 accuracy regressed beyond tolerance"
+            )
+        gate = {
+            "promote": promote,
+            "reason": reason,
+            "metric": "top1_accuracy",
+            "top1_tolerance": self.top1_tolerance,
+            "candidate_top1_accuracy": candidate_eval["top1_accuracy"],
+            "incumbent_top1_accuracy": (
+                incumbent_eval["top1_accuracy"] if incumbent_eval else None
+            ),
+        }
+        version = promotions.save_candidate(
+            head,
+            profiles,
+            manifest_extra={
+                "task": "ranker",
+                "encoder_id": handle.config.encoder.encoder_id,
+                "encoder_revision": handle.config.encoder.revision,
+                "loop_run_id": run_id,
+                "split_manifest_hash": split.manifest_hash,
+                "train_items": len(split.train),
+                "heldout_items": len(split.heldout),
+                "calibrated": True,
+                "gate": gate,
+            },
         )
+        if promote:
+            promotions.promote(version, baseline_version=baseline)
+        self.catalog.reload(self.name)
         return RankerLoopResult(
-            run_id=uuid.uuid4().hex[:12],
+            run_id=run_id,
             classifier=self.name,
             task="ranker",
-            decision="trained",
-            version=version,
-            eval={k: v.to_dict() for k, v in metrics.items()},
+            decision="promote" if promote else "reject",
+            candidate_version=version,
+            incumbent_version=baseline,
+            current_version=store.current_version(),
+            profile=handle.config.default_profile,
+            split={
+                "method": split.split_method,
+                "train_items": len(split.train),
+                "heldout_items": len(split.heldout),
+                "dropped_duplicates": split.dropped_duplicates,
+                "manifest_hash": split.manifest_hash,
+            },
+            candidate_eval=candidate_eval,
+            incumbent_eval=incumbent_eval,
+            gate=gate,
+            protocol_violations=promotions.violations.snapshot(),
         )
 
     def rollback(self, target_version: str | None = None) -> str:
         handle = self.catalog.load(self.name)
-        with handle.lock.acquire():
-            return handle.artifacts.rollback(target_version)
+        promotions = PromotionStore(
+            handle.artifacts, lock=handle.lock, violations=self.catalog.violations
+        )
+        target = promotions.rollback(target_version)
+        self.catalog.reload(self.name)
+        return target
 
 
 class RankerTask(TaskStrategy):
@@ -804,7 +963,7 @@ class RankerTask(TaskStrategy):
         raise ValueError(f"{name!r} is a ranker task; use ClassifierCatalog.evaluate")
 
     def make_loop(self, catalog: Any, name: str, **options: Any) -> Any:
-        return RankerLoop(catalog, name)
+        return RankerLoop(catalog, name, **options)
 
     def prediction_to_dict(self, pred: Any) -> dict[str, Any]:
         return {

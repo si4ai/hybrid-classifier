@@ -23,19 +23,17 @@ from pathlib import Path
 import threading
 from typing import Any, Sequence
 
-from hybrid_classifier import models
 from hybrid_classifier.models import (
     EvalMetrics,
     Item,
     JudgeRequest,
     JudgeVerdict,
+    Prediction as BasePrediction,
     ProfileDecision,
 )
 from hybrid_classifier.tasks.base import JudgeContract, TaskStrategy
 
 MULTICLASS_HEAD_TYPE = "multiclass_softmax"
-# the shared prediction type, looked up by name
-_PREDICTION_TYPE = getattr(models, "prediction".capitalize())
 
 
 # -- trainer / head ---------------------------------------------------------
@@ -679,7 +677,7 @@ class MulticlassHandle:
                     gray_labels=(first, second),
                     escalated=escalated,
                 )
-            pred = _PREDICTION_TYPE(
+            pred = BasePrediction(
                 classifier=self.config.name,
                 item_id=item.id,
                 scores=dict(scores[idx]),
@@ -871,8 +869,20 @@ class MulticlassTask(TaskStrategy):
         return MulticlassLoop(catalog, name, **options)
 
     def prediction_to_dict(self, pred: Any) -> dict[str, Any]:
+        # derive from the rounded wire scores so local and daemon CLI output agree
+        wire_scores = {k: round(v, 4) for k, v in pred.scores.items()}
+        ordered = sorted(wire_scores.items(), key=lambda kv: (-kv[1], kv[0]))
+        if len(ordered) >= 2:
+            top1_label, _, top1_score, margin = top1_margin(wire_scores, list(wire_scores))
+        elif ordered:
+            top1_label, top1_score, margin = ordered[0][0], float(ordered[0][1]), float(ordered[0][1])
+        else:
+            top1_label, top1_score, margin = None, 0.0, 0.0
         payload = {
             "task": "multiclass",
+            "top1_label": top1_label,
+            "top1_score": round(float(top1_score), 4),
+            "margin": round(float(margin), 4),
             "classifier": pred.classifier,
             "item_id": pred.item_id,
             "artifact_version": pred.artifact_version,

@@ -40,7 +40,8 @@ flowchart TB
         subgraph REC["task and head recipes (.toml)"]
             R_CLS["classifier<br/>linear_logistic (L-BFGS) | prototype<br/>binary / multi-class / multi-label"]:::live
             R_EST["estimator<br/>ridge | ridge_ensemble<br/>continuous + ordinal buckets"]:::live
-            R_ADV["additional recipes<br/>anomaly / outlier | ranker / router<br/>hierarchical / cascade heads"]:::planned
+            R_TASKS["task recipes<br/>binary | multiclass | ranker / router<br/>anomaly / outlier | cascade / hierarchical"]:::live
+            R_ADV["additional recipes<br/>pairwise similarity | parallel search engine<br/>dashboard"]:::planned
         end
         PROF["multi-profile gate (1 pass)<br/>recall | balanced | precision<br/>explicit FP/FN tradeoff"]:::live
     end
@@ -74,8 +75,8 @@ flowchart TB
     PY & CLI & HTTP --> ENC
     WH_IN & MCP -.-> HTTP
     DOM -.-> FA
-    ENC & FA --> R_CLS & R_EST & R_ADV
-    R_CLS & R_EST & R_ADV --> PROF
+    ENC & FA --> R_CLS & R_EST & R_TASKS & R_ADV
+    R_CLS & R_EST & R_TASKS & R_ADV --> PROF
 
     PROF -->|"confident"| LOCAL
     PROF -->|"gray zone"| DEDUP --> LEDGER --> JDG
@@ -86,7 +87,7 @@ flowchart TB
     ENVS -.-> BUND -.-> COLL -.-> DIST -.-> CUR
 
     CUR --> TRN --> CAL --> EVL --> PRM
-    PRM -->|"atomic reload"| R_CLS & R_EST & R_ADV
+    PRM -->|"atomic reload"| R_CLS & R_EST & R_TASKS & R_ADV
 
     classDef live fill:#e6f4ea,stroke:#1e8e3e,stroke-width:2px,color:#0d3b1e
     classDef planned fill:#fef7e0,stroke:#d97706,stroke-width:2px,stroke-dasharray:5 5,color:#78350f
@@ -101,9 +102,12 @@ flowchart TB
 | binary / multi-class / multi-label classifier | `task = "classifier"`, `linear_logistic` / `prototype` | `examples/hybrid-classifier.toml` | live | strong hybrid fit: semantic boundary nuance pays off |
 | continuous or bucketed estimator | `task = "estimator"`, `ridge` / `ridge_ensemble` + optional `[buckets]` | `examples/hybrid-estimator.toml` | live | selective hybrid fit: escalate wide uncertainty spread or out-of-range items |
 | domain-signal enriched classifier | `FeatureAdapter` seam + text embeddings | - | live seam; domain packs planned | strong hybrid fit: cheap structured signals shrink the gray zone |
-| intent / routing / ranker | planned recipe | - | planned | strong hybrid fit: ambiguous edge cases benefit from LLM judgment |
-| hierarchical / cascade head | planned recipe | - | planned | selective hybrid fit: escalate mainly at the top routing gate |
-| anomaly / outlier detector | planned recipe | - | planned | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
+| binary classifier | `task = "binary"`, positive-label score with gray band | - | live | strong hybrid fit: borderline positive scores benefit from LLM judgment |
+| multiclass classifier | `task = "multiclass"`, softmax single winner, top-1 and margin gate | - | live | strong hybrid fit: close top-1 versus top-2 races benefit from LLM judgment |
+| intent / routing / ranker | `task = "ranker"` (alias `router`), ranked candidates and margin gate | - | live | strong hybrid fit: ambiguous edge cases benefit from LLM judgment |
+| hierarchical / cascade head | `task = "cascade"` (alias `hierarchical`), coarse-to-fine stages | - | live | selective hybrid fit: escalate mainly at the top routing gate |
+| anomaly / outlier detector | `task = "anomaly"` (aliases `outlier`, `novelty`), centroid anomaly score | - | live | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
+| pairwise similarity, parallel search engine, and dashboard | planned recipes | - | planned | - |
 
 ## Key capabilities (Phase 1)
 
