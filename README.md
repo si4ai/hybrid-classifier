@@ -43,7 +43,7 @@ flowchart TB
             R_TASKS["task recipes<br/>binary | multiclass | ranker / router<br/>anomaly / outlier | cascade / hierarchical"]:::live
             R_PAIR["pairwise similarity<br/>task = pairwise"]:::live
             R_SEARCH["parallel search engine<br/>hc search"]:::live
-            R_DASH["dashboard"]:::planned
+            R_DASH["dashboard<br/>hc serve /dashboard"]:::live
         end
         PROF["multi-profile gate (1 pass)<br/>recall | balanced | precision<br/>explicit FP/FN tradeoff"]:::live
     end
@@ -114,8 +114,8 @@ flowchart TB
 | hierarchical / cascade head | `task = "cascade"` (alias `hierarchical`), coarse-to-fine stages | `labels = ["sports/soccer", "sports/tennis", "tech/phones"]` (coarse/fine paths) | live | selective hybrid fit: escalate mainly at the top routing gate |
 | anomaly / outlier detector | `task = "anomaly"` (aliases `outlier`, `novelty`), centroid anomaly score | train on normal rows (`labels = []`); flag rows far from the normal centroid | live | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
 | pairwise similarity | `task = "pairwise"` (aliases `similarity`, `pair`), one positive label | `left` and `right` fields, or `left || right` text | live | strong hybrid fit: borderline pair scores benefit from LLM judgment |
-| parallel search engine | `hc search` (monte carlo or successive halving) and cross-env `hc collate` | `--out-bundle` trial telemetry, then `hc collate` | live | not a task recipe: ranks recipe trials; the dashboard stays planned for 0.2.0 |
-| dashboard | planned for 0.2.0 | - | planned | - |
+| parallel search engine | `hc search` (monte carlo or successive halving) and cross-env `hc collate` | `--out-bundle` trial telemetry, then `hc collate` | live | not a task recipe: ranks recipe trials |
+| dashboard | `hc serve` live operations dashboard | `GET /dashboard`, `GET /api/dashboard/summary`, `GET /api/dashboard/runs`, `GET /api/dashboard/resources` | live (0.2.0) | read-only view of runs, presets, predictions, and resources |
 
 ## Key capabilities (Phase 1)
 
@@ -148,6 +148,34 @@ pytest -n 1
 ```
 
 See `docs/ARCHITECTURE.md` and `docs/building-a-classifier.md` for the full design and roadmap.
+
+## Self-describing CLI and dashboard (0.2.0)
+
+- **Self-describing `--help`:** every `hc` command and subcommand `--help` ends with
+  copy-pasteable examples, the defaults of its optional flags, and the `.toml` versus CLI
+  precedence that applies (for example `--threshold-low`/`--threshold-high` override the
+  `.toml` band of the first `--profile`; `hc search --space` wins over a `[search]` table,
+  which wins over built-in defaults). An agent can use `hc` without loading a skill.
+- **Self-correcting errors:** usage, config, and input errors exit 2 with one JSON object on
+  stderr. It keeps the original `error` text and adds `kind`, `command`, the exact
+  `valid_options` (commands, flags, choices, configured classifiers or profiles), a concrete
+  `example` fix command, and a `help` pointer, so one retry is enough.
+- **Live operations dashboard (`hc serve`):** `GET /dashboard` serves a zero-dependency HTML
+  page (inline CSS and JS, refreshed every 3 seconds). Read-only JSON endpoints:
+  `GET /api/dashboard/summary` (classifiers with profile presets, bands, gray fallback and
+  preferred error; prediction counts with gray-zone and escalation rates per profile since
+  daemon start; active and recent runs; resource snapshot and bottleneck),
+  `GET /api/dashboard/runs` (active and recent `hc train`, `hc loop run`, and `hc search`
+  runs with metrics, best recipe, and the `ResourceMonitor` bottleneck), and
+  `GET /api/dashboard/resources`. Runs are journaled under `<state_dir>/dashboard/`; loop
+  runs from the existing `state/<classifier>/audit` files are listed too. The dashboard
+  never changes classifier state.
+
+```bash
+hc serve --config examples/hybrid-classifier.toml --port 8765
+curl http://127.0.0.1:8765/api/dashboard/summary
+# open http://127.0.0.1:8765/dashboard in a browser
+```
 
 ## Phase 1b additions
 
@@ -249,7 +277,7 @@ Docker and MCP stay tabled for 0.2.0+.
   a side effect; a missed action leaves a confident item unsent. `WebhookActionAdapter`,
   `CallbackActionAdapter`, and `LogActionAdapter` deliver a gated event. This is library
   API, not an inbound queue trigger. Inbound webhooks and queues, the MCP server and
-  Docker, simultaneous cloud runners, and the dashboard stay planned for 0.2.0.
+  Docker and simultaneous cloud runners stay planned for 0.2.0.
 
 ```bash
 # pairwise: train on JSONL rows with left, right, labels, and group
