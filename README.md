@@ -7,6 +7,104 @@ It runs a fast local classifier for high-confidence items and escalates only unc
 concurrently while evaluating multiple operating profiles (`recall`, `balanced`, `precision`,
 or custom) in a single embedding and scoring pass.
 
+## architecture and self-improvement loop
+
+The diagram shows the full vision for `hybrid-classifier`. Nodes drawn solid green are live in `0.1.3`; nodes drawn dashed amber are planned (`0.1.4` / `0.2.0+`).
+
+```mermaid
+flowchart TB
+    subgraph LEGEND["legend"]
+        direction LR
+        L1["live in 0.1.3"]:::live
+        L2["planned (0.1.4 / 0.2.0+)"]:::planned
+    end
+
+    subgraph IN["1. inbound interfaces and triggers"]
+        direction LR
+        PY["python library<br/>ClassifierCatalog"]:::live
+        CLI["CLI<br/>hc classify / predict"]:::live
+        HTTP["local HTTP daemon<br/>hc serve: POST /classify"]:::live
+        WH_IN["webhooks and queues<br/>HTTP / SQS / PubSub / EventBridge"]:::planned
+        MCP["MCP server and Docker<br/>containerized / agent tool"]:::planned
+    end
+
+    subgraph FEAT["2. encoders and domain signal adapters"]
+        direction LR
+        ENC["shared warm EncoderCache<br/>HashProjection | SentenceTransformer<br/>(content-hash cache + batching)"]:::live
+        FA["FeatureAdapter / SignalProvider seam<br/>pluggable structured signals"]:::live
+        DOM["domain signal packs<br/>RCO facts/graph | messaging metadata<br/>PR/doc structure | security/log rules"]:::planned
+    end
+
+    subgraph RT["3. single-pass multi-profile runtime (ClassifierPool)"]
+        direction LR
+        subgraph REC["task and head recipes (.toml)"]
+            R_CLS["classifier<br/>linear_logistic (L-BFGS) | prototype<br/>binary / multi-class / multi-label"]:::live
+            R_EST["estimator<br/>ridge | ridge_ensemble<br/>continuous + ordinal buckets"]:::live
+            R_ADV["additional recipes<br/>anomaly / outlier | ranker / router<br/>hierarchical / cascade heads"]:::planned
+        end
+        PROF["multi-profile gate (1 pass)<br/>recall | balanced | precision<br/>explicit FP/FN tradeoff"]:::live
+    end
+
+    subgraph OUT["4. resolution, Judge escalation and actions"]
+        direction LR
+        LOCAL["fast local result<br/>resolved_locally"]:::live
+        DEDUP["gray-zone dedup<br/>1 Judge call across profiles"]:::live
+        LEDGER["BudgetLedger (SQLite)<br/>cross-process reserve-then-settle<br/>budget hit -> unescalated:budget"]:::live
+        JDG["outbound Judge adapters<br/>OpenAICompatible | CliStdio<br/>FileQueue | NoopJudge"]:::live
+        WH_OUT["outbound webhooks and actions<br/>alert / route / ticket / callback"]:::planned
+    end
+
+    subgraph MULTI["5. multi-environment fleet and collation"]
+        direction LR
+        ENVS["simultaneous runners<br/>local GPU workstation | cloud VMs<br/>AWS / GCP / Azure runners"]:::planned
+        BUND["env-stamped telemetry bundles<br/>JSONL scores, Judge spend,<br/>ResourceMonitor snapshots"]:::live
+        COLL["hc collate<br/>cross-env drift, bottleneck,<br/>and pooled loop dataset (no raw payloads)"]:::planned
+    end
+
+    subgraph LOOP["6. five-stage self-improvement loop (hc loop run)"]
+        direction LR
+        DIST["domain distillers and miners<br/>hard-negative / gray-zone mining"]:::planned
+        CUR["1. curate<br/>grouped disjoint splits<br/>+ leak check"]:::live
+        TRN["2. train<br/>L-BFGS | prototype<br/>ridge | ensemble"]:::live
+        CAL["3. calibrate<br/>OOF BandCalibrator or<br/>estimator spread policy"]:::live
+        EVL["4. held-out eval<br/>F1 / MAE / gray rate<br/>+ token savings vs LLM"]:::live
+        PRM["5. promote / rollback<br/>held-out gate -> SHA-256<br/>manifest + atomic current"]:::live
+    end
+
+    PY & CLI & HTTP --> ENC
+    WH_IN & MCP -.-> HTTP
+    DOM -.-> FA
+    ENC & FA --> REC --> PROF
+
+    PROF -->|"confident"| LOCAL
+    PROF -->|"gray zone"| DEDUP --> LEDGER --> JDG
+    LOCAL & JDG -.-> WH_OUT
+
+    JDG -->|"verdicts + labels"| CUR
+    LOCAL & JDG --> BUND
+    ENVS -.-> BUND -.-> COLL -.-> DIST -.-> CUR
+
+    CUR --> TRN --> CAL --> EVL --> PRM
+    PRM -->|"atomic reload"| REC
+
+    classDef live fill:#e6f4ea,stroke:#1e8e3e,stroke-width:2px,color:#0d3b1e
+    classDef planned fill:#fef7e0,stroke:#d97706,stroke-width:2px,stroke-dasharray:5 5,color:#78350f
+```
+
+## recipes by classifier type
+
+`hc` is designed to train and serve all of these task types through the same five-stage loop (curate -> train -> calibrate -> held-out eval -> promote or rollback). Some types gain more from hybrid LLM Judge escalation than others, so the table says where escalation pays off and where local-only (`judge.mode = "off"`) is better.
+
+| recipe | task and head | example | status | hybrid LLM Judge fit |
+| --- | --- | --- | --- | --- |
+| binary / multi-class / multi-label classifier | `task = "classifier"`, `linear_logistic` / `prototype` | `examples/hybrid-classifier.toml` | live in `0.1.3` | strong hybrid fit: semantic boundary nuance pays off |
+| continuous or bucketed estimator | `task = "estimator"`, `ridge` / `ridge_ensemble` + optional `[buckets]` | `examples/hybrid-estimator.toml` | live in `0.1.2+` | selective hybrid fit: escalate wide uncertainty spread or out-of-range items |
+| domain-signal enriched classifier | `FeatureAdapter` seam + text embeddings | - | live seam; domain packs planned | strong hybrid fit: cheap structured signals shrink the gray zone |
+| intent / routing / ranker | planned recipe | - | planned | strong hybrid fit: ambiguous edge cases benefit from LLM judgment |
+| hierarchical / cascade head | planned recipe | - | planned | selective hybrid fit: escalate mainly at the top routing gate |
+| anomaly / outlier detector | planned recipe | - | planned | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
+| webhook and multi-env fleet | `hc serve` + webhooks + `hc collate` | - | planned `0.2.0+` | depends on task recipe: pooled loop feedback across local and cloud runners |
+
 ## Key capabilities (Phase 1)
 
 - **Multi-classifier runtime:** `ClassifierCatalog` manages isolated named classifiers with
