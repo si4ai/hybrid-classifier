@@ -65,17 +65,23 @@ def rows_from_records(records: Iterable[dict[str, Any]]) -> list[LabeledRow]:
 
     rows: list[LabeledRow] = []
     for idx, rec in enumerate(records, start=1):
-        if "text" not in rec:
-            raise ValueError(f"record {idx} is missing 'text'")
         meta = dict(rec.get("metadata", {}))
+        if "text" in rec:
+            text_val = str(rec["text"])
+        elif "left" in rec and "right" in rec:
+            text_val = f"{rec['left']} || {rec['right']}"
+        elif "text_a" in rec and "text_b" in rec:
+            text_val = f"{rec['text_a']} || {rec['text_b']}"
+        else:
+            raise ValueError(f"record {idx} is missing 'text'")
         for key, val in rec.items():
-            # estimator targets (and other numeric top-level fields) ride in metadata.
+            # estimator targets and pair sides ride in metadata.
             if key not in {"id", "text", "labels", "group", "metadata"} and key not in meta:
                 meta[key] = val
         group = str(rec.get("group", meta.get("group", "")) or "")
         rows.append(
             LabeledRow(
-                item=Item(id=str(rec.get("id", f"row-{idx}")), text=str(rec["text"]), metadata=meta),
+                item=Item(id=str(rec.get("id", f"row-{idx}")), text=text_val, metadata=meta),
                 labels=tuple(str(x) for x in rec.get("labels", [])),
                 group=group,
             )

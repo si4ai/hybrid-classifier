@@ -39,8 +39,18 @@ def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
             continue
         row = json.loads(line)
         item_id = str(row.get("id", f"row-{idx}"))
-        text = str(row["text"])
         meta = dict(row.get("metadata", {}))
+        if "text" in row:
+            text = str(row["text"])
+        elif "left" in row and "right" in row:
+            text = f"{row['left']} || {row['right']}"
+        elif "text_a" in row and "text_b" in row:
+            text = f"{row['text_a']} || {row['text_b']}"
+        else:
+            raise KeyError("text")
+        for key in ("left", "right", "text_a", "text_b", "pair"):
+            if key in row and key not in meta:
+                meta[key] = row[key]
         items.append(Item(id=item_id, text=text, metadata=meta))
         labels.append([str(x) for x in row.get("labels", [])])
     return items, labels
@@ -190,12 +200,20 @@ def _cmd_predict(args: argparse.Namespace) -> int:
     cfg = load_config(args.config, cli_overrides=overrides or None)
     catalog = ClassifierCatalog(cfg)
 
-    if args.text is not None:
+    if getattr(args, "left", None) is not None and getattr(args, "right", None) is not None:
+        items = [
+            Item(
+                id="cli-1",
+                text=f"{args.left} || {args.right}",
+                metadata={"left": args.left, "right": args.right},
+            )
+        ]
+    elif args.text is not None:
         items = [Item(id="cli-1", text=args.text)]
     elif args.input is not None:
         items, _ = _load_jsonl_items(args.input)
     else:
-        raise SystemExit("predict requires either --text or --input")
+        raise SystemExit("predict requires --text, --left/--right, or --input")
 
     profiles = tuple(args.profile) if args.profile else None
     try:
@@ -238,12 +256,20 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
 
     if args.threshold_low is not None or args.threshold_high is not None:
         raise SystemExit("--threshold-low/--threshold-high are not supported with --daemon-url")
-    if args.text is not None:
+    if getattr(args, "left", None) is not None and getattr(args, "right", None) is not None:
+        items = [
+            Item(
+                id="cli-1",
+                text=f"{args.left} || {args.right}",
+                metadata={"left": args.left, "right": args.right},
+            )
+        ]
+    elif args.text is not None:
         items = [Item(id="cli-1", text=args.text)]
     elif args.input is not None:
         items, _ = _load_jsonl_items(args.input)
     else:
-        raise SystemExit("classify requires either --text or --input")
+        raise SystemExit("classify requires --text, --left/--right, or --input")
     profiles = tuple(args.profile) if args.profile else None
     client = DaemonClient(daemon_url)
     try:
@@ -517,6 +543,8 @@ def _add_predict_args(p: argparse.ArgumentParser, *, daemon: bool) -> None:
         help="Profile name (repeatable, e.g. --profile recall --profile precision).",
     )
     p.add_argument("--text", default=None, help="Single inline text to classify.")
+    p.add_argument("--left", default=None, help="Left text for a pairwise similarity check.")
+    p.add_argument("--right", default=None, help="Right text for a pairwise similarity check.")
     p.add_argument("--input", default=None, help="Input JSONL path.")
     p.add_argument("--threshold-low", type=float, default=None, help="CLI override for low.")
     p.add_argument("--threshold-high", type=float, default=None, help="CLI override for high.")
