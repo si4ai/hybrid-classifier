@@ -185,6 +185,35 @@ def _prediction_rows(preds: Sequence[Any]) -> list[dict[str, object]]:
     return out
 
 
+def _reject_pair_flags_for_other_tasks(args: argparse.Namespace, cfg: Any) -> bool:
+    """--left/--right describe a pair, so they are only valid for pairwise classifiers."""
+    if getattr(args, "left", None) is None and getattr(args, "right", None) is None:
+        return False
+    spec = cfg.classifiers.get(args.classifier)
+    if spec is None:
+        return False
+    from hybrid_classifier.tasks import default_registry
+
+    registry = default_registry()
+    task = spec.task if registry.has(spec.task) else "classifier"
+    if registry.get(task).name == "pairwise":
+        return False
+    print(
+        json.dumps(
+            {
+                "error": (
+                    f"--left/--right are only supported for pairwise classifiers; "
+                    f"{args.classifier!r} is task {spec.task!r}"
+                ),
+                "task": spec.task,
+            },
+            sort_keys=True,
+        ),
+        file=sys.stderr,
+    )
+    return True
+
+
 def _cmd_predict(args: argparse.Namespace) -> int:
     daemon_url = getattr(args, "daemon_url", None)
     if daemon_url:
@@ -198,6 +227,8 @@ def _cmd_predict(args: argparse.Namespace) -> int:
             "threshold_high": args.threshold_high,
         }
     cfg = load_config(args.config, cli_overrides=overrides or None)
+    if _reject_pair_flags_for_other_tasks(args, cfg):
+        return 2
     catalog = ClassifierCatalog(cfg)
 
     if getattr(args, "left", None) is not None and getattr(args, "right", None) is not None:
@@ -256,6 +287,8 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
 
     if args.threshold_low is not None or args.threshold_high is not None:
         raise SystemExit("--threshold-low/--threshold-high are not supported with --daemon-url")
+    if _reject_pair_flags_for_other_tasks(args, load_config(args.config)):
+        return 2
     if getattr(args, "left", None) is not None and getattr(args, "right", None) is not None:
         items = [
             Item(
@@ -353,6 +386,30 @@ class _LoopBuildFailed(Exception):
     """internal signal: building the loop failed and a JSON error was already printed."""
 
 
+def _attach_cli_miners(
+    catalog: ClassifierCatalog, args: argparse.Namespace, options: dict[str, Any]
+) -> None:
+    """add CLI --miner-log escalation miners to the loop options for every task type."""
+    miner_logs = getattr(args, "miner_log", None) or []
+    if not miner_logs:
+        return
+    from hybrid_classifier.miners import EscalationLogMiner, require_miner_source
+
+    # CLI --miner-log paths stay relative to the working directory.
+    require_miner_source(EscalationLogMiner.name, miner_logs)
+    if _strategy_for(catalog, args.classifier).uses_numeric_target():
+        # estimator rows are labeled by a numeric target, not by escalation or verdict.
+        miner = EscalationLogMiner(
+            miner_logs,
+            classifier=args.classifier,
+            only_escalated=False,
+            require_verdict=False,
+        )
+    else:
+        miner = EscalationLogMiner(miner_logs, classifier=args.classifier, require_verdict=True)
+    options["miners"] = [miner]
+
+
 def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: argparse.Namespace) -> Any:
     """build the task loop; unsupported tasks report a JSON error on stderr and exit 2."""
 
@@ -369,14 +426,8 @@ def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: arg
         }
     elif getattr(args, "loop_command", None) == "run":
         options = {"heldout_fraction": args.heldout_fraction, "seed": args.seed}
-    miner_logs = getattr(args, "miner_log", None) or []
-    if miner_logs and not _strategy_for(catalog, args.classifier).uses_numeric_target():
-        from hybrid_classifier.miners import EscalationLogMiner
-
-        options["miners"] = [
-            EscalationLogMiner(miner_logs, classifier=args.classifier, require_verdict=True)
-        ]
     try:
+        _attach_cli_miners(catalog, args, options)
         return build_loop(catalog, args.classifier, **options)
     except ValueError as exc:
         try:
@@ -390,7 +441,11 @@ def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: arg
 def _cmd_loop_run(args: argparse.Namespace) -> int:
     from hybrid_classifier.loop.curate import load_rows_jsonl
 
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except ValueError as exc:
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 2
     catalog = ClassifierCatalog(cfg)
     rows = load_rows_jsonl(args.input)
     heldout = load_rows_jsonl(args.heldout) if args.heldout else None

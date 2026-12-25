@@ -37,6 +37,11 @@ class ScoredSample:
     has_gold: bool = True
 
 
+_RECORD_KEYS = frozenset(
+    {"id", "item_id", "text", "labels", "gold_labels", "group", "metadata", "scores"}
+)
+
+
 def load_scored_jsonl(path: str | Path) -> list[ScoredSample]:
     """load scored batch records from a JSONL file."""
     samples: list[ScoredSample] = []
@@ -46,6 +51,10 @@ def load_scored_jsonl(path: str | Path) -> list[ScoredSample]:
             continue
         row = json.loads(line)
         meta = dict(row.get("metadata", {}))
+        for key, val in row.items():
+            # estimator targets and other record fields ride in metadata.
+            if key not in _RECORD_KEYS and key not in meta:
+                meta[key] = val
         if "text" in row:
             text = str(row["text"])
         elif "left" in row and "right" in row:
