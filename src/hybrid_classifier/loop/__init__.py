@@ -7,7 +7,9 @@ from hybrid_classifier.loop.curate import (
     LabeledRow,
     SplitLeakError,
     assert_disjoint,
+    curate_judged_rows,
     load_rows_jsonl,
+    mine_gray_items,
     rows_from_records,
 )
 from hybrid_classifier.loop.evaluate import HeldoutEvaluation, HeldoutEvaluator, ProfileEvaluation
@@ -42,7 +44,9 @@ __all__ = [
     "StageTelemetry",
     "Trainer",
     "assert_disjoint",
+    "curate_judged_rows",
     "load_rows_jsonl",
+    "mine_gray_items",
     "make_trainer",
     "rows_from_records",
 ]

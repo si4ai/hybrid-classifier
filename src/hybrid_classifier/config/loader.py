@@ -170,6 +170,13 @@ def _parse_classifier(
         budget_window=str(judge_raw.get("budget_window", "default")),
         max_retries=int(judge_raw.get("max_retries", 0)),
         pricing_table_version=str(judge_raw.get("pricing_table_version", "none")),
+        candidate_scope=str(judge_raw.get("candidate_scope", "gray")),
+        include_local_scores=bool(judge_raw.get("include_local_scores", False)),
+        local_scores_top_k=(
+            None
+            if judge_raw.get("local_scores_top_k") is None
+            else int(judge_raw["local_scores_top_k"])
+        ),
     )
 
     estimator_profiles: dict[str, EstimatorProfile] = {}
