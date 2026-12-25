@@ -289,3 +289,14 @@ class LoopPipeline:
         target = self.promotions.rollback(target_version)
         self.catalog.reload(self.classifier)
         return target
+
+
+def build_loop(catalog: ClassifierCatalog, classifier: str, **options: Any) -> Any:
+    """build the self-improvement loop for a classifier through its task strategy."""
+    from hybrid_classifier.tasks import strategy_for
+
+    if classifier not in catalog.config.classifiers:
+        # delegate so the existing unknown-classifier error is unchanged.
+        return LoopPipeline(catalog, classifier, **options)
+    task = catalog.config.classifiers[classifier].task
+    return strategy_for(task).make_loop(catalog, classifier, **options)

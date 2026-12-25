@@ -69,6 +69,10 @@ class OperatingProfile:
     gray_fallback: GrayFallback = "undecided"
     preferred_error: Literal["false_positive", "false_negative", "equal"] = "equal"
     rationale: str = ""
+    # Optional per-profile calibration controls. None keeps the historical single
+    # global band. See calibration/bands.py for the precision-vs-recall tradeoff.
+    min_support_for_band: int | None = None
+    max_gray_rate: float | None = None
 
     def band_for(self, label: str) -> ThresholdBand:
         return self.class_bands.get(label, self.default_band)

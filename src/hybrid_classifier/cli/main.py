@@ -91,17 +91,25 @@ def _load_jsonl_targets(path: str | Path, target: str) -> tuple[list[Item], list
     return items, targets
 
 
-def _is_estimator(catalog: ClassifierCatalog, name: str) -> bool:
+def _strategy_for(catalog: ClassifierCatalog, name: str) -> Any:
+    """task strategy for a named classifier; unknown names fall back to classifier."""
+    from hybrid_classifier.tasks import default_registry
+
+    registry = default_registry()
     try:
-        return catalog.task_of(name) == "estimator"
+        task = catalog.task_of(name)
     except KeyError:
-        return False
+        task = "classifier"
+    if not registry.has(task):
+        task = "classifier"
+    return registry.get(task)
 
 
 def _cmd_train(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
-    if _is_estimator(catalog, args.classifier):
+    strategy = _strategy_for(catalog, args.classifier)
+    if strategy.uses_numeric_target():
         target = cfg.classifiers[args.classifier].target
         try:
             items, targets = _load_jsonl_targets(args.input, target)
@@ -112,7 +120,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
         print(
             json.dumps(
                 {
-                    "task": "estimator",
+                    "task": strategy.name,
                     "classifier": args.classifier,
                     "version": version,
                     "train_items": len(items),
@@ -201,12 +209,14 @@ def _cmd_predict(args: argparse.Namespace) -> int:
         print(json.dumps({"error": str(exc), "code": exc.kind}, sort_keys=True), file=sys.stderr)
         return 2
     except (RuntimeError, ValueError, KeyError) as exc:
-        if _is_estimator(catalog, args.classifier):
+        if _strategy_for(catalog, args.classifier).cli_catches_predict_errors:
             print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
             return 2
         raise
-    if preds and getattr(preds[0], "task", "classifier") == "estimator":
-        out_est = [p.to_dict() for p in preds]  # type: ignore[attr-defined]
+    if preds and _strategy_for(catalog, args.classifier).uses_numeric_target():
+        from hybrid_classifier.tasks import default_registry
+
+        out_est = [default_registry().task_of_prediction(p).prediction_to_dict(p) for p in preds]
         print(json.dumps(out_est, indent=2, sort_keys=True))
         return 0
     out = _prediction_rows(preds)
@@ -300,17 +310,16 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
 def _cmd_loop_run(args: argparse.Namespace) -> int:
     from hybrid_classifier.loop.curate import load_rows_jsonl
-    from hybrid_classifier.loop.pipeline import LoopPipeline
     from hybrid_classifier.loop.train import make_trainer
 
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
     rows = load_rows_jsonl(args.input)
     heldout = load_rows_jsonl(args.heldout) if args.heldout else None
-    if _is_estimator(catalog, args.classifier):
-        from hybrid_classifier.estimators.loop import EstimatorLoop
+    from hybrid_classifier.loop.pipeline import build_loop
 
-        est_loop = EstimatorLoop(
+    if _strategy_for(catalog, args.classifier).uses_numeric_target():
+        est_loop = build_loop(
             catalog,
             args.classifier,
             heldout_fraction=args.heldout_fraction,
@@ -323,7 +332,7 @@ def _cmd_loop_run(args: argparse.Namespace) -> int:
             return 2
         print(json.dumps(est_result.to_dict(), indent=2, sort_keys=True))
         return 0
-    pipeline = LoopPipeline(
+    pipeline = build_loop(
         catalog,
         args.classifier,
         trainer=make_trainer(args.trainer),
@@ -342,16 +351,12 @@ def _cmd_loop_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_loop_rollback(args: argparse.Namespace) -> int:
-    from hybrid_classifier.loop.pipeline import LoopPipeline
 
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
-    if _is_estimator(catalog, args.classifier):
-        from hybrid_classifier.estimators.loop import EstimatorLoop
+    from hybrid_classifier.loop.pipeline import build_loop
 
-        pipeline: Any = EstimatorLoop(catalog, args.classifier)
-    else:
-        pipeline = LoopPipeline(catalog, args.classifier)
+    pipeline: Any = build_loop(catalog, args.classifier)
     try:
         target = pipeline.rollback(args.to_version)
     except (RuntimeError, ValueError, FileNotFoundError, ManifestHashMismatchError) as exc:
@@ -421,7 +426,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
     profiles = tuple(args.profile) if args.profile else None
-    if _is_estimator(catalog, args.classifier):
+    if _strategy_for(catalog, args.classifier).uses_numeric_target():
         target = cfg.classifiers[args.classifier].target
         try:
             items, targets = _load_jsonl_targets(args.input, target)

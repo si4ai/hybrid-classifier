@@ -20,6 +20,9 @@ class PresetDefinition:
     precision_floor: float | None
     recall_floor: float | None
     rationale: str
+    # None keeps one global band per profile (historical behavior).
+    min_support_for_band: int | None = None
+    max_gray_rate: float | None = None
 
 
 BUILTIN_PRESETS: dict[PresetKind, PresetDefinition] = {
