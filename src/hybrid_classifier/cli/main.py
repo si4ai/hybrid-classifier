@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 from typing import Any, Sequence
 
+from hybrid_classifier import __version__
 from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.models import Item
 from hybrid_classifier.monitor.system_monitor import SystemResourceMonitor
@@ -486,6 +487,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hc",
         description="Pre-LLM hybrid classifier with multi-classifier and multi-profile support.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"hc {__version__}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
