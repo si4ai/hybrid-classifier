@@ -501,15 +501,15 @@ class MulticlassHandle:
         adapted = self.feature_adapter.adapt_items(items)
         return self.encoder_cache.encode_items(self.encoder_key, adapted)
 
-    def train(
+    def fit(
         self,
         items: Sequence[Item],
         gold_labels: Sequence[Sequence[str]],
         *,
         calibrate_bands: bool,
-    ) -> str:
+    ) -> tuple[MulticlassSoftmaxHead, dict[str, Any]]:
+        """fit a head and its gates without publishing; returns (head, profiles payload)."""
         from hybrid_classifier.calibration.bands import compute_oof_scores
-        from hybrid_classifier.loop.promote import PromotionStore
 
         labels = tuple(self.config.labels)
         if len(items) != len(gold_labels):
@@ -546,6 +546,19 @@ class MulticlassHandle:
                 "calibration_source": source,
                 "gates": {name: gate.to_dict() for name, gate in gates.items()},
             }
+            return head, payload
+
+    def train(
+        self,
+        items: Sequence[Item],
+        gold_labels: Sequence[Sequence[str]],
+        *,
+        calibrate_bands: bool,
+    ) -> str:
+        from hybrid_classifier.loop.promote import PromotionStore
+
+        with self.lock.acquire():
+            head, payload = self.fit(items, gold_labels, calibrate_bands=calibrate_bands)
             prom = PromotionStore(self.artifacts, lock=self.lock, violations=self.violations)
             version = prom.train_publish(
                 head,
@@ -717,13 +730,22 @@ class MulticlassHandle:
 # -- loop ---------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass
 class MulticlassLoopResult:
+    run_id: str
     classifier: str
     task: str
-    version: str
-    train_items: int
-    heldout_eval: dict[str, Any] | None
+    decision: str
+    candidate_version: str | None
+    incumbent_version: str | None
+    current_version: str | None
+    profile: str
+    split: dict[str, Any] = field(default_factory=dict)
+    candidate_eval: dict[str, Any] | None = None
+    incumbent_eval: dict[str, Any] | None = None
+    gate: dict[str, Any] = field(default_factory=dict)
+    protocol_violations: dict[str, int] = field(default_factory=dict)
+    heldout_eval: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         from dataclasses import asdict
@@ -732,31 +754,194 @@ class MulticlassLoopResult:
 
 
 class MulticlassLoop:
-    """train, calibrate gates out-of-fold, and evaluate held-out rows for multiclass."""
+    """multiclass self-improvement loop: curate, train, calibrate, held-out eval, gate, promote.
 
-    def __init__(self, catalog: Any, name: str, **_options: Any) -> None:
+    Matches the classifier, estimator and ranker loops: the candidate is staged with
+    save_candidate and becomes current only when the held-out gate promotes it.
+    A rejected candidate stays off current, and rollback returns to a previously
+    promoted version through PromotionStore (gate-rejected versions are refused).
+
+    Gate (held-out, default profile): with no incumbent the candidate is promoted.
+    Otherwise it is promoted only when its held-out macro F1 is not below the
+    incumbent's by more than macro_f1_tolerance, so a regressed candidate never
+    becomes current.
+    """
+
+    def __init__(
+        self,
+        catalog: Any,
+        name: str,
+        *,
+        heldout_fraction: float = 0.25,
+        seed: int = 0,
+        macro_f1_tolerance: float = 0.0,
+        **_options: Any,
+    ) -> None:
+        from hybrid_classifier.loop.curate import CurateStage
+
         self.catalog = catalog
         self.name = name
+        self.curate = CurateStage(heldout_fraction=heldout_fraction, seed=seed)
+        self.macro_f1_tolerance = macro_f1_tolerance
+
+    def _decide(
+        self,
+        head: MulticlassSoftmaxHead,
+        gates: dict[str, MulticlassGate],
+        vectors: Sequence[Sequence[float]],
+        profile: str,
+    ) -> tuple[list[str | None], list[bool]]:
+        labels = tuple(head.labels)
+        gate = gates[profile]
+        predicted: list[str | None] = []
+        gray: list[bool] = []
+        for scores in head.predict_scores(vectors):
+            first, _second, top1, margin = top1_margin(scores, labels)
+            is_gray = not gate.is_confident(top1, margin)
+            gray.append(is_gray)
+            if not is_gray or gate.gray_fallback == "accept":
+                predicted.append(first)
+            else:
+                predicted.append(None)
+        return predicted, gray
+
+    def _evaluate(
+        self,
+        handle: Any,
+        head: MulticlassSoftmaxHead,
+        gates: dict[str, MulticlassGate],
+        rows: Sequence[Any],
+        model: str,
+    ) -> dict[str, Any]:
+        labels = tuple(handle.config.labels)
+        gold = [single_class(tuple(r.labels), labels) for r in rows]
+        vectors = handle._vectors([r.item for r in rows])
+        out: dict[str, Any] = {}
+        for name in handle.config.active_profiles:
+            predicted, gray = self._decide(head, gates, vectors, name)
+            out[name] = compute_multiclass_metrics(
+                classifier=self.name,
+                profile=name,
+                labels=labels,
+                gold=gold,
+                predicted=predicted,
+                gray=gray,
+                judge_calls=0,
+            ).__dict__
+        profile = handle.config.default_profile
+        if profile not in out:
+            predicted, gray = self._decide(head, gates, vectors, profile)
+            out[profile] = compute_multiclass_metrics(
+                classifier=self.name,
+                profile=profile,
+                labels=labels,
+                gold=gold,
+                predicted=predicted,
+                gray=gray,
+                judge_calls=0,
+            ).__dict__
+        summary = dict(out[profile])
+        summary["model"] = model
+        summary["by_profile"] = out
+        return summary
 
     def run(self, rows: Sequence[Any], heldout: Sequence[Any] | None = None) -> MulticlassLoopResult:
-        items = [row.item for row in rows]
-        gold = [tuple(row.labels) for row in rows]
-        version = self.catalog.train(self.name, items, gold, calibrate_bands=True)
-        heldout_eval = None
-        if heldout:
-            metrics = self.catalog.evaluate(
-                self.name,
-                [row.item for row in heldout],
-                [tuple(row.labels) for row in heldout],
+        import uuid
+
+        from hybrid_classifier.loop.promote import PromotionStore
+
+        run_id = uuid.uuid4().hex[:12]
+        handle = self.catalog.load(self.name)
+        store = handle.artifacts
+        promotions = PromotionStore(store, lock=handle.lock, violations=self.catalog.violations)
+        baseline = store.read_current_target()
+        split = self.curate.run(self.name, rows, heldout)
+        train_items = [r.item for r in split.train]
+        train_gold = [tuple(r.labels) for r in split.train]
+        head, payload = handle.fit(train_items, train_gold, calibrate_bands=True)
+        gates = handle._gates()
+        saved = {name: MulticlassGate.from_dict(raw) for name, raw in payload.get("gates", {}).items()}
+        gates = {name: saved.get(name, gate) for name, gate in gates.items()}
+
+        candidate_eval = self._evaluate(handle, head, gates, split.heldout, "candidate")
+        incumbent_eval: dict[str, Any] | None = None
+        if baseline is not None:
+            inc = handle._load_snapshot(baseline)
+            inc_gates = handle._gates()
+            inc_gates = {name: inc.gates.get(name, gate) for name, gate in inc_gates.items()}
+            incumbent_eval = self._evaluate(handle, inc.head, inc_gates, split.heldout, "incumbent")
+
+        if incumbent_eval is None:
+            promote = True
+            reason = "no incumbent"
+        else:
+            limit = incumbent_eval["macro_f1"] - self.macro_f1_tolerance
+            promote = candidate_eval["macro_f1"] >= limit
+            reason = (
+                "held-out macro f1 not worse than incumbent"
+                if promote
+                else "held-out macro f1 regressed beyond tolerance"
             )
-            heldout_eval = {k: v.__dict__ for k, v in metrics.items()}
+        gate = {
+            "promote": promote,
+            "reason": reason,
+            "metric": "macro_f1",
+            "macro_f1_tolerance": self.macro_f1_tolerance,
+            "candidate_macro_f1": candidate_eval["macro_f1"],
+            "incumbent_macro_f1": incumbent_eval["macro_f1"] if incumbent_eval else None,
+        }
+        version = promotions.save_candidate(
+            head,
+            {},
+            manifest_extra={
+                "task": "multiclass",
+                "encoder_id": handle.config.encoder.encoder_id,
+                "encoder_revision": handle.config.encoder.revision,
+                "loop_run_id": run_id,
+                "split_manifest_hash": split.manifest_hash,
+                "train_items": len(split.train),
+                "heldout_items": len(split.heldout),
+                "calibrated": True,
+                "gate": gate,
+            },
+            profiles_payload=payload,
+        )
+        if promote:
+            promotions.promote(version, baseline_version=baseline)
+        self.catalog.reload(self.name)
         return MulticlassLoopResult(
+            run_id=run_id,
             classifier=self.name,
             task="multiclass",
-            version=version,
-            train_items=len(items),
-            heldout_eval=heldout_eval,
+            decision="promote" if promote else "reject",
+            candidate_version=version,
+            incumbent_version=baseline,
+            current_version=store.current_version(),
+            profile=handle.config.default_profile,
+            split={
+                "method": split.split_method,
+                "train_items": len(split.train),
+                "heldout_items": len(split.heldout),
+                "dropped_duplicates": split.dropped_duplicates,
+                "manifest_hash": split.manifest_hash,
+            },
+            candidate_eval=candidate_eval,
+            incumbent_eval=incumbent_eval,
+            gate=gate,
+            protocol_violations=promotions.violations.snapshot(),
+            heldout_eval=candidate_eval["by_profile"],
         )
+
+    def rollback(self, target_version: str | None = None) -> str:
+        from hybrid_classifier.loop.promote import PromotionStore
+
+        handle = self.catalog.load(self.name)
+        promotions = PromotionStore(
+            handle.artifacts, lock=handle.lock, violations=self.catalog.violations
+        )
+        target = promotions.rollback(target_version)
+        self.catalog.reload(self.name)
+        return target
 
 
 # -- strategy -----------------------------------------------------------------

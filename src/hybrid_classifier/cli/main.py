@@ -323,9 +323,39 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+class _LoopBuildFailed(Exception):
+    """internal signal: building the loop failed and a JSON error was already printed."""
+
+
+def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: argparse.Namespace) -> Any:
+    """build the task loop; unsupported tasks report a JSON error on stderr and exit 2."""
+
+    options: dict[str, Any] = {}
+    if getattr(args, "loop_command", None) == "run" and not _strategy_for(
+        catalog, args.classifier
+    ).uses_numeric_target():
+        from hybrid_classifier.loop.train import make_trainer
+
+        options = {
+            "trainer": make_trainer(args.trainer),
+            "heldout_fraction": args.heldout_fraction,
+            "seed": args.seed,
+        }
+    elif getattr(args, "loop_command", None) == "run":
+        options = {"heldout_fraction": args.heldout_fraction, "seed": args.seed}
+    try:
+        return build_loop(catalog, args.classifier, **options)
+    except ValueError as exc:
+        try:
+            task = catalog.task_of(args.classifier)
+        except KeyError:
+            task = None
+        print(json.dumps({"error": str(exc), "task": task}, sort_keys=True), file=sys.stderr)
+        raise _LoopBuildFailed from exc
+
+
 def _cmd_loop_run(args: argparse.Namespace) -> int:
     from hybrid_classifier.loop.curate import load_rows_jsonl
-    from hybrid_classifier.loop.train import make_trainer
 
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
@@ -333,13 +363,12 @@ def _cmd_loop_run(args: argparse.Namespace) -> int:
     heldout = load_rows_jsonl(args.heldout) if args.heldout else None
     from hybrid_classifier.loop.pipeline import build_loop
 
+    try:
+        loop = _build_loop_or_report(build_loop, catalog, args)
+    except _LoopBuildFailed:
+        return 2
     if _strategy_for(catalog, args.classifier).uses_numeric_target():
-        est_loop = build_loop(
-            catalog,
-            args.classifier,
-            heldout_fraction=args.heldout_fraction,
-            seed=args.seed,
-        )
+        est_loop = loop
         try:
             est_result = est_loop.run(rows, heldout)
         except (ValueError, StaleBaselineError, ManifestHashMismatchError) as exc:
@@ -347,13 +376,7 @@ def _cmd_loop_run(args: argparse.Namespace) -> int:
             return 2
         print(json.dumps(est_result.to_dict(), indent=2, sort_keys=True))
         return 0
-    pipeline = build_loop(
-        catalog,
-        args.classifier,
-        trainer=make_trainer(args.trainer),
-        heldout_fraction=args.heldout_fraction,
-        seed=args.seed,
-    )
+    pipeline = loop
     try:
         result = pipeline.run(rows, heldout)
     except (ValueError, StaleBaselineError, ManifestHashMismatchError) as exc:
@@ -371,7 +394,10 @@ def _cmd_loop_rollback(args: argparse.Namespace) -> int:
     catalog = ClassifierCatalog(cfg)
     from hybrid_classifier.loop.pipeline import build_loop
 
-    pipeline: Any = build_loop(catalog, args.classifier)
+    try:
+        pipeline: Any = _build_loop_or_report(build_loop, catalog, args)
+    except _LoopBuildFailed:
+        return 2
     try:
         target = pipeline.rollback(args.to_version)
     except (RuntimeError, ValueError, FileNotFoundError, ManifestHashMismatchError) as exc:
