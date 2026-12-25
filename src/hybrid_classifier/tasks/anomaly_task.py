@@ -911,6 +911,8 @@ class AnomalyTask(TaskStrategy):
             "classifier": pred.classifier,
             "item_id": pred.item_id,
             "artifact_version": pred.artifact_version,
+            "anomaly_score": round(float(pred.scores.get(ANOMALY_LABEL, 0.0)), 6),
+            "distance": round(float(getattr(pred, "distance", pred.scores.get("distance", 0.0))), 6),
             "scores": {k: round(v, 6) for k, v in pred.scores.items()},
             "by_profile": {
                 pname: {
