@@ -1,5 +1,5 @@
 /*
- * Protocol B: PromotionStore atomic swap (hybrid-classifier 0.1.1 draft spec)
+ * Protocol B: PromotionStore atomic swap (hybrid-classifier 0.1.1 shipped code)
  *
  * Models transitions W1-W7 + R1, cross-process writer lock (flock on loop.lock),
  * staging + hash + gate check + atomic current pointer swap + history rewrite +
@@ -12,8 +12,16 @@
  *   -DMUT_SAVE_CANDIDATE_010   : mimics 0.1.0 save_candidate swapping current before gate (fails P1)
  *   -DMUT_SKIP_LOCK            : writers omit writer_lock (fails P3)
  *   -DMUT_SKIP_GATE_IN_PROMOTE : W3 promote omits gate check and promotes rejected version (fails P1)
- *   -DCHECK_ROLLBACK_HIST_DUP  : asserts W7 reconciliation never creates duplicate history entries
- *                                (exposes rollback-crash + W7 append edge case)
+ *   -DMUT_W7_APPEND_OLD        : restores the draft W7 rule that appends current whenever it is
+ *                                not the last history entry (fails the no-duplicate history assertion)
+ *   -DMUT_SKIP_BASELINE_CAS    : W3 loop promote skips the baseline_version == current guard
+ *                                (fails the stale-baseline assertion)
+ *
+ * Default W7 follows PromotionStore._reconcile_unlocked: if current is already
+ * in history, truncate to history[:last_index(current)+1]; otherwise append.
+ * Default W3 follows promote() when the loop passes baseline_version: a loop
+ * promote applies only when baseline_version == current under the writer lock.
+ * The no-duplicate history assertion is always on.
  */
 
 #define V_MAX 3
@@ -87,8 +95,7 @@ inline check_b_invariants() {
      assert(history[hi] >= 1 && history[hi] <= V_MAX);
      assert(published[history[hi]] == 1);
      assert(vstatus[history[hi]] != VS_REJECTED);
-#ifdef CHECK_ROLLBACK_HIST_DUP
-     /* Check if any version appears twice in history */
+     /* No duplicate history entries (P3, after W7 reconciliation) */
      hk = hi + 1;
      do
      :: hk < hlen ->
@@ -96,7 +103,6 @@ inline check_b_invariants() {
         hk++;
      :: else -> break
      od;
-#endif
      hi++;
   :: else -> break
   od;
@@ -145,25 +151,62 @@ inline crash_writer(pre_cur, post_cur) {
   }
 }
 
-/* W7 history reconciliation under lock: append current if in P and not last */
+hidden byte hscan;
+hidden byte hlast;
+hidden byte hfound;
+
+/* W7 history reconciliation under lock.
+ * Shipped rule (_reconcile_unlocked): if current is in P and already in
+ * history, truncate to the last occurrence of current; append only when
+ * current is absent. MUT_W7_APPEND_OLD restores the draft append rule.
+ */
 inline reconcile_history() {
   d_step {
     in_promoted(current, h_isp);
     if
-    :: h_isp == 1 && (hlen == 0 || history[hlen - 1] != current) ->
+    :: h_isp == 1 ->
+#ifdef MUT_W7_APPEND_OLD
        if
-       :: hlen < H_MAX ->
-          history[hlen] = current;
-          hlen++;
+       :: hlen == 0 || history[hlen - 1] != current ->
+          if
+          :: hlen < H_MAX ->
+             history[hlen] = current;
+             hlen++;
+          :: else -> skip
+          fi
        :: else -> skip
        fi
+#else
+       hfound = 0;
+       hlast = 0;
+       hscan = 0;
+       do
+       :: hscan < hlen ->
+          if
+          :: history[hscan] == current ->
+             hfound = 1;
+             hlast = hscan
+          :: else -> skip
+          fi;
+          hscan++
+       :: else -> break
+       od;
+       if
+       :: hfound == 1 ->
+          hlen = hlast + 1
+       :: hfound == 0 && hlen < H_MAX ->
+          history[hlen] = current;
+          hlen++
+       :: else -> skip
+       fi
+#endif
     :: else -> skip
     fi;
     check_b_invariants();
   }
 }
 
-/* Writer 1: runs up to 2 publish operations (Loop W1-W3 or Train W6), with W7 crashes */
+/* Writer 1: runs up to 3 publish operations (Loop W1-W3 or Train W6), with W7 crashes */
 proctype LoopOrTrainWriter() {
   byte iter = 0;
   byte v = 0;
@@ -171,9 +214,13 @@ proctype LoopOrTrainWriter() {
   bit  gate_pass = 0;
   bit  is_train = 0;
   bit  crashed = 0;
+  byte baseline = 0;   /* W1 baseline_version, recorded before the lock */
+  bit  stale = 0;
 
   do
-  :: iter < 2 && crashed == 0 ->
+  :: iter < 3 && crashed == 0 ->
+     /* W1: record baseline_version before unlocked staging/gating */
+     baseline = current;
      /* Choose Loop (W1/W2/W3) or Train (W6) */
      if
      :: is_train = 0;
@@ -230,11 +277,38 @@ proctype LoopOrTrainWriter() {
 #else
            :: (vstatus[v] == VS_PASSED || vstatus[v] == VS_TRAIN) ->
 #endif
-              /* Swap current -> v */
+              /* W3: loop promote applies only when baseline == current.
+               * Train (W6) does not use the baseline guard.
+               */
               d_step {
-                current = v;
+                stale = 0;
+                if
+                :: is_train == 0 ->
+#ifndef MUT_SKIP_BASELINE_CAS
+                   if
+                   :: baseline != current -> stale = 1
+                   :: else -> skip
+                   fi;
+#endif
+                   if
+                   :: stale == 0 ->
+                      assert(baseline == current)
+                   :: else -> skip
+                   fi
+                :: else -> skip
+                fi;
+                if
+                :: stale == 0 ->
+                   current = v
+                :: else -> skip
+                fi;
                 check_b_invariants();
               }
+              if
+              :: stale == 1 ->
+                 /* StaleBaselineError: no change to current or history */
+                 release_wlock()
+              :: else ->
               /* Optional W7 crash between current swap and history rewrite */
               if
               :: crash_writer(prev_cur, v);
@@ -249,6 +323,7 @@ proctype LoopOrTrainWriter() {
                    check_b_invariants();
                  }
                  release_wlock()
+              fi
               fi
            :: else ->
               /* Rejected: current unchanged */

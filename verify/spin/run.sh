@@ -81,7 +81,8 @@ run_check "B: Liveness P4 (lock-free read)" "promotion_store.pml" "ltl"    "pass
 run_check "B-mut: MUT_SAVE_CANDIDATE_010"   "promotion_store.pml" "safety" "fail" "-DMUT_SAVE_CANDIDATE_010"   ""
 run_check "B-mut: MUT_SKIP_LOCK"            "promotion_store.pml" "safety" "fail" "-DMUT_SKIP_LOCK"            ""
 run_check "B-mut: MUT_SKIP_GATE_IN_PROMOTE" "promotion_store.pml" "safety" "fail" "-DMUT_SKIP_GATE_IN_PROMOTE" ""
-run_check "B-spec: CHECK_ROLLBACK_HIST_DUP" "promotion_store.pml" "safety" "fail" "-DCHECK_ROLLBACK_HIST_DUP"  ""
+run_check "B-mut: MUT_W7_APPEND_OLD"        "promotion_store.pml" "safety" "fail" "-DMUT_W7_APPEND_OLD"        ""
+run_check "B-mut: MUT_SKIP_BASELINE_CAS"    "promotion_store.pml" "safety" "fail" "-DMUT_SKIP_BASELINE_CAS"    ""
 
 echo "----------------------------------------------------------------------------------------------------------"
 echo "Summary: $PASS checks matched expectation, $FAIL mismatches."
