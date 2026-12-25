@@ -7,16 +7,16 @@ It runs a fast local classifier for high-confidence items and escalates only unc
 concurrently while evaluating multiple operating profiles (`recall`, `balanced`, `precision`,
 or custom) in a single embedding and scoring pass.
 
-## architecture and self-improvement loop
+## Architecture and self-improvement loop
 
-The diagram shows the full vision for `hybrid-classifier`. Nodes drawn solid green are live in `0.1.3`; nodes drawn dashed amber are planned (`0.1.4` / `0.2.0+`).
+The diagram shows the full vision for `hybrid-classifier`. Nodes drawn solid green are live; nodes drawn dashed amber are planned.
 
 ```mermaid
 flowchart TB
     subgraph LEGEND["legend"]
         direction LR
-        L1["live in 0.1.3"]:::live
-        L2["planned (0.1.4 / 0.2.0+)"]:::planned
+        L1["live"]:::live
+        L2["planned"]:::planned
     end
 
     subgraph IN["1. inbound interfaces and triggers"]
@@ -74,7 +74,8 @@ flowchart TB
     PY & CLI & HTTP --> ENC
     WH_IN & MCP -.-> HTTP
     DOM -.-> FA
-    ENC & FA --> REC --> PROF
+    ENC & FA --> R_CLS & R_EST & R_ADV
+    R_CLS & R_EST & R_ADV --> PROF
 
     PROF -->|"confident"| LOCAL
     PROF -->|"gray zone"| DEDUP --> LEDGER --> JDG
@@ -85,25 +86,24 @@ flowchart TB
     ENVS -.-> BUND -.-> COLL -.-> DIST -.-> CUR
 
     CUR --> TRN --> CAL --> EVL --> PRM
-    PRM -->|"atomic reload"| REC
+    PRM -->|"atomic reload"| R_CLS & R_EST & R_ADV
 
     classDef live fill:#e6f4ea,stroke:#1e8e3e,stroke-width:2px,color:#0d3b1e
     classDef planned fill:#fef7e0,stroke:#d97706,stroke-width:2px,stroke-dasharray:5 5,color:#78350f
 ```
 
-## recipes by classifier type
+## Recipes by classifier type
 
 `hc` is designed to train and serve all of these task types through the same five-stage loop (curate -> train -> calibrate -> held-out eval -> promote or rollback). Some types gain more from hybrid LLM Judge escalation than others, so the table says where escalation pays off and where local-only (`judge.mode = "off"`) is better.
 
 | recipe | task and head | example | status | hybrid LLM Judge fit |
 | --- | --- | --- | --- | --- |
-| binary / multi-class / multi-label classifier | `task = "classifier"`, `linear_logistic` / `prototype` | `examples/hybrid-classifier.toml` | live in `0.1.3` | strong hybrid fit: semantic boundary nuance pays off |
-| continuous or bucketed estimator | `task = "estimator"`, `ridge` / `ridge_ensemble` + optional `[buckets]` | `examples/hybrid-estimator.toml` | live in `0.1.2+` | selective hybrid fit: escalate wide uncertainty spread or out-of-range items |
+| binary / multi-class / multi-label classifier | `task = "classifier"`, `linear_logistic` / `prototype` | `examples/hybrid-classifier.toml` | live | strong hybrid fit: semantic boundary nuance pays off |
+| continuous or bucketed estimator | `task = "estimator"`, `ridge` / `ridge_ensemble` + optional `[buckets]` | `examples/hybrid-estimator.toml` | live | selective hybrid fit: escalate wide uncertainty spread or out-of-range items |
 | domain-signal enriched classifier | `FeatureAdapter` seam + text embeddings | - | live seam; domain packs planned | strong hybrid fit: cheap structured signals shrink the gray zone |
 | intent / routing / ranker | planned recipe | - | planned | strong hybrid fit: ambiguous edge cases benefit from LLM judgment |
 | hierarchical / cascade head | planned recipe | - | planned | selective hybrid fit: escalate mainly at the top routing gate |
 | anomaly / outlier detector | planned recipe | - | planned | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
-| webhook and multi-env fleet | `hc serve` + webhooks + `hc collate` | - | planned `0.2.0+` | depends on task recipe: pooled loop feedback across local and cloud runners |
 
 ## Key capabilities (Phase 1)
 
