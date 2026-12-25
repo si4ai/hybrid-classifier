@@ -7,7 +7,7 @@ from pathlib import Path
 import threading
 from typing import Any, Sequence
 
-from hybrid_classifier.calibration.bands import BandCalibrator
+from hybrid_classifier.calibration.bands import BandCalibrator, compute_oof_scores
 from hybrid_classifier.config.schema import (
     CatalogConfig,
     ClassifierConfig,
@@ -90,6 +90,8 @@ def _build_judge(cfg: JudgeConfig) -> JudgeAdapter:
             api_key_env=cfg.api_key_env,
             timeout_s=cfg.timeout_s,
             max_tokens=cfg.max_tokens,
+            include_local_scores=cfg.include_local_scores,
+            local_scores_top_k=cfg.local_scores_top_k,
         )
     raise ValueError(f"Unsupported judge adapter: {cfg.adapter!r}")
 
@@ -161,7 +163,15 @@ class ClassifierHandle:
         head: HeadStrategy,
         profiles: dict[str, OperatingProfile],
         artifact_version: str,
+        *,
+        ledger: SqliteBudgetLedger | None = None,
+        judge_all_labels: bool | None = None,
     ) -> SinglePassScorer:
+        use_all = (
+            self.config.judge.candidate_scope == "all"
+            if judge_all_labels is None
+            else bool(judge_all_labels)
+        )
         return SinglePassScorer(
             classifier=self.config.name,
             encoder_key=self.encoder_key,
@@ -171,12 +181,14 @@ class ClassifierHandle:
             default_profile=self.config.default_profile,
             judge=self.judge,
             budget=self.budget,
-            ledger=self.ledger,
+            ledger=ledger or self.ledger,
             feature_adapter=self.feature_adapter,
             escalation_mode=self.config.judge.mode,
             artifact_version=artifact_version,
             max_tokens=self.config.judge.max_tokens,
             max_retries=self.config.judge.max_retries,
+            judge_all_labels=use_all,
+            all_labels=self.config.labels,
         )
 
     def _resolve_snapshot_r1(self) -> VerifiedSnapshot | None:
@@ -215,12 +227,44 @@ class ClassifierHandle:
         *,
         profiles: Sequence[str] | None = None,
         allow_judge: bool = True,
+        judge_all_labels: bool | None = None,
+        ledger: SqliteBudgetLedger | None = None,
     ) -> list[Prediction]:
         snap = self._resolve_snapshot_r1()
         if snap is None:
-            return self._scorer.score_items(items, profiles=profiles, allow_judge=allow_judge)
-        scorer = self._make_scorer(snap.head, snap.profiles, snap.version)
-        return scorer.score_items(items, profiles=profiles, allow_judge=allow_judge)
+            if ledger is not None:
+                scorer = self._make_scorer(
+                    self.head,
+                    self.profiles,
+                    self.artifact_version,
+                    ledger=ledger,
+                    judge_all_labels=judge_all_labels,
+                )
+                return scorer.score_items(
+                    items,
+                    profiles=profiles,
+                    allow_judge=allow_judge,
+                    judge_all_labels=judge_all_labels,
+                )
+            return self._scorer.score_items(
+                items,
+                profiles=profiles,
+                allow_judge=allow_judge,
+                judge_all_labels=judge_all_labels,
+            )
+        scorer = self._make_scorer(
+            snap.head,
+            snap.profiles,
+            snap.version,
+            ledger=ledger,
+            judge_all_labels=judge_all_labels,
+        )
+        return scorer.score_items(
+            items,
+            profiles=profiles,
+            allow_judge=allow_judge,
+            judge_all_labels=judge_all_labels,
+        )
 
 
 class ClassifierCatalog:
@@ -263,13 +307,16 @@ class ClassifierCatalog:
                 if hasattr(handle, "_scorer"):
                     handle._scorer.feature_adapter = adapter
 
-    def budget_ledger(self, name: str) -> SqliteBudgetLedger:
+    def budget_ledger(
+        self, name: str, *, window_id: str | None = None
+    ) -> SqliteBudgetLedger:
         with self._lock:
-            if name in self._loaded:
+            if window_id is None and name in self._loaded:
                 return self._loaded[name].ledger
             if name not in self._specs:
                 raise KeyError(f"unknown classifier {name!r}")
             spec = self._specs[name]
+            effective_window = window_id if window_id is not None else spec.judge.budget_window
             db_path = Path(self.config.runtime.state_dir) / name / "judge_budget.sqlite3"
             return SqliteBudgetLedger(
                 db_path,
@@ -277,7 +324,7 @@ class ClassifierCatalog:
                 cap_calls=spec.judge.max_calls_per_run,
                 cap_tokens=spec.judge.max_tokens_per_window,
                 lease_ttl_s=spec.judge.lease_ttl_s,
-                window_id=spec.judge.budget_window,
+                window_id=effective_window,
                 host_env_id=self.config.runtime.env_id or default_env_id(),
                 violations=self.violations,
             )
@@ -473,11 +520,28 @@ class ClassifierCatalog:
 
             profiles = dict(handle.config.profiles)
             if calibrate_bands:
-                oof_scores = head.predict_scores(vectors)
+                from hybrid_classifier.loop.train import LinearLogisticTrainer
+
+                groups = [str(it.metadata.get("group", "") or it.content_sha) for it in items]
+                trainer = LinearLogisticTrainer(
+                    learning_rate=handle.config.head.learning_rate,
+                    epochs=handle.config.head.epochs,
+                    l2=handle.config.head.l2,
+                )
+                oof_scores, folds_used = compute_oof_scores(
+                    vectors, gold_labels, handle.config.labels, groups, trainer
+                )
+                if oof_scores and folds_used >= 2:
+                    source_prefix = "calibrated:oof"
+                else:
+                    oof_scores = head.predict_scores(vectors)
+                    source_prefix = "calibrated"
                 calibrator = BandCalibrator()
                 tuned: dict[str, OperatingProfile] = {}
                 for p_name, prof in profiles.items():
-                    band = calibrator.calibrate_band(oof_scores, gold_labels, prof)
+                    band = calibrator.calibrate_band(
+                        oof_scores, gold_labels, prof, source_prefix=source_prefix
+                    )
                     tuned[p_name] = OperatingProfile(
                         name=prof.name,
                         preset=prof.preset,
@@ -523,6 +587,8 @@ class ClassifierCatalog:
         profile: str | None = None,
         profiles: Sequence[str] | None = None,
         allow_judge: bool = True,
+        judge_all_labels: bool | None = None,
+        budget_window: str | None = None,
     ) -> list[Prediction]:
         handle = self.load(name)
         if profiles is not None:
@@ -531,7 +597,23 @@ class ClassifierCatalog:
             req_profiles = (profile,)
         else:
             req_profiles = (handle.config.default_profile,)
-        return handle.predict(items, profiles=req_profiles, allow_judge=allow_judge)
+        ledger_override: SqliteBudgetLedger | None = None
+        if budget_window is not None:
+            ledger_override = self.budget_ledger(name, window_id=budget_window)
+        elif handle.config.judge.budget_window == "cycle":
+            # No cycle was named, so every unnamed call shares one stable
+            # default cycle window and the cap holds across calls. Named
+            # cycles arrive as an explicit budget_window ("cycle:<cycle_id>").
+            ledger_override = self.budget_ledger(name, window_id="cycle:default")
+        if getattr(handle, "task", "classifier") == "estimator":
+            return handle.predict(items, profiles=req_profiles, allow_judge=allow_judge)
+        return handle.predict(
+            items,
+            profiles=req_profiles,
+            allow_judge=allow_judge,
+            judge_all_labels=judge_all_labels,
+            ledger=ledger_override,
+        )
 
     def evaluate(
         self,

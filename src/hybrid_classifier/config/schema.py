@@ -85,6 +85,9 @@ class JudgeConfig:
     budget_window: str = "default"
     max_retries: int = 0
     pricing_table_version: str = "none"
+    candidate_scope: str = "gray"
+    include_local_scores: bool = False
+    local_scores_top_k: int | None = None
 
 
 TASK_KINDS = ("classifier", "estimator")
@@ -162,6 +165,14 @@ class ClassifierConfig:
             raise ValueError(f"Classifier {self.name!r} judge.timeout_s must be positive")
         if self.judge.max_retries < 0:
             raise ValueError(f"Classifier {self.name!r} judge.max_retries must be >= 0")
+        if self.judge.candidate_scope not in ("gray", "all"):
+            raise ValueError(
+                f"Classifier {self.name!r} judge.candidate_scope must be 'gray' or 'all'"
+            )
+        if self.judge.local_scores_top_k is not None and self.judge.local_scores_top_k <= 0:
+            raise ValueError(
+                f"Classifier {self.name!r} judge.local_scores_top_k must be positive"
+            )
         if self.judge.max_tokens_per_window is not None:
             if self.judge.max_tokens_per_window < 0:
                 raise ValueError(

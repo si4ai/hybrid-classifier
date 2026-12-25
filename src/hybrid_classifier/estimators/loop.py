@@ -16,7 +16,7 @@ import uuid
 
 from hybrid_classifier.estimators.handle import EstimatorHandle
 from hybrid_classifier.estimators.metrics import compute_estimator_metrics
-from hybrid_classifier.estimators.policy import serialize_estimator_policy
+from hybrid_classifier.estimators.policy import assess_uncertainty, serialize_estimator_policy
 from hybrid_classifier.estimators.ridge import RidgeEnsemble
 from hybrid_classifier.loop.curate import CuratedSplit, CurateStage, LabeledRow
 from hybrid_classifier.loop.promote import PromotionStore
@@ -93,18 +93,40 @@ class EstimatorLoop:
 
     def _eval(self, model: RidgeEnsemble, rows: Sequence[LabeledRow], name: str) -> dict[str, Any]:
         gold = _targets(rows, self.spec.target)
-        local = [model.predict_one(v)[0] for v in self._vectors(rows)]
         profile = self.spec.default_profile
+        prof = self.spec.estimator_profiles[profile]
+        local: list[float] = []
+        covered: list[bool] = []
+        gray: list[bool] = []
+        for vec, g in zip(self._vectors(rows), gold):
+            value, disagreement = model.predict_one(vec)
+            a = assess_uncertainty(
+                value=value,
+                disagreement=disagreement,
+                residual_std=model.residual_std,
+                target_std=model.target_std,
+                target_min=model.target_min,
+                target_max=model.target_max,
+                profile=prof,
+            )
+            local.append(value)
+            covered.append(a.interval_low <= g <= a.interval_high)
+            gray.append(a.gray)
+        buckets = self.spec.buckets
+        hits = None
+        if buckets is not None:
+            hits = [buckets.bucket_for(f) == buckets.bucket_for(g) for f, g in zip(local, gold)]
         metrics = compute_estimator_metrics(
             classifier=self.classifier,
             profile=profile,
-            preset=self.spec.estimator_profiles[profile].preset,
+            preset=prof.preset,
             gold=gold,
             final=local,
             local=local,
-            escalated=[False] * len(gold),
-            covered=[False] * len(gold),
+            escalated=gray,
+            covered=covered,
             judge_calls=0,
+            bucket_hits=hits,
         )
         payload = metrics.to_dict()
         payload["model"] = name

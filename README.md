@@ -37,7 +37,7 @@ hc monitor
 pytest -n 1
 ```
 
-See `docs/ARCHITECTURE.md` for the full design and roadmap.
+See `docs/ARCHITECTURE.md` and `docs/building-a-classifier.md` for the full design and roadmap.
 
 ## Phase 1b additions
 
