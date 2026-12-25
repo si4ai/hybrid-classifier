@@ -1,0 +1,148 @@
+"""CLI wiring for hc search subcommand."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from typing import Any
+
+from hybrid_classifier.config.loader import load_config
+from hybrid_classifier.loop.curate import CurateStage, load_rows_jsonl
+from hybrid_classifier.search.protocol import default_search_registry
+from hybrid_classifier.search.runner import ClassifierTrialEvaluator, ParallelSearchRunner
+from hybrid_classifier.search.space_loader import (
+    default_search_space_for_classifier,
+    load_search_space,
+    search_space_from_dict,
+)
+from hybrid_classifier.telemetry.bundles import default_env_id
+
+
+def cmd_search(args: argparse.Namespace) -> int:
+    """run parallel recipe search and emit JSON report (plus optional env-stamped bundle)."""
+
+    try:
+        cfg = load_config(args.config)
+        if args.classifier not in cfg.classifiers:
+            raise ValueError(f"unknown classifier {args.classifier!r}")
+        cls_cfg = cfg.classifiers[args.classifier]
+
+        if args.space:
+            space = load_search_space(args.space, classifier=args.classifier)
+        else:
+            # check whether the main config file also defines a [search] table.
+            import sys as _sys
+
+            if _sys.version_info >= (3, 11):
+                import tomllib as _toml
+            else:  # pragma: no cover
+                import tomli as _toml
+            with open(args.config, "rb") as fh:
+                raw_cfg = _toml.load(fh)
+            if "search" in raw_cfg:
+                space = search_space_from_dict(raw_cfg, classifier=args.classifier)
+            else:
+                space = default_search_space_for_classifier(cls_cfg)
+
+        rows = load_rows_jsonl(args.input)
+        heldout = load_rows_jsonl(args.heldout) if args.heldout else None
+        split = CurateStage(
+            heldout_fraction=args.heldout_fraction,
+            seed=args.seed,
+        ).run(args.classifier, rows, heldout)
+
+        registry = default_search_registry()
+        strategy = registry.get(args.strategy)
+        env_id = args.env_id or cfg.runtime.env_id or default_env_id()
+        host_class = args.host_class
+
+        evaluator = ClassifierTrialEvaluator(
+            classifier_cfg=cls_cfg,
+            split=split,
+            env_id=env_id,
+            host_class=host_class,
+            probe_gpu=False,
+            confidence_level=space.confidence_level,
+            bootstrap_resamples=space.bootstrap_resamples,
+            primary_metric=space.objectives[0].metric,
+        )
+        runner = ParallelSearchRunner(
+            evaluator=evaluator,
+            max_workers=args.workers,
+            max_workers_cap=cfg.runtime.max_workers,
+            env_id=env_id,
+            host_class=host_class,
+            probe_gpu=False,
+        )
+        report = runner.run(
+            space,
+            strategy,
+            max_trials=args.trials,
+            seed=args.seed,
+            out_bundle=args.out_bundle,
+        )
+    except (ValueError, KeyError, FileNotFoundError) as exc:
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 2
+
+    print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    return 0
+
+
+def register_search_subcommand(subparsers: Any) -> None:
+    """register the hc search subcommand on the main CLI parser."""
+
+    p_search = subparsers.add_parser(
+        "search",
+        help="run parallel recipe search (monte carlo or successive halving) with bootstrap CIs.",
+    )
+    p_search.add_argument("--config", required=True, help="path to classifier TOML config.")
+    p_search.add_argument("--classifier", required=True, help="named classifier.")
+    p_search.add_argument("--input", required=True, help="labeled JSONL dataset.")
+    p_search.add_argument(
+        "--heldout",
+        default=None,
+        help="optional explicit held-out JSONL (must be disjoint).",
+    )
+    p_search.add_argument(
+        "--space",
+        default=None,
+        help="optional search space TOML file (defaults to [search] in config or classifier defaults).",
+    )
+    p_search.add_argument(
+        "--strategy",
+        default="monte_carlo",
+        choices=["monte_carlo", "halving"],
+        help="search strategy (default monte_carlo).",
+    )
+    p_search.add_argument("--trials", type=int, default=8, help="number of initial trials.")
+    p_search.add_argument(
+        "--workers",
+        type=int,
+        default=2,
+        help="parallel worker count (capped by runtime.max_workers).",
+    )
+    p_search.add_argument("--seed", type=int, default=0, help="deterministic search seed.")
+    p_search.add_argument(
+        "--heldout-fraction",
+        type=float,
+        default=0.25,
+        help="held-out fraction when --heldout is not supplied.",
+    )
+    p_search.add_argument(
+        "--env-id",
+        default=None,
+        help="non-identifying environment label (e.g. aws-c7i, workstation-gpu).",
+    )
+    p_search.add_argument(
+        "--host-class",
+        default="workstation",
+        help="host class label (e.g. workstation, cloud-vm, aws, gcp, azure).",
+    )
+    p_search.add_argument(
+        "--out-bundle",
+        default=None,
+        help="optional path to write env-stamped trial telemetry bundle JSON.",
+    )
+    p_search.set_defaults(func=cmd_search)

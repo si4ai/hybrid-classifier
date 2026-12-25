@@ -221,7 +221,7 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
         else:
             raise CorruptAuditLineError(file_path, 1, f"unsupported file extension {file_path.suffix!r}")
 
-    return {
+    result: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "input_files": [str(p) for p in expanded],
         "bundle_count": len(bundles),
@@ -233,3 +233,9 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
         "bundles": bundles,
         "records": records,
     }
+    from hybrid_classifier.search.collate import collate_search_bundles
+
+    search_summary = collate_search_bundles(result)
+    if search_summary is not None:
+        result["search_summary"] = search_summary
+    return result
