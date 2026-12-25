@@ -42,6 +42,49 @@ def _solve(matrix: list[list[float]], rhs: list[float]) -> list[float]:
     return out
 
 
+def _ridge_press_residual_std(
+    model: RidgeRegressor,
+    features: Sequence[Sequence[float]],
+    residuals: Sequence[float],
+) -> float:
+    """leave-one-out (press) residual std of a single ridge fit.
+
+    In-sample residuals of ridge on wide feature spaces (dims near or above the
+    row count) are optimistically small, so a single ridge model would report a
+    near-constant, tiny relative width and width-based escalation would never
+    fire. The leave-one-out residual e_i / (1 - h_ii), with h_ii the ridge hat
+    diagonal on the standardized design (unpenalized bias column), estimates the
+    out-of-sample error instead.
+    """
+
+    n = len(features)
+    dims = len(model.weights)
+    z = [
+        [(row[j] - model.mean[j]) / model.scale[j] for j in range(dims)] + [1.0]
+        for row in features
+    ]
+    size = dims + 1
+    gram = [[0.0] * size for _ in range(size)]
+    for row in z:
+        for a in range(size):
+            for b in range(a, size):
+                gram[a][b] += row[a] * row[b]
+    for a in range(size):
+        for b in range(a):
+            gram[a][b] = gram[b][a]
+    for a in range(dims):
+        gram[a][a] += model.l2
+    # columns of the inverse, one solve per basis vector.
+    inverse = [_solve(gram, [1.0 if i == c else 0.0 for i in range(size)]) for c in range(size)]
+    total = 0.0
+    for row, err in zip(z, residuals):
+        lev = sum(row[a] * inverse[b][a] * row[b] for a in range(size) for b in range(size))
+        denom = max(1.0 - lev, 1e-6)
+        loo = err / denom
+        total += loo * loo
+    return math.sqrt(total / n)
+
+
 class RidgeRegressor:
     """L2-regularized linear regression on standardized features (bias unpenalized)."""
 
@@ -127,7 +170,8 @@ class RidgeEnsemble:
     """bootstrap ensemble of ridge regressors; disagreement measures uncertainty.
 
     members = 1 degenerates to a single ridge model whose only uncertainty
-    source is the training residual spread.
+    source is the leave-one-out residual spread (in-sample residuals are
+    optimistically small on wide feature spaces).
     """
 
     def __init__(
@@ -184,6 +228,11 @@ class RidgeEnsemble:
         preds = [self.predict_one(row)[0] for row in features]
         residuals = [y - p for y, p in zip(targets, preds)]
         self.residual_std = math.sqrt(sum(r * r for r in residuals) / n)
+        if self.members == 1:
+            # single ridge: in-sample residuals understate error; use leave-one-out.
+            self.residual_std = _ridge_press_residual_std(
+                self.models[0], features, residuals
+            )
         self.target_mean = sum(targets) / n
         var = sum((y - self.target_mean) ** 2 for y in targets) / n
         self.target_std = math.sqrt(var) if var > 1e-18 else 1.0

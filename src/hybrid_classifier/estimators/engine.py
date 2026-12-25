@@ -293,8 +293,11 @@ class EstimatorEngine:
                     source="judge" if use_judge else "local",
                     bucket=self.buckets.bucket_for(p_value) if self.buckets is not None else None,
                 )
-            any_judge = any(d.source == "judge" for d in decisions.values())
-            served = judge_value if any_judge and judge_value is not None else value
+            # The top-level value follows the primary profile (the default profile
+            # when requested, else the first requested profile), so a judged value
+            # replaces it only when that profile was gray for this item.
+            primary = self.default_profile if self.default_profile in decisions else requested[0]
+            served = decisions[primary].value
             out.append(
                 EstimatePrediction(
                     classifier=self.classifier,

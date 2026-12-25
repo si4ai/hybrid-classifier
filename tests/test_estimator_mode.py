@@ -415,3 +415,91 @@ def test_running_serve_reverifies_cached_version(tmp_path: Path) -> None:
         assert http_info.value.code == 500
         body = json.loads(http_info.value.read().decode())
         assert body["error"]["code"] == "artifact_integrity"
+
+
+def test_single_ridge_width_escalation_uses_leave_one_out_spread(tmp_path: Path) -> None:
+    cfg_path = _config(tmp_path)
+    text = cfg_path.read_text(encoding="utf-8").replace(
+        'type = "ridge_ensemble"', 'type = "ridge"'
+    )
+    cfg_path.write_text(text, encoding="utf-8")
+    cfg = load_config(cfg_path)
+    catalog = ClassifierCatalog(cfg)
+    rows = [json.loads(line) for line in (EXAMPLES / "job_cost.estimator.jsonl").read_text().splitlines()]
+    catalog.train_estimator("job_cost", _items(rows), [r["cost"] for r in rows])
+    preds = catalog.predict(
+        "job_cost", _items(rows), profiles=["recall", "balanced", "precision"], allow_judge=False
+    )
+    # the single ridge in-sample residual gave a constant relative width of about
+    # 0.018, below every preset limit, so width-based escalation never fired.
+    assert all(p.disagreement == 0.0 for p in preds)
+    assert all(p.relative_width > 0.25 for p in preds)
+    wide = {
+        name: sum(
+            1
+            for p in preds
+            if "wide_interval" in p.by_profile[name].reasons
+        )
+        for name in ("recall", "balanced", "precision")
+    }
+    assert wide["recall"] > 0
+    assert wide["recall"] >= wide["balanced"] >= wide["precision"]
+
+
+def test_judged_value_replaces_only_gray_profiles(tmp_path: Path) -> None:
+    cfg = load_config(_config(tmp_path, judge_mode="sync"))
+    catalog = ClassifierCatalog(cfg)
+    rows = [json.loads(line) for line in (EXAMPLES / "job_cost.estimator.jsonl").read_text().splitlines()]
+    catalog.train_estimator("job_cost", _items(rows), [r["cost"] for r in rows])
+    judge = _EstimateJudge()
+    catalog.set_judge("job_cost", judge)
+    profiles = ["recall", "balanced", "precision"]
+    preds = catalog.predict("job_cost", _items(rows), profiles=profiles)
+    mixed = [
+        p
+        for p in preds
+        if any(d.gray for d in p.by_profile.values())
+        and not all(d.gray for d in p.by_profile.values())
+    ]
+    assert mixed, "expected items gray under some but not all profiles"
+    # one judge call per gray item, never once per profile.
+    gray_items = sum(1 for p in preds if any(d.gray for d in p.by_profile.values()))
+    assert judge.calls == gray_items
+    for p in mixed:
+        assert p.judge_value == 42.5
+        for d in p.by_profile.values():
+            if d.gray:
+                assert d.source == "judge" and d.value == 42.5
+            else:
+                assert d.source == "local" and d.value == p.local_value
+        # default profile is balanced: the top-level value follows it.
+        assert p.value == p.by_profile["balanced"].value
+    assert any(not p.by_profile["balanced"].gray and p.value == p.local_value for p in mixed)
+
+
+def test_loop_eval_reports_bucket_accuracy_and_coverage(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    cfg = _config(tmp_path)
+    data = _write_jsonl(tmp_path / "train.jsonl", _rows(80))
+    heldout_rows = _rows(20, seed=11)
+    heldout = _write_jsonl(tmp_path / "heldout.jsonl", heldout_rows)
+    base = ["--config", str(cfg), "--classifier", "job_cost"]
+    assert main(["loop", "run", *base, "--input", str(data), "--heldout", str(heldout)]) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert main(["loop", "run", *base, "--input", str(data), "--heldout", str(heldout)]) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["incumbent_eval"] is not None
+    for result in (first, second):
+        for key in ("candidate_eval", "incumbent_eval"):
+            ev = result[key]
+            if ev is None:
+                continue
+            assert ev["bucket_accuracy"] is not None
+            assert 0.0 <= ev["bucket_accuracy"] <= 1.0
+            assert ev["interval_coverage"] > 0.0
+    # bucket accuracy matches hc eval on the same held-out rows for the promoted model.
+    assert main(["eval", *base, "--input", str(heldout), "--profile", "balanced"]) == 0
+    metrics = json.loads(capsys.readouterr().out)
+    if second["decision"] == "promote":
+        assert second["candidate_eval"]["bucket_accuracy"] == metrics["balanced"]["bucket_accuracy"]
+    else:
+        assert second["incumbent_eval"]["bucket_accuracy"] == metrics["balanced"]["bucket_accuracy"]
