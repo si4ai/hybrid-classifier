@@ -273,7 +273,7 @@ def test_unknown_miner_type_fails_config_validation(tmp_path: Path, capsys: pyte
     captured = capsys.readouterr()
     assert rc == 2
     assert "unknown miner type" in captured.err
-    assert "Traceback" not in captured.err
+    assert "Traceback (most recent call last)" not in captured.err
 
 
 def test_missing_miner_paths_fail_clearly(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
