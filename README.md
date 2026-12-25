@@ -59,7 +59,7 @@ flowchart TB
         direction LR
         ENVS["simultaneous runners<br/>local GPU workstation | cloud VMs<br/>AWS / GCP / Azure runners"]:::planned
         BUND["env-stamped telemetry bundles<br/>JSONL scores, Judge spend,<br/>ResourceMonitor snapshots"]:::live
-        COLL["hc collate<br/>cross-env drift, bottleneck,<br/>and pooled loop dataset (no raw payloads)"]:::planned
+        COLL["hc collate<br/>cross-env drift, bottleneck,<br/>and pooled loop dataset (no raw payloads)"]:::live
     end
 
     subgraph LOOP["6. five-stage self-improvement loop (hc loop run)"]
@@ -102,11 +102,11 @@ flowchart TB
 | binary / multi-class / multi-label classifier | `task = "classifier"`, `linear_logistic` / `prototype` | `examples/hybrid-classifier.toml` | live | strong hybrid fit: semantic boundary nuance pays off |
 | continuous or bucketed estimator | `task = "estimator"`, `ridge` / `ridge_ensemble` + optional `[buckets]` | `examples/hybrid-estimator.toml` | live | selective hybrid fit: escalate wide uncertainty spread or out-of-range items |
 | domain-signal enriched classifier | `FeatureAdapter` seam + text embeddings | - | live seam; domain packs planned | strong hybrid fit: cheap structured signals shrink the gray zone |
-| binary classifier | `task = "binary"`, positive-label score with gray band | - | live | strong hybrid fit: borderline positive scores benefit from LLM judgment |
-| multiclass classifier | `task = "multiclass"`, softmax single winner, top-1 and margin gate | - | live | strong hybrid fit: close top-1 versus top-2 races benefit from LLM judgment |
-| intent / routing / ranker | `task = "ranker"` (alias `router`), ranked candidates and margin gate | - | live | strong hybrid fit: ambiguous edge cases benefit from LLM judgment |
-| hierarchical / cascade head | `task = "cascade"` (alias `hierarchical`), coarse-to-fine stages | - | live | selective hybrid fit: escalate mainly at the top routing gate |
-| anomaly / outlier detector | `task = "anomaly"` (aliases `outlier`, `novelty`), centroid anomaly score | - | live | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
+| binary classifier | `task = "binary"`, positive-label score with gray band | `labels = ["spam"]` (exactly one positive label) | live | strong hybrid fit: borderline positive scores benefit from LLM judgment |
+| multiclass classifier | `task = "multiclass"`, softmax single winner, top-1 and margin gate | `labels = ["billing", "shipping", "account"]` (one class per row) | live | strong hybrid fit: close top-1 versus top-2 races benefit from LLM judgment |
+| intent / routing / ranker | `task = "ranker"` (alias `router`), ranked candidates and margin gate | `labels = ["route.billing", "route.shipping", "route.account"]` (routing targets) | live | strong hybrid fit: ambiguous edge cases benefit from LLM judgment |
+| hierarchical / cascade head | `task = "cascade"` (alias `hierarchical`), coarse-to-fine stages | `labels = ["sports/soccer", "sports/tennis", "tech/phones"]` (coarse/fine paths) | live | selective hybrid fit: escalate mainly at the top routing gate |
+| anomaly / outlier detector | `task = "anomaly"` (aliases `outlier`, `novelty`), centroid anomaly score | train on normal rows (`labels = []`); flag rows far from the normal centroid | live | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
 | pairwise similarity, parallel search engine, and dashboard | planned recipes | - | planned | - |
 
 ## Key capabilities (Phase 1)
@@ -185,6 +185,13 @@ hc loop run --config examples/hybrid-classifier.toml --classifier rco_concepts \
   --input examples/rco_concepts.labeled.jsonl --trainer prototype
 hc loop rollback --config examples/hybrid-classifier.toml --classifier rco_concepts
 ```
+
+`hc loop rollback` restores the previously promoted version, so it needs at least two
+promoted versions. In the recipe above the first run promotes `v0001` and the prototype
+run rejects `v0002`, so only one version has been promoted and `hc loop rollback` exits
+with code 2 (`Cannot rollback: no previously promoted version`) and leaves `current`
+unchanged. After a second promotion, the same command rolls `current` back to the
+earlier promoted version.
 
 `hc loop rollback --to-version vNNNN` accepts only a version that was promoted; a
 gate-rejected candidate is refused with exit code 2 and `current` stays unchanged.

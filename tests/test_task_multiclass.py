@@ -275,10 +275,19 @@ def test_loop_dispatch_trains_and_evaluates(tmp_path: Path) -> None:
     loop = build_loop(catalog, "triage")
     assert isinstance(loop, MulticlassLoop)
     rows = [LabeledRow(item=i, labels=g) for i, g in _rows(120, 2)]
-    held = [LabeledRow(item=i, labels=g) for i, g in _rows(30, 4)]
+    # explicit held-out rows must be disjoint from train (the loop leak check)
+    held = [
+        LabeledRow(
+            item=Item(id="held-" + i.id, text=i.text + " heldoutmarker", metadata=i.metadata),
+            labels=g,
+        )
+        for i, g in _rows(30, 4)
+    ]
     result = loop.run(rows, held).to_dict()
     assert result["task"] == "multiclass"
     assert set(result["heldout_eval"]) == set(PROFILES)
+    assert result["decision"] in ("promote", "reject")
+    assert result["split"]["method"] == "explicit_heldout"
 
 
 def _write_files(tmp_path: Path) -> tuple[Path, Path, Path]:

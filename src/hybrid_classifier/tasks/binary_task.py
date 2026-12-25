@@ -49,6 +49,7 @@ from hybrid_classifier.models import (
     JudgeVerdict,
     OperatingProfile,
     Prediction as BasePrediction,
+    ProfileDecision,
 )
 from hybrid_classifier.tasks.base import JudgeContract, TaskStrategy
 
@@ -400,6 +401,29 @@ class BinaryTask(TaskStrategy):
         }
 
     def prediction_from_wire(self, payload: dict[str, Any]) -> Any:
-        from hybrid_classifier.daemon.client import _prediction_from_dict
-
-        return _prediction_from_dict(payload)
+        # rebuild the binary prediction so the daemon CLI path keeps task,
+        # positive_label and positive_score, matching local hc predict output.
+        scores = {k: float(v) for k, v in payload.get("scores", {}).items()}
+        positive = str(payload.get("positive_label", "") or "")
+        if not positive and len(scores) == 1:
+            positive = next(iter(scores))
+        return BinaryPrediction(
+            classifier=str(payload["classifier"]),
+            item_id=str(payload["item_id"]),
+            scores=scores,
+            by_profile={
+                name: ProfileDecision(
+                    profile=name,
+                    preset=p["preset"],
+                    accepted_labels=tuple(p.get("accepted_labels", [])),
+                    decisions=dict(p.get("decisions", {})),
+                    gray_labels=tuple(p.get("gray_labels", [])),
+                    escalated=bool(p.get("escalated", False)),
+                )
+                for name, p in payload.get("by_profile", {}).items()
+            },
+            artifact_version=str(payload.get("artifact_version", "unversioned")),
+            task=str(payload.get("task", BINARY_TASK) or BINARY_TASK),
+            positive_label=positive,
+            positive_score=float(payload.get("positive_score", scores.get(positive, 0.0))),
+        )
