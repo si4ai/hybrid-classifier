@@ -153,6 +153,9 @@ def _cmd_train(args: argparse.Namespace) -> int:
 
 
 def _cmd_train_inner(args: argparse.Namespace) -> int:
+    from hybrid_classifier.dashboard.recorder import report_progress
+
+    report_progress(stage="load", progress_pct=5, stage_detail="loading config and training rows")
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
     strategy = _strategy_for(catalog, args.classifier)
@@ -160,6 +163,7 @@ def _cmd_train_inner(args: argparse.Namespace) -> int:
         target = cfg.classifiers[args.classifier].target
         try:
             items, targets = _load_jsonl_targets(args.input, target)
+            report_progress(stage="train", progress_pct=30, stage_detail=f"fitting on {len(items)} rows")
             version = catalog.train_estimator(args.classifier, items, targets)
         except (ValueError, KeyError) as exc:
             emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
@@ -179,12 +183,14 @@ def _cmd_train_inner(args: argparse.Namespace) -> int:
         )
         return 0
     items, gold = _load_jsonl_items(args.input)
+    report_progress(stage="train", progress_pct=25, stage_detail=f"fitting on {len(items)} rows")
     version = catalog.train(
         args.classifier,
         items,
         gold,
         calibrate_bands=bool(args.calibrate_bands),
     )
+    report_progress(stage="publish", progress_pct=95, stage_detail=f"published {version}")
     _note_journal(args, candidate_version=version, train_items=len(items))
     print(
         json.dumps(
@@ -484,6 +490,9 @@ def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
     except ValueError as exc:
         emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
+    from hybrid_classifier.dashboard.recorder import report_progress
+
+    report_progress(stage="load", progress_pct=5, stage_detail="loading config and loop rows")
     catalog = ClassifierCatalog(cfg)
     rows = load_rows_jsonl(args.input)
     heldout = load_rows_jsonl(args.heldout) if args.heldout else None

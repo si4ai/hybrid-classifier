@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from hybrid_classifier import __version__
 from hybrid_classifier.daemon import protocol as wire
@@ -238,7 +238,8 @@ class DaemonRequestHandler(BaseHTTPRequestHandler):
         handler = routes.get(path)
         if handler is None and service.dashboard.handles(path):
             try:
-                status, content_type, body = service.dashboard.get(path)
+                query = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                status, content_type, body = service.dashboard.get(path, query)
                 self._send_body(status, content_type, body)
             except Exception as exc:
                 self._send_error(500, f"internal error: {exc}", "internal_error")
