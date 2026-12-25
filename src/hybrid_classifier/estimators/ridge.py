@@ -1,4 +1,4 @@
-"""pure-Python ridge regression and bootstrap ridge ensemble for estimator mode.
+"""pure-python ridge regression and bootstrap ridge ensemble for estimator mode.
 
 No third-party numeric dependency: the normal equations are solved with gaussian
 elimination and partial pivoting. The ensemble fits one ridge model per bootstrap

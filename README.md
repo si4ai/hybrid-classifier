@@ -94,7 +94,7 @@ Docker and MCP stay tabled for 0.2.0+.
 A named entry can set `task = "estimator"` (alias `mode = "estimator"`) to estimate a
 continuous target instead of assigning labels. See `examples/hybrid-estimator.toml`.
 
-- **Strategy:** `ridge` (single pure-Python ridge regression) or `ridge_ensemble`
+- **Strategy:** `ridge` (single pure-python ridge regression) or `ridge_ensemble`
   (bootstrap ridge ensemble, default). No new dependencies.
 - **Uncertainty gray zone:** each profile flags an item gray when the predictive spread
   (ensemble disagreement plus training residual spread) divided by the training target
