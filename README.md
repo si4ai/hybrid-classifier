@@ -229,7 +229,9 @@ Docker and MCP stay tabled for 0.2.0+.
   decision. `--out-bundle` writes an env-stamped trial bundle; `hc collate` merges bundles
   from several environments into one `search_summary`. A bundle passed twice, or a
   copy of the same bundle (same `env_id` and `run_id`) under another path, is counted
-  once. `hc search` supports the label-set tasks; `estimator` and `anomaly` are
+  once. A bundle whose envelope has no `run_id` (or an empty one) is matched by a
+  content fingerprint instead, so copies of the same runless bundle also count once.
+  `hc search` supports the label-set tasks; `estimator` and `anomaly` are
   rejected with exit 2, and a search whose trials all fail exits 2.
 - **Domain signal packs:** set `[classifiers.<name>.features] type` to `rco_graph`,
   `mill_event`, or `document_structure`. Each pack is a `FeatureAdapter` over ordinary
