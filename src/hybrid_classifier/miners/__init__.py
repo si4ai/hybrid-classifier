@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from hybrid_classifier.miners.escalation_log import EscalationLogMiner
@@ -17,9 +18,26 @@ default_miner_registry().register(EscalationLogMiner.name, EscalationLogMiner)
 default_miner_registry().register(HardNegativeMiner.name, HardNegativeMiner)
 
 
+def require_miner_source(kind: str, paths: Any) -> None:
+    """fail clearly when an explicitly named miner source file or directory is missing.
+
+    a configured miner path, or a CLI --miner-log path, names a source the caller
+    expects to mine; a missing source is an error rather than a silent zero-row mine.
+    library callers that construct a miner directly keep the lenient behavior.
+    """
+    if paths is None or (isinstance(paths, (str, Path)) and str(paths) == ""):
+        raise ValueError(f"miner {kind!r} requires a path")
+    raw = [paths] if isinstance(paths, (str, Path)) else list(paths)
+    for item in raw:
+        p = Path(item)
+        if not p.exists():
+            raise ValueError(f"miner {kind!r} path does not exist: {p}")
+
+
 def build_miner_from_config(cfg: Any, *, classifier: str | None = None) -> MinerAdapter:
     """instantiate a configured miner from a MinerConfig dataclass."""
     kind = str(cfg.type)
+    require_miner_source(kind, cfg.path)
     if kind == EscalationLogMiner.name:
         return EscalationLogMiner(
             cfg.path,
@@ -49,4 +67,5 @@ __all__ = [
     "build_miner_from_config",
     "default_miner_registry",
     "load_scored_jsonl",
+    "require_miner_source",
 ]

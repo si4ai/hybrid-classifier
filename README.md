@@ -211,18 +211,26 @@ Docker and MCP stay tabled for 0.2.0+.
 
 - **Pairwise similarity (`task = "pairwise"`, aliases `similarity`, `pair`):** scores whether
   two texts match. Declare exactly one positive label. A pair is `left` and `right` fields
-  in JSONL, `left || right` text, or CLI `--left` and `--right`. The same five-stage loop
+  in JSONL, `left || right` text, or CLI `--left` and `--right`. `--left` and
+  `--right` on a non-pairwise classifier exit 2. The same five-stage loop
   trains, calibrates, evaluates, and promotes it. All 8 task recipes are live.
 - **Domain miners:** `EscalationLogMiner` (`type = "escalation_log"`) reads judge-verified
   escalation logs, and `HardNegativeMiner` (`type = "hard_negative"`) reads scored rows for
   confident errors and near-boundary items. Configured `[[classifiers.<name>.miners]]`
   entries, and CLI `--miner-log`, feed stage 1 curation. Mined rows whose `group` is already
-  in the held-out split are skipped, so the leak check still holds.
+  in the held-out split are skipped, so the leak check still holds. Unknown miner
+  types fail `hc validate-config`, a missing miner path fails `hc loop run` with
+  exit 2, and a relative configured miner path resolves against the config file
+  directory. `--miner-log` also feeds estimator loops, where mined rows are kept
+  when they carry the numeric target.
 - **Parallel search (`hc search`) and cross-env `hc collate`:** `monte_carlo` or `halving`
   runs recipe trials in parallel (worker count capped by `runtime.max_workers`), reports
   bootstrap confidence intervals, a pareto frontier, and a challenger-versus-incumbent
   decision. `--out-bundle` writes an env-stamped trial bundle; `hc collate` merges bundles
-  from several environments into one `search_summary`.
+  from several environments into one `search_summary`. A bundle passed twice, or a
+  copy of the same bundle (same `env_id` and `run_id`) under another path, is counted
+  once. `hc search` supports the label-set tasks; `estimator` and `anomaly` are
+  rejected with exit 2, and a search whose trials all fail exits 2.
 - **Domain signal packs:** set `[classifiers.<name>.features] type` to `rco_graph`,
   `mill_event`, or `document_structure`. Each pack is a `FeatureAdapter` over ordinary
   metadata and text, with no dependency on an external tool.

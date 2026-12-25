@@ -20,6 +20,11 @@ from hybrid_classifier.miners.protocol import MinedItem
 from hybrid_classifier.models import Item
 
 
+_RECORD_KEYS = frozenset(
+    {"id", "item_id", "text", "labels", "group", "metadata", "verdict", "accepted_labels", "judge_labels"}
+)
+
+
 def _expand_jsonl_paths(paths: str | Path | Sequence[str | Path]) -> list[Path]:
     raw_list: list[Path] = (
         [Path(paths)] if isinstance(paths, (str, Path)) else [Path(p) for p in paths]
@@ -90,6 +95,10 @@ class EscalationLogMiner:
             return None
 
         meta = dict(row.get("metadata", {}))
+        for key, val in row.items():
+            # estimator targets and other record fields ride in metadata.
+            if key not in _RECORD_KEYS and key not in meta:
+                meta[key] = val
         if "text" in row and row["text"] is not None:
             text = str(row["text"])
         elif "left" in row and "right" in row:
