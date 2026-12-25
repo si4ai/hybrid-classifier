@@ -245,7 +245,8 @@ _BAD_VALUE = re.compile(r"argument (?P<arg>[^:]+): invalid (?P<type>\w+) value: 
 
 
 def _choices_from(text: str) -> list[str]:
-    return [c.strip() for c in text.split(",") if c.strip()]
+    # Python 3.10 and 3.11 quote each choice in invalid-choice messages; 3.12+ does not.
+    return [c.strip().strip("'") for c in text.split(",") if c.strip()]
 
 
 class SelfDescribingParser(argparse.ArgumentParser):
