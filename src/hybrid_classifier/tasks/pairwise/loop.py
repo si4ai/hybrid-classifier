@@ -12,7 +12,7 @@ import uuid
 
 from hybrid_classifier.calibration.bands import BandCalibrator
 from hybrid_classifier.config.schema import ClassifierConfig
-from hybrid_classifier.loop.curate import CuratedSplit, CurateStage, LabeledRow
+from hybrid_classifier.loop.curate import CuratedSplit, CurateStage, LabeledRow, merge_mined_rows
 from hybrid_classifier.loop.evaluate import HeldoutEvaluation, ProfileEvaluation, gray_zone_rate
 from hybrid_classifier.loop.pipeline import LoopResult, StageTelemetry
 from hybrid_classifier.loop.promote import GateDecision, PromotionGate, PromotionStore
@@ -83,8 +83,16 @@ class PairwiseLoop:
         self.promotions = PromotionStore(self.store, lock=self.lock)
         self.state_dir = Path(catalog.config.runtime.state_dir) / classifier
         self.audit_path = self.state_dir / "audit.jsonl"
-        self.miners = list(miners or ())
         self.miner_limit = int(miner_limit)
+        if miners is not None:
+            self.miners = list(miners)
+        else:
+            from hybrid_classifier.miners import build_miner_from_config
+
+            self.miners = [
+                build_miner_from_config(mcfg, classifier=classifier)
+                for mcfg in self.spec.miners
+            ]
         self._telemetry: list[StageTelemetry] = []
 
     def _record(self, stage: str, started: float) -> None:
@@ -185,7 +193,24 @@ class PairwiseLoop:
         self._ensure_encoder()
 
         t0 = time.perf_counter()
-        split: CuratedSplit = self.curate.run(self.classifier, rows, heldout_rows)
+        mined_added = 0
+        mined_skipped_heldout = 0
+        effective_rows: Sequence[LabeledRow] = rows
+        if self.miners:
+            collected: list[Any] = []
+            for idx, miner in enumerate(self.miners):
+                limit = (
+                    self.spec.miners[idx].limit
+                    if idx < len(self.spec.miners)
+                    else self.miner_limit
+                )
+                if hasattr(miner, "mine_items"):
+                    collected.extend(miner.mine_items(limit))
+            effective_rows, mined_added, mined_skipped_heldout = merge_mined_rows(
+                rows, collected, heldout_rows=heldout_rows
+            )
+            check_pairwise_gold(self.classifier, positive, [r.labels for r in effective_rows])
+        split: CuratedSplit = self.curate.run(self.classifier, effective_rows, heldout_rows)
         self._record("curate", t0)
 
         t0 = time.perf_counter()
@@ -299,6 +324,8 @@ class PairwiseLoop:
                 "train_items": len(split.train),
                 "heldout_items": len(split.heldout),
                 "dropped_duplicates": split.dropped_duplicates,
+                "mined_items": mined_added,
+                "mined_skipped_heldout": mined_skipped_heldout,
                 "manifest_hash": split.manifest_hash,
             },
             calibration=calibration_meta,

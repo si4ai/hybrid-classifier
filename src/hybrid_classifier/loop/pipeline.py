@@ -12,7 +12,7 @@ import uuid
 
 from hybrid_classifier.config.schema import ClassifierConfig
 from hybrid_classifier.loop.calibrate import CalibrateStage
-from hybrid_classifier.loop.curate import CuratedSplit, CurateStage, LabeledRow
+from hybrid_classifier.loop.curate import CuratedSplit, CurateStage, LabeledRow, merge_mined_rows
 from hybrid_classifier.loop.evaluate import HeldoutEvaluation, HeldoutEvaluator
 from hybrid_classifier.loop.promote import GateDecision, PromotionGate, PromotionStore
 from hybrid_classifier.loop.train import LinearLogisticTrainer, Trainer
@@ -78,6 +78,8 @@ class LoopPipeline:
         monitor: ResourceMonitor | None = None,
         heldout_fraction: float = 0.25,
         seed: int = 0,
+        miners: Sequence[Any] | None = None,
+        miner_limit: int = 200,
     ) -> None:
         if classifier not in catalog.config.classifiers:
             raise KeyError(f"Unknown classifier {classifier!r}")
@@ -111,6 +113,16 @@ class LoopPipeline:
         self.promotions = PromotionStore(self.store, lock=self.lock)
         self.state_dir = Path(catalog.config.runtime.state_dir) / classifier
         self.audit_path = self.state_dir / "audit.jsonl"
+        self.miner_limit = int(miner_limit)
+        if miners is not None:
+            self.miners: list[Any] = list(miners)
+        else:
+            from hybrid_classifier.miners import build_miner_from_config
+
+            self.miners = [
+                build_miner_from_config(mcfg, classifier=classifier)
+                for mcfg in self.spec.miners
+            ]
         self._telemetry: list[StageTelemetry] = []
 
     def _record(self, stage: str, started: float) -> None:
@@ -180,9 +192,25 @@ class LoopPipeline:
         baseline_version = self.store.read_current_target()
         self._ensure_encoder()
 
-        # Stage 1: curate.
+        # Stage 1: optional domain mining + curate (preserving disjoint split invariants).
         t0 = time.perf_counter()
-        split: CuratedSplit = self.curate.run(self.classifier, rows, heldout_rows)
+        mined_added = 0
+        mined_skipped_heldout = 0
+        effective_rows: Sequence[LabeledRow] = rows
+        if self.miners:
+            collected: list[Any] = []
+            for idx, miner in enumerate(self.miners):
+                limit = (
+                    self.spec.miners[idx].limit
+                    if idx < len(self.spec.miners)
+                    else self.miner_limit
+                )
+                if hasattr(miner, "mine_items"):
+                    collected.extend(miner.mine_items(limit))
+            effective_rows, mined_added, mined_skipped_heldout = merge_mined_rows(
+                rows, collected, heldout_rows=heldout_rows
+            )
+        split: CuratedSplit = self.curate.run(self.classifier, effective_rows, heldout_rows)
         self._record("curate", t0)
 
         # Stage 2: train on the train split only.
@@ -272,6 +300,8 @@ class LoopPipeline:
                 "train_items": len(split.train),
                 "heldout_items": len(split.heldout),
                 "dropped_duplicates": split.dropped_duplicates,
+                "mined_items": mined_added,
+                "mined_skipped_heldout": mined_skipped_heldout,
                 "manifest_hash": split.manifest_hash,
             },
             calibration={k: v.to_dict() for k, v in calibration.items()},

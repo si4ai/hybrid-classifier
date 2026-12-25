@@ -325,3 +325,53 @@ def mine_gray_items(
         fallback_profile=spec.default_profile,
     )
     return curated, preds
+
+
+def merge_mined_rows(
+    base_rows: Sequence[LabeledRow],
+    mined_items: Sequence[Any],
+    *,
+    heldout_rows: Sequence[LabeledRow] | None = None,
+) -> tuple[list[LabeledRow], int, int]:
+    """merge labeled MinedItems into base_rows without leaking into heldout_rows.
+
+    when heldout_rows is given, any mined item whose id, content_sha, or group overlaps
+    the held-out split is excluded so stage 1 never leaks held-out data into training.
+    returns (merged_rows, added_count, skipped_heldout_count).
+    """
+    heldout_ids: set[str] = set()
+    heldout_shas: set[str] = set()
+    heldout_groups: set[str] = set()
+    if heldout_rows is not None:
+        for row in heldout_rows:
+            heldout_ids.add(row.item.id)
+            heldout_shas.add(row.item.content_sha)
+            if row.group:
+                heldout_groups.add(row.group)
+
+    merged = list(base_rows)
+    seen_ids = {r.item.id for r in merged}
+    seen_shas = {r.item.content_sha for r in merged}
+    added = 0
+    skipped_heldout = 0
+
+    for mined in mined_items:
+        if not getattr(mined, "has_label", True):
+            continue
+        row: LabeledRow = mined.to_labeled_row() if hasattr(mined, "to_labeled_row") else mined
+        if heldout_rows is not None:
+            if (
+                row.item.id in heldout_ids
+                or row.item.content_sha in heldout_shas
+                or (row.group and row.group in heldout_groups)
+            ):
+                skipped_heldout += 1
+                continue
+        if row.item.id in seen_ids or row.item.content_sha in seen_shas:
+            continue
+        seen_ids.add(row.item.id)
+        seen_shas.add(row.item.content_sha)
+        merged.append(row)
+        added += 1
+
+    return merged, added, skipped_heldout
