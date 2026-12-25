@@ -700,6 +700,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--output", default=None, help="Optional output JSON path (atomic write).")
     p_col.set_defaults(func=_cmd_collate)
 
+    from hybrid_classifier.search.cli import register_search_subcommand
+
+    register_search_subcommand(sub)
+
     return parser
 
 

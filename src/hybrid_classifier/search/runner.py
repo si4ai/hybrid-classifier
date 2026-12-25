@@ -1,0 +1,420 @@
+"""parallel trial runner writing env-stamped telemetry bundles (no raw payloads)."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict, replace
+import random
+import time
+from pathlib import Path
+from typing import Any, Protocol, Sequence, runtime_checkable
+
+from hybrid_classifier.config.schema import ClassifierConfig
+from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
+from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
+from hybrid_classifier.heads.prototype import PrototypeHead
+from hybrid_classifier.loop.curate import CuratedSplit, LabeledRow
+from hybrid_classifier.loop.evaluate import gray_zone_rate
+from hybrid_classifier.models import OperatingProfile, Prediction, ThresholdBand
+from hybrid_classifier.monitor.system_monitor import SystemResourceMonitor
+from hybrid_classifier.protocols import EncoderAdapter, HeadStrategy
+from hybrid_classifier.runtime.encoder_cache import EncoderCache, EncoderKey
+from hybrid_classifier.runtime.scorer import SinglePassScorer, compute_eval_metrics
+from hybrid_classifier.search.protocol import (
+    SearchReport,
+    SearchSpace,
+    SearchStrategy,
+    TrialResult,
+    TrialSpec,
+)
+from hybrid_classifier.search.stats import (
+    bootstrap_ci,
+    evaluate_promotion,
+    select_pareto_frontier,
+)
+from hybrid_classifier.telemetry.bundles import (
+    RunEnvelope,
+    default_env_id,
+    write_run_bundle,
+)
+
+
+@runtime_checkable
+class TrialEvaluator(Protocol):
+    """executes one TrialSpec and returns an env-stamped TrialResult."""
+
+    def evaluate(self, spec: TrialSpec) -> TrialResult: ...
+
+
+def _subsample_rows(rows: Sequence[LabeledRow], fraction: float, seed: int) -> list[LabeledRow]:
+    if fraction >= 1.0 or len(rows) <= 2:
+        return list(rows)
+    rng = random.Random(seed)
+    target = max(2, int(round(len(rows) * fraction)))
+    target = min(target, len(rows))
+    indices = list(range(len(rows)))
+    rng.shuffle(indices)
+    chosen = sorted(indices[:target])
+    return [rows[i] for i in chosen]
+
+
+def _per_item_f1(
+    predictions: Sequence[Prediction],
+    gold_labels: Sequence[Sequence[str]],
+    profile: str,
+) -> tuple[float, ...]:
+    outcomes: list[float] = []
+    for pred, gold in zip(predictions, gold_labels):
+        pdec = pred.for_profile(profile)
+        pred_set = set(pdec.accepted_labels)
+        gold_set = set(gold)
+        if not pred_set and not gold_set:
+            outcomes.append(1.0)
+            continue
+        tp = len(pred_set & gold_set)
+        fp = len(pred_set - gold_set)
+        fn = len(gold_set - pred_set)
+        denom = 2 * tp + fp + fn
+        outcomes.append((2.0 * tp / denom) if denom > 0 else 0.0)
+    return tuple(outcomes)
+
+
+def _build_encoder(spec: TrialSpec, default_cfg: ClassifierConfig) -> EncoderAdapter:
+    enc = dict(spec.encoder)
+    hp = spec.hyperparams
+    enc_type = str(enc.get("type", default_cfg.encoder.type))
+    dims = int(hp.get("dims", enc.get("dims", default_cfg.encoder.dims)))
+    if enc_type == "hash_projection":
+        return HashProjectionEncoder(
+            encoder_id=str(enc.get("encoder_id", default_cfg.encoder.encoder_id)),
+            revision=str(enc.get("revision", default_cfg.encoder.revision)),
+            device=str(enc.get("device", default_cfg.encoder.device)),
+            dtype=str(enc.get("dtype", default_cfg.encoder.dtype)),
+            dims=dims,
+        )
+    if enc_type == "sentence_transformer":
+        from hybrid_classifier.encoders.sentence_transformer import SentenceTransformerEncoder
+
+        return SentenceTransformerEncoder(
+            encoder_id=str(enc.get("encoder_id", default_cfg.encoder.encoder_id)),
+            revision=str(enc.get("revision", default_cfg.encoder.revision)),
+            device=str(enc.get("device", default_cfg.encoder.device)),
+            dtype=str(enc.get("dtype", default_cfg.encoder.dtype)),
+            dims=dims,
+        )
+    raise ValueError(f"unsupported search encoder type {enc_type!r}")
+
+
+def _build_head(spec: TrialSpec, default_cfg: ClassifierConfig) -> HeadStrategy:
+    head = dict(spec.head)
+    hp = spec.hyperparams
+    head_type = str(head.get("type", default_cfg.head.type))
+    if head_type == "linear_logistic":
+        return LinearLogisticHead(
+            learning_rate=float(hp.get("learning_rate", head.get("learning_rate", default_cfg.head.learning_rate))),
+            epochs=int(hp.get("epochs", head.get("epochs", default_cfg.head.epochs))),
+            l2=float(hp.get("l2", head.get("l2", default_cfg.head.l2))),
+        )
+    if head_type == "prototype":
+        return PrototypeHead(
+            scale=float(hp.get("scale", head.get("scale", 4.0))),
+        )
+    raise ValueError(f"unsupported search head type {head_type!r}")
+
+
+def _resolve_profiles(
+    spec: TrialSpec,
+    default_cfg: ClassifierConfig,
+) -> tuple[dict[str, OperatingProfile], str]:
+    profiles = dict(default_cfg.profiles)
+    profile_name = spec.profile if spec.profile in profiles else default_cfg.default_profile
+    base_profile = profiles[profile_name]
+    hp = spec.hyperparams
+    if "low" in hp or "high" in hp:
+        low = float(hp.get("low", base_profile.default_band.low))
+        high = float(hp.get("high", base_profile.default_band.high))
+        if low > high:
+            low, high = high, low
+        band = ThresholdBand(
+            low=max(0.0, min(1.0, low)),
+            high=max(0.0, min(1.0, high)),
+            source="search",
+        )
+        profiles[profile_name] = replace(base_profile, default_band=band)
+    return profiles, profile_name
+
+
+class ClassifierTrialEvaluator:
+    """trains a candidate recipe on a train rung and evaluates on disjoint held-out rows."""
+
+    def __init__(
+        self,
+        *,
+        classifier_cfg: ClassifierConfig,
+        split: CuratedSplit,
+        env_id: str | None = None,
+        host_class: str = "workstation",
+        probe_gpu: bool = False,
+        judge_unit_cost: float = 0.01,
+        confidence_level: float = 0.95,
+        bootstrap_resamples: int = 500,
+        primary_metric: str = "micro_f1",
+    ) -> None:
+        self.classifier_cfg = classifier_cfg
+        self.split = split
+        self.env_id = env_id or default_env_id()
+        self.host_class = host_class
+        self.monitor = SystemResourceMonitor(probe_gpu=probe_gpu)
+        self.judge_unit_cost = judge_unit_cost
+        self.confidence_level = confidence_level
+        self.bootstrap_resamples = bootstrap_resamples
+        self.primary_metric = primary_metric
+        self._encoder_cache = EncoderCache(max_batch_size=64, embedding_cache=True)
+
+    def evaluate(self, spec: TrialSpec) -> TrialResult:
+        train_rows = _subsample_rows(self.split.train, spec.data_fraction, spec.seed)
+        heldout_rows = list(self.split.heldout)
+
+        encoder = _build_encoder(spec, self.classifier_cfg)
+        head = _build_head(spec, self.classifier_cfg)
+        profiles, profile_name = _resolve_profiles(spec, self.classifier_cfg)
+
+        cache = self._encoder_cache
+        enc_key: EncoderKey = (
+            f"{encoder.encoder_id}:{encoder.dims}",
+            encoder.revision,
+            encoder.device,
+            encoder.dtype,
+        )
+        cache.acquire(enc_key, lambda: encoder)
+
+        train_vecs = cache.encode_items(enc_key, [r.item for r in train_rows])
+        head.fit(
+            train_vecs,
+            [list(r.labels) for r in train_rows],
+            self.classifier_cfg.labels,
+        )
+
+        scorer = SinglePassScorer(
+            classifier=self.classifier_cfg.name,
+            encoder_key=enc_key,
+            encoder_cache=cache,
+            head=head,
+            profiles=profiles,
+            default_profile=profile_name,
+            judge=None,
+            escalation_mode="off",
+        )
+        t0 = time.perf_counter()
+        preds = scorer.score_items(
+            [r.item for r in heldout_rows],
+            profiles=(profile_name,),
+            allow_judge=False,
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        latency_ms = elapsed_ms / max(1, len(heldout_rows))
+
+        gold = [list(r.labels) for r in heldout_rows]
+        ev = compute_eval_metrics(
+            classifier=self.classifier_cfg.name,
+            profile=profile_name,
+            labels=self.classifier_cfg.labels,
+            predictions=preds,
+            gold_labels=gold,
+        )
+        gzr = gray_zone_rate(preds, profile_name)
+        judge_cost = gzr * self.judge_unit_cost
+        outcomes = _per_item_f1(preds, gold, profile_name)
+
+        item_ci = bootstrap_ci(
+            outcomes,
+            confidence_level=self.confidence_level,
+            resamples=self.bootstrap_resamples,
+            seed=spec.seed,
+            metric="item_f1",
+        )
+        # anchor primary metric CI around the held-out point estimate using bootstrap half-width.
+        primary_val = float(getattr(ev, self.primary_metric, ev.micro_f1))
+        half_lo = max(0.0, item_ci.estimate - item_ci.lower)
+        half_hi = max(0.0, item_ci.upper - item_ci.estimate)
+        primary_ci = replace(
+            item_ci,
+            metric=self.primary_metric,
+            estimate=primary_val,
+            lower=max(0.0, primary_val - half_lo),
+            upper=min(1.0, primary_val + half_hi),
+        )
+
+        snap = asdict(
+            self.monitor.snapshot(stage="search_trial", classifier=self.classifier_cfg.name)
+        )
+        metrics = {
+            "precision": float(ev.precision),
+            "recall": float(ev.recall),
+            "micro_f1": float(ev.micro_f1),
+            "macro_f1": float(ev.macro_f1),
+            "item_f1": float(item_ci.estimate),
+            "latency_ms": float(latency_ms),
+            "gray_zone_rate": float(gzr),
+            "judge_cost": float(judge_cost),
+        }
+        return TrialResult(
+            trial_id=spec.trial_id,
+            config_key=spec.config_key,
+            env_id=self.env_id,
+            host_class=self.host_class,
+            rung=spec.rung,
+            data_fraction=spec.data_fraction,
+            status="ok",
+            metrics=metrics,
+            ci={"item_f1": item_ci, self.primary_metric: primary_ci},
+            per_item_outcomes=outcomes,
+            resource_snapshot=snap,
+            spec=spec.to_dict(),
+            error=None,
+        )
+
+
+class ParallelSearchRunner:
+    """executes search strategies in parallel under a strict max_workers cap."""
+
+    def __init__(
+        self,
+        *,
+        evaluator: TrialEvaluator,
+        max_workers: int = 4,
+        max_workers_cap: int = 4,
+        env_id: str | None = None,
+        host_class: str = "workstation",
+        probe_gpu: bool = False,
+    ) -> None:
+        if max_workers < 1:
+            raise ValueError("max_workers must be >= 1")
+        if max_workers_cap < 1:
+            raise ValueError("max_workers_cap must be >= 1")
+        self.evaluator = evaluator
+        self.effective_workers = min(max_workers, max_workers_cap)
+        self.env_id = env_id or default_env_id()
+        self.host_class = host_class
+        self.monitor = SystemResourceMonitor(probe_gpu=probe_gpu)
+
+    def _run_batch(self, specs: Sequence[TrialSpec]) -> list[TrialResult]:
+        if not specs:
+            return []
+        results: list[TrialResult] = []
+        with ThreadPoolExecutor(max_workers=self.effective_workers) as pool:
+            future_map = {pool.submit(self.evaluator.evaluate, s): s for s in specs}
+            for fut in as_completed(future_map):
+                spec = future_map[fut]
+                try:
+                    results.append(fut.result())
+                except Exception as exc:  # pragma: no cover - defensive failure capture
+                    results.append(
+                        TrialResult(
+                            trial_id=spec.trial_id,
+                            config_key=spec.config_key,
+                            env_id=self.env_id,
+                            host_class=self.host_class,
+                            rung=spec.rung,
+                            data_fraction=spec.data_fraction,
+                            status="failed",
+                            spec=spec.to_dict(),
+                            error=str(exc),
+                        )
+                    )
+        results.sort(key=lambda r: (r.rung, r.trial_id))
+        return results
+
+    def run(
+        self,
+        space: SearchSpace,
+        strategy: SearchStrategy,
+        *,
+        max_trials: int,
+        seed: int = 0,
+        incumbent: TrialResult | None = None,
+        out_bundle: str | Path | None = None,
+    ) -> SearchReport:
+        all_results: list[TrialResult] = []
+        batch = strategy.plan(space, max_trials=max_trials, seed=seed)
+        while batch:
+            rung_results = self._run_batch(batch)
+            all_results.extend(rung_results)
+            batch = strategy.next_rung(space, all_results, seed=seed)
+
+        all_results.sort(key=lambda r: (r.rung, r.trial_id))
+        completed = [r for r in all_results if r.status == "ok"]
+        failed = [r for r in all_results if r.status != "ok"]
+
+        # evaluate pareto frontier on highest-fidelity rung achieved by completed trials.
+        if completed:
+            top_rung = max(r.rung for r in completed)
+            final_pool = [r for r in completed if r.rung == top_rung]
+        else:
+            final_pool = []
+
+        pareto_points = select_pareto_frontier(final_pool, space.objectives)
+        frontier_only = [p for p in pareto_points if p.is_frontier]
+
+        promotion = None
+        if frontier_only:
+            by_id = {r.trial_id: r for r in final_pool}
+            best_challenger = by_id[frontier_only[0].trial_id]
+            promotion = evaluate_promotion(
+                best_challenger,
+                incumbent,
+                metric=space.objectives[0].metric,
+                margin=space.promotion_margin,
+                confidence_level=space.confidence_level,
+                resamples=space.bootstrap_resamples,
+                seed=seed,
+            )
+
+        run_snap = asdict(
+            self.monitor.snapshot(stage="search_complete", classifier=space.classifier)
+        )
+        report = SearchReport(
+            strategy=strategy.name,
+            classifier=space.classifier,
+            env_id=self.env_id,
+            host_class=self.host_class,
+            seed=seed,
+            total_trials=len(all_results),
+            completed_trials=len(completed),
+            failed_trials=len(failed),
+            trials=tuple(all_results),
+            pareto_frontier=tuple(frontier_only),
+            promotion=promotion,
+            resource_snapshot=run_snap,
+        )
+
+        if out_bundle is not None:
+            envelope = RunEnvelope(
+                env_id=self.env_id,
+                config_hash=space.canonical_hash(),
+            )
+            summary = {
+                "bundle_kind": "search_trials",
+                "strategy": strategy.name,
+                "classifier": space.classifier,
+                "env_id": self.env_id,
+                "host_class": self.host_class,
+                "seed": seed,
+                "effective_workers": self.effective_workers,
+                "total_trials": report.total_trials,
+                "completed_trials": report.completed_trials,
+                "failed_trials": report.failed_trials,
+                "objectives": [o.to_dict() for o in space.objectives],
+                "promotion_margin": space.promotion_margin,
+                "pareto_frontier": [p.to_dict() for p in report.pareto_frontier],
+                "promotion": report.promotion.to_dict() if report.promotion is not None else None,
+                "resource_snapshot": run_snap,
+                "protocol_violations": {},
+            }
+            write_run_bundle(
+                out_bundle,
+                envelope=envelope,
+                summary=summary,
+                records=[t.to_telemetry_record() for t in all_results],
+            )
+        return report
