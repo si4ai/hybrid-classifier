@@ -280,7 +280,8 @@ def mine_gray_items(
     - If budget_window is passed explicitly, that window is used.
     - Else if the classifier's judge.budget_window is "cycle" (or "default" when
       cycle_id is supplied), each cycle gets its own per-cycle ledger window
-      (f"cycle:{cycle_id}" or a fresh cycle window) so one cycle does not starve
+      (f"cycle:{cycle_id}", or the stable "cycle:default" window when no
+      cycle_id is supplied) so one cycle does not starve
       later cycles.
     - If judge.budget_window is "loop" (or another explicit static name), all
       cycles share that single ledger window as configured.

@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import threading
-import uuid
 from typing import Any, Sequence
 
 from hybrid_classifier.calibration.bands import BandCalibrator, compute_oof_scores
@@ -532,12 +531,17 @@ class ClassifierCatalog:
                 oof_scores, folds_used = compute_oof_scores(
                     vectors, gold_labels, handle.config.labels, groups, trainer
                 )
-                if not oof_scores or folds_used < 2:
+                if oof_scores and folds_used >= 2:
+                    source_prefix = "calibrated:oof"
+                else:
                     oof_scores = head.predict_scores(vectors)
+                    source_prefix = "calibrated"
                 calibrator = BandCalibrator()
                 tuned: dict[str, OperatingProfile] = {}
                 for p_name, prof in profiles.items():
-                    band = calibrator.calibrate_band(oof_scores, gold_labels, prof)
+                    band = calibrator.calibrate_band(
+                        oof_scores, gold_labels, prof, source_prefix=source_prefix
+                    )
                     tuned[p_name] = OperatingProfile(
                         name=prof.name,
                         preset=prof.preset,
@@ -597,9 +601,10 @@ class ClassifierCatalog:
         if budget_window is not None:
             ledger_override = self.budget_ledger(name, window_id=budget_window)
         elif handle.config.judge.budget_window == "cycle":
-            ledger_override = self.budget_ledger(
-                name, window_id=f"cycle:{uuid.uuid4().hex[:12]}"
-            )
+            # No cycle was named, so every unnamed call shares one stable
+            # default cycle window and the cap holds across calls. Named
+            # cycles arrive as an explicit budget_window ("cycle:<cycle_id>").
+            ledger_override = self.budget_ledger(name, window_id="cycle:default")
         if getattr(handle, "task", "classifier") == "estimator":
             return handle.predict(items, profiles=req_profiles, allow_judge=allow_judge)
         return handle.predict(

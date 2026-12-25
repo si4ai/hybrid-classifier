@@ -299,3 +299,194 @@ def test_judge_prompt_omits_local_scores_by_default_and_supports_top_k() -> None
     assert "Local scores:" in p_topk
     assert "label.59" in p_topk
     assert "label.00" not in p_topk
+
+
+def _cycle_budget_catalog(tmp_path: Path, oracle: _FullOracleJudge) -> ClassifierCatalog:
+    cfg = load_config_dict(
+        {
+            "runtime": {
+                "artifact_dir": str(tmp_path / "artifacts"),
+                "state_dir": str(tmp_path / "state"),
+            },
+            "classifiers": {
+                "demo": {
+                    "labels": ["a", "b", "c"],
+                    "default_profile": "recall",
+                    "active_profiles": ["recall"],
+                    "encoder": {"type": "hash_projection", "dims": 32},
+                    "profiles": {
+                        "recall": {"preset": "recall", "low": 0.05, "high": 0.95},
+                    },
+                    "judge": {
+                        "adapter": "noop",
+                        "mode": "sync",
+                        "max_calls_per_run": 2,
+                        "budget_window": "cycle",
+                    },
+                }
+            },
+        }
+    )
+    catalog = ClassifierCatalog(cfg)
+    catalog.train(
+        "demo",
+        [Item(id="s1", text="alpha alpha"), Item(id="s2", text="beta beta"), Item(id="s3", text="gamma gamma")],
+        [["a"], ["b"], ["c"]],
+    )
+    catalog.set_judge("demo", oracle)
+    return catalog
+
+
+def _budget_windows(tmp_path: Path) -> list[str]:
+    import sqlite3
+
+    db = tmp_path / "state" / "demo" / "judge_budget.sqlite3"
+    con = sqlite3.connect(db)
+    try:
+        rows = con.execute("SELECT DISTINCT window_id FROM reservations").fetchall()
+    finally:
+        con.close()
+    return sorted(str(r[0]) for r in rows)
+
+
+def test_catalog_predict_without_cycle_id_shares_default_cycle_budget(tmp_path: Path) -> None:
+    gold = {f"p{i}": ("a",) for i in range(1, 7)}
+    oracle = _FullOracleJudge(gold)
+    catalog = _cycle_budget_catalog(tmp_path, oracle)
+
+    # Cap is 2 calls per cycle. Three separate predict calls with no cycle named
+    # must share one stable default cycle window, so the third call is refused.
+    for i in range(1, 4):
+        catalog.predict("demo", [Item(id=f"p{i}", text=f"text p{i}")])
+    assert len(oracle.requests) == 2
+    assert _budget_windows(tmp_path) == ["cycle:default"]
+
+
+def test_mine_gray_items_without_cycle_id_shares_default_cycle_budget(tmp_path: Path) -> None:
+    gold = {f"p{i}": ("a",) for i in range(1, 7)}
+    oracle = _FullOracleJudge(gold)
+    catalog = _cycle_budget_catalog(tmp_path, oracle)
+
+    pool1 = [LabeledRow(item=Item(id="p1", text="x1"), labels=()), LabeledRow(item=Item(id="p2", text="x2"), labels=())]
+    pool2 = [LabeledRow(item=Item(id="p3", text="x3"), labels=()), LabeledRow(item=Item(id="p4", text="x4"), labels=())]
+    curated1, _ = mine_gray_items(catalog, "demo", pool1)
+    curated2, _ = mine_gray_items(catalog, "demo", pool2)
+    assert len(curated1) == 2
+    assert len(curated2) == 0
+    assert _budget_windows(tmp_path) == ["cycle:default"]
+
+
+def test_explicit_cycle_ids_keep_separate_cycle_budgets(tmp_path: Path) -> None:
+    gold = {f"p{i}": ("a",) for i in range(1, 9)}
+    oracle = _FullOracleJudge(gold)
+    catalog = _cycle_budget_catalog(tmp_path, oracle)
+
+    # Unnamed calls exhaust the default cycle window.
+    for i in (1, 2, 3):
+        catalog.predict("demo", [Item(id=f"p{i}", text=f"text p{i}")])
+    assert len(oracle.requests) == 2
+
+    # Explicit distinct cycle ids each get a fresh per-cycle budget of 2 calls.
+    for cycle in ("1", "2"):
+        for i in (4, 5, 6):
+            catalog.predict(
+                "demo",
+                [Item(id=f"p{i}", text=f"text p{i}")],
+                budget_window=f"cycle:{cycle}",
+            )
+    assert len(oracle.requests) == 6
+    assert _budget_windows(tmp_path) == ["cycle:1", "cycle:2", "cycle:default"]
+
+    # The loop path with explicit cycle ids still isolates cycles.
+    pool = [LabeledRow(item=Item(id="p7", text="x7"), labels=()), LabeledRow(item=Item(id="p8", text="x8"), labels=())]
+    curated3, _ = mine_gray_items(catalog, "demo", pool, cycle_id="3")
+    assert len(curated3) == 2
+    assert "cycle:3" in _budget_windows(tmp_path)
+
+
+def _band_source_catalog(tmp_path: Path) -> tuple[ClassifierCatalog, list[Item], list[list[str]]]:
+    cfg = load_config_dict(
+        {
+            "runtime": {
+                "artifact_dir": str(tmp_path / "artifacts"),
+                "state_dir": str(tmp_path / "state"),
+            },
+            "classifiers": {
+                "demo": {
+                    "labels": ["api", "ui"],
+                    "default_profile": "recall",
+                    "active_profiles": ["recall"],
+                    "encoder": {"type": "hash_projection", "dims": 128},
+                    "profiles": {"recall": {"preset": "recall"}},
+                }
+            },
+        }
+    )
+    items: list[Item] = []
+    gold: list[list[str]] = []
+    for g in range(6):
+        items.append(
+            Item(
+                id=f"api-{g}",
+                text=f"http rest api route handler token_{g}",
+                metadata={"group": f"repo-{g}"},
+            )
+        )
+        items.append(
+            Item(
+                id=f"ui-{g}",
+                text=f"react css widget modal view item_{g}",
+                metadata={"group": f"repo-{g}"},
+            )
+        )
+        gold.extend([["api"], ["ui"]])
+    return ClassifierCatalog(cfg), items, gold
+
+
+def test_catalog_train_band_source_matches_loop_calibration_mode(tmp_path: Path) -> None:
+    catalog, items, gold = _band_source_catalog(tmp_path)
+    rows = [
+        LabeledRow(item=it, labels=tuple(lbl), group=str(it.metadata["group"]))
+        for it, lbl in zip(items, gold)
+    ]
+    profiles = {
+        "recall": OperatingProfile(
+            name="recall",
+            preset="recall",
+            default_band=BUILTIN_PRESETS["recall"].default_band,
+        ),
+    }
+    enc = HashProjectionEncoder(dims=128)
+    key = (enc.encoder_id, enc.revision, enc.device, enc.dtype)
+    cache = EncoderCache()
+    cache.acquire(key, lambda: enc)
+    trainer = LinearLogisticTrainer(l2=0.01)
+    stage = CalibrateStage(
+        encoder_key=key,
+        encoder_cache=cache,
+        trainer=trainer,
+        labels=("api", "ui"),
+        n_folds=5,
+        seed=0,
+    )
+
+    # OOF-capable data: both paths label the band as out-of-fold calibrated.
+    catalog.train("demo", items, gold, calibrate_bands=True)
+    train_source = catalog.load("demo").profiles["recall"].default_band.source
+    vecs = cache.encode_items(key, [r.item for r in rows])
+    head = trainer.fit(vecs, [list(r.labels) for r in rows], ["api", "ui"])
+    tuned, report = stage.run(head, profiles, rows)
+    assert report["recall"].calibration_mode == "oof"
+    assert train_source == tuned["recall"].default_band.source == "calibrated:oof:recall"
+
+    # Tiny data falls back to in-sample calibration on both paths.
+    catalog.train("demo", items[:2], gold[:2], calibrate_bands=True)
+    tiny_train_source = catalog.load("demo").profiles["recall"].default_band.source
+    tiny_head = trainer.fit(
+        cache.encode_items(key, [r.item for r in rows[:2]]),
+        [list(r.labels) for r in rows[:2]],
+        ["api", "ui"],
+    )
+    tiny_tuned, tiny_report = stage.run(tiny_head, profiles, rows[:2])
+    assert tiny_report["recall"].calibration_mode == "in_sample"
+    assert tiny_train_source == tiny_tuned["recall"].default_band.source == "calibrated:recall"
