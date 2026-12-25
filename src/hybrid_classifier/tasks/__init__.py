@@ -3,10 +3,12 @@
 from hybrid_classifier.tasks.base import JudgeContract, TaskStrategy
 from hybrid_classifier.tasks.classifier_task import ClassifierTask
 from hybrid_classifier.tasks.estimator_task import EstimatorTask
+from hybrid_classifier.tasks.multiclass_task import MulticlassTask
 from hybrid_classifier.tasks.registry import TaskRegistry, default_registry
 
 default_registry().register(ClassifierTask())
 default_registry().register(EstimatorTask())
+default_registry().register(MulticlassTask())
 
 
 def strategy_for(task: str) -> TaskStrategy:
@@ -18,6 +20,7 @@ __all__ = [
     "ClassifierTask",
     "EstimatorTask",
     "JudgeContract",
+    "MulticlassTask",
     "TaskRegistry",
     "TaskStrategy",
     "default_registry",
