@@ -213,8 +213,14 @@ class ArtifactStore:
         self,
         head: HeadStrategy,
         profiles: Mapping[str, OperatingProfile],
+        *,
+        profiles_payload: Mapping[str, Any] | None = None,
     ) -> tuple[Path, dict[str, str]]:
-        """W1: write head.json and profiles.json into an isolated .staging dir and fsync."""
+        """W1: write head.json and profiles.json into an isolated .staging dir and fsync.
+
+        profiles_payload, when given, is written as profiles.json verbatim (used by
+        estimator mode, whose policy is not a classification threshold profile).
+        """
 
         self.root.mkdir(parents=True, exist_ok=True)
         staging_dir = self.root / f".staging.{os.getpid()}.{uuid.uuid4().hex[:8]}"
@@ -222,8 +228,13 @@ class ArtifactStore:
         try:
             head.save(staging_dir)
             profiles_path = staging_dir / "profiles.json"
+            payload = (
+                dict(profiles_payload)
+                if profiles_payload is not None
+                else _serialize_profiles(profiles)
+            )
             profiles_path.write_text(
-                json.dumps(_serialize_profiles(profiles), indent=2, sort_keys=True) + "\n",
+                json.dumps(payload, indent=2, sort_keys=True) + "\n",
                 encoding="utf-8",
             )
             head_path = staging_dir / "head.json"
@@ -387,6 +398,32 @@ class ArtifactStore:
         head = _load_head(v_dir)
         raw_profiles = json.loads((v_dir / "profiles.json").read_text(encoding="utf-8"))
         return version, head, _deserialize_profiles(raw_profiles)
+
+    def load_estimator_verified(self, version: str) -> tuple[str, Any, dict[str, Any]]:
+        """verify hashes, then load an estimator model (head.json) and policy (profiles.json)."""
+
+        from hybrid_classifier.estimators.ridge import RidgeEnsemble
+
+        self.verify_version(version)
+        v_dir = self.root / version
+        try:
+            model = RidgeEnsemble.load(v_dir)
+            policy = json.loads((v_dir / "profiles.json").read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ManifestHashMismatchError(
+                f"{self.classifier}/{version}: estimator artifact unreadable: {exc}"
+            ) from exc
+        if not isinstance(policy, dict) or policy.get("task") != "estimator":
+            raise ValueError(
+                f"{self.classifier}/{version}: artifact is not an estimator artifact"
+            )
+        return version, model, policy
+
+    def load_current_estimator(self) -> tuple[str, Any, dict[str, Any]]:
+        version = self.current_version()
+        if version is None:
+            raise FileNotFoundError(f"No current artifact promoted for estimator {self.classifier!r}")
+        return self.load_estimator_verified(version)
 
     def load_current(self) -> tuple[str, HeadStrategy, dict[str, OperatingProfile]]:
         version = self.current_version()

@@ -288,10 +288,11 @@ class PromotionStore:
         profiles: Mapping[str, OperatingProfile],
         *,
         manifest_extra: Mapping[str, Any] | None = None,
+        profiles_payload: Mapping[str, Any] | None = None,
     ) -> str:
         """W1+W2: stage candidate in .staging and publish vNNNN without touching current."""
 
-        staging_dir, file_hashes = self.store.stage_version(head, profiles)
+        staging_dir, file_hashes = self.store.stage_version(head, profiles, profiles_payload=profiles_payload)
         gate_info = (manifest_extra or {}).get("gate")
         gate_passed = True
         if isinstance(gate_info, Mapping) and gate_info.get("promote") is False:
@@ -377,10 +378,11 @@ class PromotionStore:
         profiles: Mapping[str, OperatingProfile],
         *,
         manifest_extra: Mapping[str, Any] | None = None,
+        profiles_payload: Mapping[str, Any] | None = None,
     ) -> str:
         """W6: stage, publish non-loop train version, swap current, and record in history."""
 
-        staging_dir, file_hashes = self.store.stage_version(head, profiles)
+        staging_dir, file_hashes = self.store.stage_version(head, profiles, profiles_payload=profiles_payload)
         with self._lock_ctx():
             history, seq = self._reconcile_unlocked(keep_temps={staging_dir.name})
             current_before = self.store.read_current_target()

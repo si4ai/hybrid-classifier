@@ -4,6 +4,9 @@ on:
   push:
     branches: ["main", "release/**"]
   pull_request:
+    # edited: the pr_text job checks the PR title and body, so a text edit
+    # re-runs ci for the same commit.
+    types: [opened, synchronize, reopened, edited]
   # main requires ci_gate; the merge queue needs ci on its merge-group commit.
   merge_group:
   workflow_dispatch:
@@ -28,8 +31,10 @@ jobs:
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package and test dependencies
@@ -44,8 +49,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Build sdist and wheel
@@ -67,64 +74,195 @@ jobs:
           /tmp/hc-smoke/bin/hc validate-config --config "$GITHUB_WORKSPACE/examples/hybrid-classifier.toml"
           /tmp/hc-smoke/bin/hc monitor --no-gpu
 
+  # The shared si4ai/.github hygiene scan over the commit range, plus the
+  # PR title and body on a pull request. strict: findings fail the job.
   hygiene:
-    name: hygiene
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: si4ai/.github/.github/workflows/hygiene.yml@01a85e5f5415e6682930eecc1485723719c457df
+    with:
+      strict: true
+
+  # Hidden-code report (shared), which carries the action-pin check.
+  # Report only (strict: false), as in repo-context-optimizer and md2xarticle.
+  hidden_code:
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/hidden_code.yml@01a85e5f5415e6682930eecc1485723719c457df
+
+  # Shared build_pack, check_pack and cli_smoke. check_pack is report only
+  # (strict: false): the sdist ships examples/, which the pack allowlist
+  # does not list yet. install_deps lets pip resolve tomli on Python 3.10.
+  pack:
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/pack.yml@01a85e5f5415e6682930eecc1485723719c457df
+    with:
+      dist_name: hybrid-classifier
+      cli: hc
+      packages: hybrid_classifier
+      src: src
+      strict: false
+      install_deps: true
+
+  # PR title and body text on pull requests. The shared event scan reads
+  # only pull_request events, so this job runs on pull_request only and is
+  # skipped (which ci_gate counts as passing) on push, merge_group and tags.
+  # The issue, comment and daily sweeps stay in pr_text.yml.
+  pr_text:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: si4ai/.github/.github/workflows/pr_text.yml@01a85e5f5415e6682930eecc1485723719c457df
+
+  # CodeQL (python and actions), the shared workflow. The weekly run stays
+  # in codeql.yml.
+  codeql:
+    permissions:
+      contents: read
+      security-events: write
+    uses: si4ai/.github/.github/workflows/codeql.yml@01a85e5f5415e6682930eecc1485723719c457df
+
+  # In-workflow path filter for the protocol job. This job always runs and
+  # always reports, so an unrelated change gets a finished skip, never a
+  # missing check. Base and head follow repo-context-optimizer ci/test_select.py:
+  # pull_request uses the merge base of base and head, merge_group uses
+  # merge_group.base_sha..head_sha, push uses before..sha. No usable base
+  # (first push, workflow_dispatch, tag via workflow_call) runs the job.
+  protocol_select:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      run: ${{ steps.filter.outputs.run }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Verify ASCII-only source and docs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: select the protocol job by changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
         run: |
-          python -c "
-          import pathlib, sys
-          bad = []
-          for p in pathlib.Path('.').rglob('*'):
-              if not p.is_file() or '.git' in p.parts:
-                  continue
-              if p.suffix in {'.py', '.md', '.toml', '.yml', '.yaml'}:
-                  if any(b > 127 for b in p.read_bytes()):
-                      bad.append(str(p))
-          if bad:
-              print('Non-ASCII files:', bad)
-              sys.exit(1)
-          print('ASCII check passed')
-          "
-      - name: Reject home paths, personal emails, and junk files
+          set -euo pipefail
+          python3 - <<'PY'
+          import fnmatch, os, subprocess
+
+          patterns = [
+              "verify/spin/**",
+              "src/hybrid_classifier/runtime/budget*",
+              "src/hybrid_classifier/loop/promote*",
+              "src/hybrid_classifier/runtime/locks*",
+              "src/hybrid_classifier/runtime/artifacts*",
+              "src/hybrid_classifier/daemon/**",
+              "src/hybrid_classifier/judges/**",
+              "tests/support/trace_validator.py",
+              "tests/test_budget_ledger.py",
+              "tests/test_promotion_protocol.py",
+              "tests/test_concurrency_stress.py",
+              "tests/test_judges.py",
+              "tests/test_artifacts.py",
+              "tests/test_daemon.py",
+              ".github/workflows/ci.yml",
+          ]
+
+          def git(*args):
+              return subprocess.run(["git", *args], check=(1 == 1), capture_output=(1 == 1), text=(1 == 1)).stdout.strip()
+
+          def have(sha):
+              if not sha or set(sha) == {"0"}:
+                  return 1 == 0
+              return subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"]).returncode == 0
+
+          event = os.environ.get("EVENT_NAME", "")
+          base = head = ""
+          if event == "pull_request":
+              head = os.environ.get("PR_HEAD", "")
+              pr_base = os.environ.get("PR_BASE", "")
+              if have(pr_base) and have(head):
+                  base = git("merge-base", pr_base, head)
+          elif event == "merge_group":
+              base, head = os.environ.get("MQ_BASE", ""), os.environ.get("MQ_HEAD", "")
+          elif event == "push":
+              base, head = os.environ.get("PUSH_BEFORE", ""), os.environ.get("PUSH_SHA", "")
+
+          run = 1 == 1
+          if have(base) and have(head):
+              changed = git("diff", "--name-only", base, head).splitlines()
+              run = any(fnmatch.fnmatch(path, pat) for path in changed for pat in patterns)
+              print("changed files:", len(changed))
+          else:
+              print("no usable base for", event or "this event", "- running the protocol job")
+          print("protocol job selected:", run)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("run=" + ("true" if run else "false") + "\n")
+          PY
+
+  # SPIN models plus the code-to-protocol conformance tests (trace replay,
+  # DispatchedLease checks, fault injection, HC_STRICT_PROTOCOL=1).
+  protocol_conformance:
+    needs: protocol_select
+    if: needs.protocol_select.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: install spin
         run: |
-          python -c "
-          import pathlib, re, sys
-          home = re.compile(r'/(home|Users)/[A-Za-z0-9._-]+')
-          mail = re.compile(r'[A-Za-z0-9._%+-]+@(gmail|outlook|yahoo|hotmail)[.][a-z]+', re.I)
-          junk_names = {'.DS_Store', 'Thumbs.db'}
-          bad = []
-          for p in pathlib.Path('.').rglob('*'):
-              if '.git' in p.parts:
-                  continue
-              if p.name in junk_names:
-                  bad.append('junk: ' + str(p))
-                  continue
-              if not p.is_file() or p.suffix not in {'.py', '.md', '.toml', '.yml', '.yaml'}:
-                  continue
-              text = p.read_text(encoding='utf-8', errors='replace')
-              if home.search(text):
-                  bad.append('home path: ' + str(p))
-              if mail.search(text):
-                  bad.append('personal email: ' + str(p))
-          if bad:
-              print('Hygiene findings:', bad)
-              sys.exit(1)
-          print('Hygiene check passed')
-          "
-      - name: Check tracked files for committed build or cache output
-        run: |
-          if git ls-files | grep -E '(^|/)(__pycache__|dist|build|[^/]+[.]egg-info)/|[.]pyc$'; then
-            echo 'Committed build or cache output found'
-            exit 1
+          set -euo pipefail
+          # spin comes from the ubuntu archive. The runner image also lists
+          # packages.microsoft.com, and a 403 from that unrelated source makes
+          # apt-get update exit 100. Drop it, and retry the update once.
+          if ! sudo apt-get update; then
+            grep -rl 'packages\.microsoft\.com' /etc/apt/sources.list.d/ 2>/dev/null \
+              | xargs -r sudo rm -f || true
+            sudo apt-get update
           fi
+          sudo apt-get install -y spin gcc
+      - name: SPIN protocol models
+        run: |
+          set -euo pipefail
+          test -f verify/spin/run.sh
+          bash verify/spin/run.sh
+      - name: code-to-protocol conformance tests
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pytest -n 2 \
+            tests/test_budget_ledger.py \
+            tests/test_promotion_protocol.py \
+            tests/test_concurrency_stress.py \
+            tests/test_judges.py \
+            tests/test_artifacts.py \
+            tests/test_daemon.py
+      - name: conformance tests with HC_STRICT_PROTOCOL=1
+        env:
+          HC_STRICT_PROTOCOL: "1"
+        run: |
+          set -euo pipefail
+          pytest -n 2 \
+            tests/test_budget_ledger.py \
+            tests/test_promotion_protocol.py \
+            tests/test_concurrency_stress.py
 
   ci_gate:
     name: ci_gate
-    needs: [pytest, package, hygiene]
+    needs: [pytest, package, hygiene, hidden_code, pack, pr_text, codeql, protocol_select, protocol_conformance]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -138,7 +276,9 @@ jobs:
           needs = json.loads(os.environ['NEEDS'])
           for name, info in sorted(needs.items()):
               print(name + ': ' + info['result'])
-          failed = [n for n, i in needs.items() if i['result'] != 'success']
+          # A job skipped by its own if: (pr_text off pull requests) passes;
+          # a failed or cancelled job is red.
+          failed = [n for n, i in needs.items() if i['result'] not in ('success', 'skipped')]
           if failed:
               print('ci_gate failed:', failed)
               sys.exit(1)
