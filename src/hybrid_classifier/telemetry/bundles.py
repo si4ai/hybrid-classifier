@@ -198,7 +198,13 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
             raise FileNotFoundError(f"collate input not found: {file_path}")
         if file_path.suffix == ".jsonl":
             rows = read_strict_jsonl(file_path)
-            for row in rows:
+            for line_number, row in enumerate(rows, start=1):
+                if "envelope" in row and not isinstance(row["envelope"], dict):
+                    raise CorruptAuditLineError(
+                        file_path,
+                        line_number,
+                        "audit line envelope must be a JSON object",
+                    )
                 records.append(row)
                 env_id = str(row.get("env_id") or row.get("envelope", {}).get("env_id") or "env-default")
                 entry = by_env.setdefault(env_id, {"records": 0, "bundles": 0})
