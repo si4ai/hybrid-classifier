@@ -15,6 +15,7 @@ from urllib import request as urlrequest
 
 from hybrid_classifier.daemon import protocol as wire
 from hybrid_classifier.models import Item
+from hybrid_classifier.tasks import default_registry
 
 
 class DaemonClientError(RuntimeError):
@@ -124,7 +125,7 @@ class DaemonClient:
         )
         body = self._call("POST", wire.PATH_CLASSIFY, payload)
         return [
-            p if p.get("task") == "estimator" else _prediction_from_dict(p)
+            default_registry().task_of_wire(p).prediction_from_wire(p)
             for p in body.get("predictions", [])
         ]
 

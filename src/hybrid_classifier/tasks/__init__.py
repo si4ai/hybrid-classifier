@@ -1,0 +1,25 @@
+"""task strategies and the default TaskRegistry."""
+
+from hybrid_classifier.tasks.base import JudgeContract, TaskStrategy
+from hybrid_classifier.tasks.classifier_task import ClassifierTask
+from hybrid_classifier.tasks.estimator_task import EstimatorTask
+from hybrid_classifier.tasks.registry import TaskRegistry, default_registry
+
+default_registry().register(ClassifierTask())
+default_registry().register(EstimatorTask())
+
+
+def strategy_for(task: str) -> TaskStrategy:
+    """resolve a task name or alias in the default registry."""
+    return default_registry().get(task)
+
+
+__all__ = [
+    "ClassifierTask",
+    "EstimatorTask",
+    "JudgeContract",
+    "TaskRegistry",
+    "TaskStrategy",
+    "default_registry",
+    "strategy_for",
+]
