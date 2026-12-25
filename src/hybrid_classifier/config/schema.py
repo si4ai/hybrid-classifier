@@ -120,6 +120,10 @@ class ClassifierConfig:
     estimator: EstimatorModelConfig = field(default_factory=EstimatorModelConfig)
     estimator_profiles: dict[str, EstimatorProfile] = field(default_factory=dict)
     buckets: BucketSpec | None = None
+    # cascade only: None infers the delimiter from labels ("/" default, ":" when labels use it).
+    cascade_delimiter: str | None = None
+    # cascade only: None turns the stage 1 top-2 coarse fallback on for the recall preset only.
+    cascade_top2_fallback: bool | None = None
 
     @property
     def is_estimator(self) -> bool:
