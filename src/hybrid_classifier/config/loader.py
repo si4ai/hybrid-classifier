@@ -220,6 +220,14 @@ def _parse_classifier(
         estimator=estimator,
         estimator_profiles=estimator_profiles,
         buckets=buckets,
+        cascade_delimiter=(
+            None if table.get("cascade_delimiter") is None else str(table["cascade_delimiter"])
+        ),
+        cascade_top2_fallback=(
+            None
+            if table.get("cascade_top2_fallback") is None
+            else bool(table["cascade_top2_fallback"])
+        ),
     )
 
 
