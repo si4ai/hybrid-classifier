@@ -22,6 +22,7 @@ from hybrid_classifier.features.adapter import (
     FeatureAdapter,
     TextFeatureAdapter,
 )
+from hybrid_classifier.features.packs import default_signal_pack_registry
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
 from hybrid_classifier.judge.ledger import SqliteBudgetLedger
 from hybrid_classifier.judges.cli_stdio import CliStdioJudge
@@ -73,6 +74,12 @@ def _build_feature_adapter(cfg: FeatureAdapterConfig) -> FeatureAdapter:
             include_text=cfg.include_text,
             signal_prefix=cfg.signal_prefix,
         )
+    packs = default_signal_pack_registry()
+    if packs.has(cfg.type):
+        kwargs: dict[str, Any] = {"include_text": cfg.include_text}
+        if cfg.signal_prefix != "sig":
+            kwargs["signal_prefix"] = cfg.signal_prefix
+        return packs.create(cfg.type, **kwargs)
     raise ValueError(f"Unsupported feature adapter type: {cfg.type!r}")
 
 

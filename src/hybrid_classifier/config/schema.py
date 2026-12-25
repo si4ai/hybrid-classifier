@@ -13,6 +13,7 @@ from hybrid_classifier.estimators.policy import (
     EstimatorProfile,
 )
 from hybrid_classifier.estimators.ridge import ESTIMATOR_HEAD_TYPES
+from hybrid_classifier.features.packs import default_signal_pack_registry
 from hybrid_classifier.models import (
     EscalationMode,
     GrayFallback,
@@ -161,7 +162,7 @@ class ClassifierConfig:
                 )
         if self.encoder.dims <= 0:
             raise ValueError(f"Classifier {self.name!r} encoder.dims must be positive")
-        if self.features.type not in {"text", "dict_signals"}:
+        if self.features.type not in {"text", "dict_signals"} and not default_signal_pack_registry().has(self.features.type):
             raise ValueError(
                 f"Classifier {self.name!r} unsupported features.type: {self.features.type!r}"
             )
@@ -217,7 +218,7 @@ class ClassifierConfig:
                 )
         if self.encoder.dims <= 0:
             raise ValueError(f"estimator {self.name!r} encoder.dims must be positive")
-        if self.features.type not in {"text", "dict_signals"}:
+        if self.features.type not in {"text", "dict_signals"} and not default_signal_pack_registry().has(self.features.type):
             raise ValueError(
                 f"estimator {self.name!r} unsupported features.type: {self.features.type!r}"
             )
