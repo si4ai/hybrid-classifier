@@ -17,12 +17,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The whole ci.yml at this ref first (pytest matrix, package, hygiene);
-  # ci_gate must be green before anything is built for PyPI. ci.yml grants
-  # only contents: read, so the call needs no wider scope.
+  # The whole ci.yml at this ref first (pytest matrix, package, hygiene,
+  # hidden_code, pack, pr_text, codeql); ci_gate must be green before
+  # anything is built for PyPI.
   ci:
+    # A called workflow cannot ask for more than this. ci.yml runs the shared
+    # pr_text and codeql workflows as jobs, and GitHub fails the whole run at
+    # startup, before any job, when a nested job asks for a scope that is not
+    # granted here, even for a job that is skipped.
     permissions:
       contents: read
+      issues: read
+      pull-requests: read
+      security-events: write
     uses: ./.github/workflows/ci.yml
 
   build:
