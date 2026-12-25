@@ -38,6 +38,20 @@ def _reject_unsupported_search_task(cls_cfg: Any) -> None:
 
 def cmd_search(args: argparse.Namespace) -> int:
     """run parallel recipe search and emit JSON report (plus optional env-stamped bundle)."""
+    from hybrid_classifier.dashboard.recorder import journal_run, state_dir_of
+
+    state_dir = state_dir_of(args.config)
+    if state_dir is None:
+        return _cmd_search_inner(args, None)
+    with journal_run(state_dir, kind="search", classifier=args.classifier) as journal:
+        code = _cmd_search_inner(args, journal)
+        if journal is not None:
+            journal.status = "completed" if code == 0 else "failed"
+            journal.update(exit_code=code)
+        return code
+
+
+def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
 
     try:
         cfg = load_config(args.config)
@@ -101,18 +115,28 @@ def cmd_search(args: argparse.Namespace) -> int:
             out_bundle=args.out_bundle,
         )
     except (ValueError, KeyError, FileNotFoundError) as exc:
-        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        from hybrid_classifier.cli import usage as cli_usage
+        from hybrid_classifier.cli.usage import emit_error
+
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
 
+    if journal is not None:
+        from hybrid_classifier.dashboard.recorder import summarize_search_report
+
+        try:
+            journal.update(**summarize_search_report(report.to_dict()))
+        except Exception:
+            pass
     print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     if report.total_trials > 0 and report.completed_trials == 0:
         errors = sorted({str(t.error) for t in report.trials if t.error})
-        print(
-            json.dumps(
-                {"error": "all search trials failed", "failed_trials": report.failed_trials, "trial_errors": errors},
-                sort_keys=True,
-            ),
-            file=sys.stderr,
+        from hybrid_classifier.cli import usage as cli_usage
+        from hybrid_classifier.cli.usage import emit_error
+
+        emit_error(
+            {"error": "all search trials failed", "failed_trials": report.failed_trials, "trial_errors": errors},
+            cli_usage.CURRENT_ARGV,
         )
         return 2
     return 0

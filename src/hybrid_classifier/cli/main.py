@@ -10,6 +10,8 @@ import sys
 from typing import Any, Sequence
 
 from hybrid_classifier import __version__
+from hybrid_classifier.cli import usage as cli_usage
+from hybrid_classifier.cli.usage import SelfDescribingParser, apply_guides, emit_error
 from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.models import Item
 from hybrid_classifier.monitor.system_monitor import SystemResourceMonitor
@@ -60,7 +62,7 @@ def _cmd_validate_config(args: argparse.Namespace) -> int:
     try:
         cfg = load_config(args.config)
     except ValueError as exc:
-        print(json.dumps({"valid": False, "error": str(exc)}, sort_keys=True), file=sys.stderr)
+        emit_error({"valid": False, "error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
     payload = {
         "valid": True,
@@ -115,7 +117,42 @@ def _strategy_for(catalog: ClassifierCatalog, name: str) -> Any:
     return registry.get(task)
 
 
+def _journaled(args: argparse.Namespace, kind: str, inner: Any) -> int:
+    """run a training command and journal its outcome for the hc serve dashboard."""
+    from hybrid_classifier.dashboard.recorder import journal_run, state_dir_of
+
+    state_dir = state_dir_of(args.config)
+    if state_dir is None:
+        return int(inner(args))
+    with journal_run(state_dir, kind=kind, classifier=args.classifier) as journal:
+        code = int(inner(args))
+        if journal is not None:
+            journal.status = "completed" if code == 0 else "failed"
+            journal.update(exit_code=code, **_JOURNAL_DETAILS.pop(id(args), {}))
+        return code
+
+
+_JOURNAL_DETAILS: dict[int, dict[str, Any]] = {}
+
+
+def _note_loop_journal(args: argparse.Namespace, result: Any) -> None:
+    from hybrid_classifier.dashboard.recorder import summarize_loop_result
+
+    try:
+        _note_journal(args, **summarize_loop_result(result.to_dict()))
+    except Exception:
+        pass
+
+
+def _note_journal(args: argparse.Namespace, **details: Any) -> None:
+    _JOURNAL_DETAILS[id(args)] = {**_JOURNAL_DETAILS.get(id(args), {}), **details}
+
+
 def _cmd_train(args: argparse.Namespace) -> int:
+    return _journaled(args, "train", _cmd_train_inner)
+
+
+def _cmd_train_inner(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
     strategy = _strategy_for(catalog, args.classifier)
@@ -125,8 +162,9 @@ def _cmd_train(args: argparse.Namespace) -> int:
             items, targets = _load_jsonl_targets(args.input, target)
             version = catalog.train_estimator(args.classifier, items, targets)
         except (ValueError, KeyError) as exc:
-            print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+            emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
             return 2
+        _note_journal(args, candidate_version=version, train_items=len(items), task=strategy.name)
         print(
             json.dumps(
                 {
@@ -147,6 +185,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
         gold,
         calibrate_bands=bool(args.calibrate_bands),
     )
+    _note_journal(args, candidate_version=version, train_items=len(items))
     print(
         json.dumps(
             {
@@ -198,18 +237,16 @@ def _reject_pair_flags_for_other_tasks(args: argparse.Namespace, cfg: Any) -> bo
     task = spec.task if registry.has(spec.task) else "classifier"
     if registry.get(task).name == "pairwise":
         return False
-    print(
-        json.dumps(
-            {
-                "error": (
-                    f"--left/--right are only supported for pairwise classifiers; "
-                    f"{args.classifier!r} is task {spec.task!r}"
-                ),
-                "task": spec.task,
-            },
-            sort_keys=True,
-        ),
-        file=sys.stderr,
+    emit_error(
+        {
+            "error": (
+                f"--left/--right are only supported for pairwise classifiers; "
+                f"{args.classifier!r} is task {spec.task!r}"
+            ),
+            "task": spec.task,
+            "valid_options": ["--text", "--input"],
+        },
+        cli_usage.CURRENT_ARGV,
     )
     return True
 
@@ -244,7 +281,8 @@ def _cmd_predict(args: argparse.Namespace) -> int:
     elif args.input is not None:
         items, _ = _load_jsonl_items(args.input)
     else:
-        raise SystemExit("predict requires --text, --left/--right, or --input")
+        emit_error({"error": "predict requires --text, --left/--right, or --input"}, cli_usage.CURRENT_ARGV)
+        return 2
 
     profiles = tuple(args.profile) if args.profile else None
     try:
@@ -255,11 +293,11 @@ def _cmd_predict(args: argparse.Namespace) -> int:
             allow_judge=not args.no_judge,
         )
     except (ManifestHashMismatchError, UnrecordedJudgeCallError) as exc:
-        print(json.dumps({"error": str(exc), "code": exc.kind}, sort_keys=True), file=sys.stderr)
+        emit_error({"error": str(exc), "code": exc.kind}, cli_usage.CURRENT_ARGV)
         return 2
     except (RuntimeError, ValueError, KeyError) as exc:
         if _strategy_for(catalog, args.classifier).cli_catches_predict_errors:
-            print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+            emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
             return 2
         raise
     if preds:
@@ -286,7 +324,8 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
     from hybrid_classifier.daemon.client import DaemonClient, DaemonClientError
 
     if args.threshold_low is not None or args.threshold_high is not None:
-        raise SystemExit("--threshold-low/--threshold-high are not supported with --daemon-url")
+        emit_error({"error": "--threshold-low/--threshold-high are not supported with --daemon-url"}, cli_usage.CURRENT_ARGV)
+        return 2
     if _reject_pair_flags_for_other_tasks(args, load_config(args.config)):
         return 2
     if getattr(args, "left", None) is not None and getattr(args, "right", None) is not None:
@@ -302,7 +341,8 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
     elif args.input is not None:
         items, _ = _load_jsonl_items(args.input)
     else:
-        raise SystemExit("classify requires --text, --left/--right, or --input")
+        emit_error({"error": "classify requires --text, --left/--right, or --input"}, cli_usage.CURRENT_ARGV)
+        return 2
     profiles = tuple(args.profile) if args.profile else None
     client = DaemonClient(daemon_url)
     try:
@@ -313,7 +353,7 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
             allow_judge=not args.no_judge,
         )
     except DaemonClientError as exc:
-        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 1
     if preds and isinstance(preds[0], dict):
         print(json.dumps(preds, indent=2, sort_keys=True))
@@ -339,24 +379,18 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         server = build_server(catalog, host=args.host, port=args.port)
     except OSError as exc:
         reason = exc.strerror or str(exc)
-        print(
-            json.dumps(
-                {"error": f"cannot bind hc serve to {args.host}:{args.port}: {reason}"},
-                sort_keys=True,
-            ),
-            file=sys.stderr,
+        emit_error(
+            {"error": f"cannot bind hc serve to {args.host}:{args.port}: {reason}"},
+            cli_usage.CURRENT_ARGV,
         )
         return 2
     except ManifestHashMismatchError as exc:
-        print(
-            json.dumps(
-                {
-                    "error": f"hc serve refused to start: artifact integrity check failed: {exc}",
-                    "code": exc.kind,
-                },
-                sort_keys=True,
-            ),
-            file=sys.stderr,
+        emit_error(
+            {
+                "error": f"hc serve refused to start: artifact integrity check failed: {exc}",
+                "code": exc.kind,
+            },
+            cli_usage.CURRENT_ARGV,
         )
         return 2
     server.service.start()
@@ -434,17 +468,21 @@ def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: arg
             task = catalog.task_of(args.classifier)
         except KeyError:
             task = None
-        print(json.dumps({"error": str(exc), "task": task}, sort_keys=True), file=sys.stderr)
+        emit_error({"error": str(exc), "task": task}, cli_usage.CURRENT_ARGV)
         raise _LoopBuildFailed from exc
 
 
 def _cmd_loop_run(args: argparse.Namespace) -> int:
+    return _journaled(args, "loop", _cmd_loop_run_inner)
+
+
+def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
     from hybrid_classifier.loop.curate import load_rows_jsonl
 
     try:
         cfg = load_config(args.config)
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
     catalog = ClassifierCatalog(cfg)
     rows = load_rows_jsonl(args.input)
@@ -460,16 +498,18 @@ def _cmd_loop_run(args: argparse.Namespace) -> int:
         try:
             est_result = est_loop.run(rows, heldout)
         except (ValueError, StaleBaselineError, ManifestHashMismatchError) as exc:
-            print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+            emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
             return 2
+        _note_loop_journal(args, est_result)
         print(json.dumps(est_result.to_dict(), indent=2, sort_keys=True))
         return 0
     pipeline = loop
     try:
         result = pipeline.run(rows, heldout)
     except (ValueError, StaleBaselineError, ManifestHashMismatchError) as exc:
-        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
+    _note_loop_journal(args, result)
     print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     if is_strict_protocol() and result.protocol_violations:
         return 2
@@ -489,7 +529,7 @@ def _cmd_loop_rollback(args: argparse.Namespace) -> int:
     try:
         target = pipeline.rollback(args.to_version)
     except (RuntimeError, ValueError, FileNotFoundError, ManifestHashMismatchError) as exc:
-        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
     print(
         json.dumps(
@@ -527,7 +567,7 @@ def _cmd_collate(args: argparse.Namespace) -> int:
     try:
         merged = collate_inputs(args.input)
     except (CorruptAuditLineError, FileNotFoundError) as exc:
-        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
     serialized = json.dumps(merged, indent=2, sort_keys=True) + "\n"
     if args.output:
@@ -563,10 +603,10 @@ def _cmd_eval(args: argparse.Namespace) -> int:
                 args.classifier, items, targets, profiles=profiles
             )
         except (ManifestHashMismatchError,) as exc:
-            print(json.dumps({"error": str(exc), "code": exc.kind}, sort_keys=True), file=sys.stderr)
+            emit_error({"error": str(exc), "code": exc.kind}, cli_usage.CURRENT_ARGV)
             return 2
         except (RuntimeError, ValueError, KeyError) as exc:
-            print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+            emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
             return 2
         print(
             json.dumps(
@@ -620,7 +660,7 @@ def _add_predict_args(p: argparse.ArgumentParser, *, daemon: bool) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = SelfDescribingParser(
         prog="hc",
         description="Pre-LLM hybrid classifier with multi-classifier and multi-profile support.",
     )
@@ -767,11 +807,13 @@ def build_parser() -> argparse.ArgumentParser:
     from hybrid_classifier.search.cli import register_search_subcommand
 
     register_search_subcommand(sub)
+    apply_guides(parser)
 
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    cli_usage.CURRENT_ARGV[:] = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
@@ -780,7 +822,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # boundary: a config or input validation error a command did not report itself
         # (for example an invalid pairwise config on train, eval, predict, or list)
         # exits 2 with a JSON error instead of a traceback.
-        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
     except KeyError as exc:
         message = str(exc.args[0]) if exc.args else str(exc)
@@ -788,12 +830,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         folded = message.casefold()
         if not (folded.startswith("unknown classifier") or folded.startswith("unknown profile")):
             raise
-        print(json.dumps({"error": message}, sort_keys=True), file=sys.stderr)
+        emit_error({"error": message}, cli_usage.CURRENT_ARGV)
         return 2
     except FileNotFoundError as exc:
         # a missing input, config, or other file named on the command line
-        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
+    except json.JSONDecodeError as exc:
+        # a JSONL input or bundle that is not valid JSON
+        emit_error({"error": f"invalid JSON input: {exc}", "kind": "input"}, cli_usage.CURRENT_ARGV)
+        return 2
+    except OverflowError as exc:
+        # for example hc serve --port outside 0-65535
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
+        return 2
+    except SystemExit as exc:
+        if isinstance(exc.code, str):
+            emit_error({"error": exc.code, "kind": "usage"}, cli_usage.CURRENT_ARGV)
+            return 2
+        raise
 
 
 if __name__ == "__main__":  # pragma: no cover

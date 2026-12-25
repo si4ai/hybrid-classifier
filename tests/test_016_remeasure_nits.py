@@ -230,5 +230,7 @@ def test_unknown_classifier_exits_2_with_json_error(
     rc = cli_main(["train", "--config", str(cfg), "--classifier", "nope", "--input", str(pairs)])
     captured = capsys.readouterr()
     assert rc == 2
-    assert json.loads(captured.err) == {"error": "unknown classifier 'nope'"}
+    err = json.loads(captured.err)
+    assert err["error"] == "unknown classifier 'nope'"
+    assert "dup_check" in err["valid_options"]
     assert "most recent call last" not in captured.err
