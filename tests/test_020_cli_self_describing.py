@@ -27,6 +27,7 @@ COMMANDS = [
     ["budget", "status"],
     ["collate"],
     ["search"],
+    ["mcp"],
 ]
 
 
