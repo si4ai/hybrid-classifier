@@ -369,6 +369,13 @@ def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: arg
         }
     elif getattr(args, "loop_command", None) == "run":
         options = {"heldout_fraction": args.heldout_fraction, "seed": args.seed}
+    miner_logs = getattr(args, "miner_log", None) or []
+    if miner_logs and not _strategy_for(catalog, args.classifier).uses_numeric_target():
+        from hybrid_classifier.miners import EscalationLogMiner
+
+        options["miners"] = [
+            EscalationLogMiner(miner_logs, classifier=args.classifier, require_verdict=True)
+        ]
     try:
         return build_loop(catalog, args.classifier, **options)
     except ValueError as exc:
@@ -650,6 +657,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--heldout-fraction", type=float, default=0.25, help="Held-out fraction for group split."
     )
     p_run.add_argument("--seed", type=int, default=0, help="Deterministic split seed.")
+    p_run.add_argument(
+        "--miner-log",
+        action="append",
+        default=[],
+        help="Optional escalation JSONL log path to mine judge-verified rows into stage 1 (repeatable).",
+    )
     p_run.set_defaults(func=_cmd_loop_run)
 
     p_rb = loop_sub.add_parser("rollback", help="Roll back to the previously promoted version.")
