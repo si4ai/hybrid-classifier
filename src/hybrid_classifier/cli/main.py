@@ -70,9 +70,58 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_jsonl_targets(path: str | Path, target: str) -> tuple[list[Item], list[float]]:
+    from hybrid_classifier.estimators.handle import target_from_record
+
+    items: list[Item] = []
+    targets: list[float] = []
+    for idx, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
+        line = line.strip()
+        if not line:
+            continue
+        row = json.loads(line)
+        items.append(
+            Item(
+                id=str(row.get("id", f"row-{idx}")),
+                text=str(row["text"]),
+                metadata=dict(row.get("metadata", {})),
+            )
+        )
+        targets.append(target_from_record(row, target, idx))
+    return items, targets
+
+
+def _is_estimator(catalog: ClassifierCatalog, name: str) -> bool:
+    try:
+        return catalog.task_of(name) == "estimator"
+    except KeyError:
+        return False
+
+
 def _cmd_train(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
+    if _is_estimator(catalog, args.classifier):
+        target = cfg.classifiers[args.classifier].target
+        try:
+            items, targets = _load_jsonl_targets(args.input, target)
+            version = catalog.train_estimator(args.classifier, items, targets)
+        except (ValueError, KeyError) as exc:
+            print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+            return 2
+        print(
+            json.dumps(
+                {
+                    "task": "estimator",
+                    "classifier": args.classifier,
+                    "version": version,
+                    "train_items": len(items),
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
     items, gold = _load_jsonl_items(args.input)
     version = catalog.train(
         args.classifier,
@@ -151,6 +200,15 @@ def _cmd_predict(args: argparse.Namespace) -> int:
     except (ManifestHashMismatchError, UnrecordedJudgeCallError) as exc:
         print(json.dumps({"error": str(exc), "code": exc.kind}, sort_keys=True), file=sys.stderr)
         return 2
+    except (RuntimeError, ValueError, KeyError) as exc:
+        if _is_estimator(catalog, args.classifier):
+            print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+            return 2
+        raise
+    if preds and getattr(preds[0], "task", "classifier") == "estimator":
+        out_est = [p.to_dict() for p in preds]  # type: ignore[attr-defined]
+        print(json.dumps(out_est, indent=2, sort_keys=True))
+        return 0
     out = _prediction_rows(preds)
     print(json.dumps(out, indent=2, sort_keys=True))
     if is_strict_protocol() and catalog.violations.total() > 0:
@@ -181,6 +239,9 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
     except DaemonClientError as exc:
         print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
         return 1
+    if preds and isinstance(preds[0], dict):
+        print(json.dumps(preds, indent=2, sort_keys=True))
+        return 0
     print(json.dumps(_prediction_rows(preds), indent=2, sort_keys=True))
     return 0
 
@@ -197,6 +258,18 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         print(
             json.dumps(
                 {"error": f"cannot bind hc serve to {args.host}:{args.port}: {reason}"},
+                sort_keys=True,
+            ),
+            file=sys.stderr,
+        )
+        return 2
+    except ManifestHashMismatchError as exc:
+        print(
+            json.dumps(
+                {
+                    "error": f"hc serve refused to start: artifact integrity check failed: {exc}",
+                    "code": exc.kind,
+                },
                 sort_keys=True,
             ),
             file=sys.stderr,
@@ -234,6 +307,22 @@ def _cmd_loop_run(args: argparse.Namespace) -> int:
     catalog = ClassifierCatalog(cfg)
     rows = load_rows_jsonl(args.input)
     heldout = load_rows_jsonl(args.heldout) if args.heldout else None
+    if _is_estimator(catalog, args.classifier):
+        from hybrid_classifier.estimators.loop import EstimatorLoop
+
+        est_loop = EstimatorLoop(
+            catalog,
+            args.classifier,
+            heldout_fraction=args.heldout_fraction,
+            seed=args.seed,
+        )
+        try:
+            est_result = est_loop.run(rows, heldout)
+        except (ValueError, StaleBaselineError, ManifestHashMismatchError) as exc:
+            print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+            return 2
+        print(json.dumps(est_result.to_dict(), indent=2, sort_keys=True))
+        return 0
     pipeline = LoopPipeline(
         catalog,
         args.classifier,
@@ -257,7 +346,12 @@ def _cmd_loop_rollback(args: argparse.Namespace) -> int:
 
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
-    pipeline = LoopPipeline(catalog, args.classifier)
+    if _is_estimator(catalog, args.classifier):
+        from hybrid_classifier.estimators.loop import EstimatorLoop
+
+        pipeline: Any = EstimatorLoop(catalog, args.classifier)
+    else:
+        pipeline = LoopPipeline(catalog, args.classifier)
     try:
         target = pipeline.rollback(args.to_version)
     except (RuntimeError, ValueError, FileNotFoundError, ManifestHashMismatchError) as exc:
@@ -326,8 +420,29 @@ def _cmd_collate(args: argparse.Namespace) -> int:
 def _cmd_eval(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
-    items, gold = _load_jsonl_items(args.input)
     profiles = tuple(args.profile) if args.profile else None
+    if _is_estimator(catalog, args.classifier):
+        target = cfg.classifiers[args.classifier].target
+        try:
+            items, targets = _load_jsonl_targets(args.input, target)
+            est_metrics = catalog.evaluate_estimator(
+                args.classifier, items, targets, profiles=profiles
+            )
+        except (ManifestHashMismatchError,) as exc:
+            print(json.dumps({"error": str(exc), "code": exc.kind}, sort_keys=True), file=sys.stderr)
+            return 2
+        except (RuntimeError, ValueError, KeyError) as exc:
+            print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+            return 2
+        print(
+            json.dumps(
+                {pname: m.to_dict() for pname, m in est_metrics.items()},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
+    items, gold = _load_jsonl_items(args.input)
     metrics = catalog.evaluate(args.classifier, items, gold, profiles=profiles)
     print(
         json.dumps(
