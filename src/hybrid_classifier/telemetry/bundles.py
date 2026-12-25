@@ -191,14 +191,20 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
         else:
             _add(p)
 
-    seen_runs: set[tuple[str, str]] = set()
+    seen_runs: set[tuple[str, ...]] = set()
 
     for file_path in expanded:
         if not file_path.exists():
             raise FileNotFoundError(f"collate input not found: {file_path}")
         if file_path.suffix == ".jsonl":
             rows = read_strict_jsonl(file_path)
-            for row in rows:
+            for line_number, row in enumerate(rows, start=1):
+                if "envelope" in row and not isinstance(row["envelope"], dict):
+                    raise CorruptAuditLineError(
+                        file_path,
+                        line_number,
+                        "audit line envelope must be a JSON object",
+                    )
                 records.append(row)
                 env_id = str(row.get("env_id") or row.get("envelope", {}).get("env_id") or "env-default")
                 entry = by_env.setdefault(env_id, {"records": 0, "bundles": 0})
@@ -217,12 +223,31 @@ def collate_inputs(paths: Sequence[str | Path]) -> dict[str, Any]:
             if not isinstance(bundle, dict) or "envelope" not in bundle:
                 raise CorruptAuditLineError(file_path, 1, "bundle JSON must contain an envelope object")
             env_peek = bundle["envelope"]
-            if isinstance(env_peek, dict) and env_peek.get("run_id"):
+            if not isinstance(env_peek, dict):
+                raise CorruptAuditLineError(file_path, 1, "bundle JSON must contain an envelope object")
+            # run_id is normalized before keying: surrounding whitespace is ignored, and a
+            # missing, null, empty, or whitespace-only run_id all mean the bundle is runless.
+            run_id = str(env_peek.get("run_id") or "").strip()
+            if run_id:
                 # copies of one bundle (same env_id and run_id) under different paths count once.
-                run_key = (str(env_peek.get("env_id", "env-default")), str(env_peek["run_id"]))
-                if run_key in seen_runs:
-                    continue
-                seen_runs.add(run_key)
+                run_key: tuple[str, ...] = ("run", str(env_peek.get("env_id", "env-default")), run_id)
+            else:
+                # a runless bundle is keyed by a content fingerprint of its canonical JSON
+                # with the runless run_id dropped, so copies count once whether run_id is
+                # missing, null, empty, or whitespace-only, while distinct runless bundles
+                # are kept. two separately written runless bundles with identical content
+                # are indistinguishable from copies and also count once.
+                canonical_bundle = dict(bundle)
+                canonical_bundle["envelope"] = {
+                    k: v for k, v in env_peek.items() if k != "run_id"
+                }
+                canonical = json.dumps(
+                    canonical_bundle, sort_keys=True, separators=(",", ":"), default=str
+                )
+                run_key = ("content", hashlib.sha256(canonical.encode("utf-8")).hexdigest())
+            if run_key in seen_runs:
+                continue
+            seen_runs.add(run_key)
             bundles.append(bundle)
             env = bundle["envelope"]
             env_id = str(env.get("env_id", "env-default"))

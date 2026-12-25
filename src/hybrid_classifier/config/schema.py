@@ -168,6 +168,10 @@ class ClassifierConfig:
                     f"classifier {self.name!r} unknown miner type {miner.type!r}; "
                     f"choose one of {list(miners.names())}"
                 )
+            if not str(miner.path or "").strip():
+                raise ValueError(
+                    f"classifier {self.name!r} miner {miner.type!r} requires a path"
+                )
         return
 
     def _validate_classifier(self) -> None:

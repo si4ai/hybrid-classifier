@@ -219,8 +219,9 @@ Docker and MCP stay tabled for 0.2.0+.
   confident errors and near-boundary items. Configured `[[classifiers.<name>.miners]]`
   entries, and CLI `--miner-log`, feed stage 1 curation. Mined rows whose `group` is already
   in the held-out split are skipped, so the leak check still holds. Unknown miner
-  types fail `hc validate-config`, a missing miner path fails `hc loop run` with
-  exit 2, and a relative configured miner path resolves against the config file
+  types fail `hc validate-config`, and a configured miner with a missing, empty,
+  or whitespace-only path fails `hc validate-config` (and `hc loop run`) with
+  exit 2 and a JSON error. A relative configured miner path resolves against the config file
   directory. `--miner-log` also feeds estimator loops, where mined rows are kept
   when they carry the numeric target.
 - **Parallel search (`hc search`) and cross-env `hc collate`:** `monte_carlo` or `halving`
@@ -229,7 +230,16 @@ Docker and MCP stay tabled for 0.2.0+.
   decision. `--out-bundle` writes an env-stamped trial bundle; `hc collate` merges bundles
   from several environments into one `search_summary`. A bundle passed twice, or a
   copy of the same bundle (same `env_id` and `run_id`) under another path, is counted
-  once. `hc search` supports the label-set tasks; `estimator` and `anomaly` are
+  once; surrounding whitespace in `run_id` is ignored, so `" run-1 "` matches
+  `"run-1"`. A bundle whose envelope `run_id` is missing, null, empty, or
+  whitespace-only is runless and is matched by a fingerprint of its canonical
+  content (with that runless `run_id` left out), so copies of the same runless
+  bundle count once whichever way the missing `run_id` was written. Because the
+  match is by content, two separately written runless bundles with identical
+  content are indistinguishable from copies and also count once; give each
+  distinct run a `run_id` when identical results from separate runs must be
+  counted separately.
+  `hc search` supports the label-set tasks; `estimator` and `anomaly` are
   rejected with exit 2, and a search whose trials all fail exits 2.
 - **Domain signal packs:** set `[classifiers.<name>.features] type` to `rco_graph`,
   `mill_event`, or `document_structure`. Each pack is a `FeatureAdapter` over ordinary

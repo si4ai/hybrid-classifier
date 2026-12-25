@@ -745,6 +745,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_col = sub.add_parser(
         "collate",
         help="Merge multi-environment run bundles and audit JSONL files (fails loudly on torn lines).",
+        description=(
+            "Merge multi-environment run bundles and audit JSONL files (fails loudly on torn "
+            "lines). Copies of one bundle (same env_id and run_id, ignoring surrounding "
+            "whitespace in run_id) count once. A bundle whose run_id is missing, null, empty, "
+            "or whitespace-only is runless and is matched by a fingerprint of its canonical "
+            "content, so copies count once; two separately written runless bundles with "
+            "identical content also count once. Give each distinct run a run_id when "
+            "identical results from separate runs must be counted separately."
+        ),
     )
     p_col.add_argument(
         "--input",
@@ -765,7 +774,26 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except ValueError as exc:
+        # boundary: a config or input validation error a command did not report itself
+        # (for example an invalid pairwise config on train, eval, predict, or list)
+        # exits 2 with a JSON error instead of a traceback.
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 2
+    except KeyError as exc:
+        message = str(exc.args[0]) if exc.args else str(exc)
+        # loop pipelines raise "Unknown classifier" (capital U), so match case-insensitively.
+        folded = message.casefold()
+        if not (folded.startswith("unknown classifier") or folded.startswith("unknown profile")):
+            raise
+        print(json.dumps({"error": message}, sort_keys=True), file=sys.stderr)
+        return 2
+    except FileNotFoundError as exc:
+        # a missing input, config, or other file named on the command line
+        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":  # pragma: no cover
