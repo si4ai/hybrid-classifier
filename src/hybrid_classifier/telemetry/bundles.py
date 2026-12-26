@@ -24,9 +24,17 @@ class CorruptAuditLineError(ValueError):
         super().__init__(f"corrupt JSONL line at {self.path}:{line_number}: {detail}")
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def fsync_directory(directory: Path) -> None:
     """fsync a directory descriptor so renames inside it are durable."""
 
+    if _is_windows():
+        # Windows cannot open a directory handle for fsync (PermissionError);
+        # file contents are still flushed by the per-file fsync before the rename.
+        return
     fd = os.open(str(directory), os.O_RDONLY)
     try:
         os.fsync(fd)
