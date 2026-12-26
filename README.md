@@ -576,3 +576,5 @@ continuous target instead of assigning labels. See `examples/hybrid-estimator.to
   configured task. `hc serve` serves estimators through `POST /classify`.
 - **Library:** `ClassifierCatalog.train_estimator`, `predict`, and
   `evaluate_estimator`.
+
+Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues
