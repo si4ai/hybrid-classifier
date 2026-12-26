@@ -9,12 +9,32 @@ import time
 from pathlib import Path
 from typing import Any, Protocol, Sequence, runtime_checkable
 
+from hybrid_classifier.calibration import (
+    BandCalibrator,
+    NoopCalibrator,
+    compute_calibration_metrics,
+    compute_oof_scores,
+    make_calibrator,
+)
+from hybrid_classifier.calibration.bands import apply_gray_controls
+from hybrid_classifier.config.presets import BUILTIN_PRESETS
 from hybrid_classifier.config.schema import ClassifierConfig
+from hybrid_classifier.encoders.finetune import (
+    FineTuneConfig,
+    FineTunedEncoder,
+    VALID_FINETUNE_STRATEGIES,
+)
 from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
 from hybrid_classifier.heads.prototype import PrototypeHead
 from hybrid_classifier.loop.curate import CuratedSplit, LabeledRow, adapt_rows
+from hybrid_classifier.loop.error_analysis import (
+    build_error_signature,
+    collect_top_misses,
+    strip_error_analysis_text,
+)
 from hybrid_classifier.loop.evaluate import gray_zone_rate
+from hybrid_classifier.loop.train import LinearLogisticTrainer, PrototypeTrainer, Trainer
 from hybrid_classifier.models import OperatingProfile, Prediction, ThresholdBand
 from hybrid_classifier.monitor.system_monitor import SystemResourceMonitor
 from hybrid_classifier.protocols import EncoderAdapter, HeadStrategy
@@ -105,6 +125,33 @@ def _build_encoder(spec: TrialSpec, default_cfg: ClassifierConfig) -> EncoderAda
             dtype=str(enc.get("dtype", default_cfg.encoder.dtype)),
             dims=dims,
         )
+    if enc_type == "finetuned" or enc_type in VALID_FINETUNE_STRATEGIES:
+        strategy = str(enc.get("strategy", default_cfg.encoder.strategy)) if enc_type == "finetuned" else enc_type
+        lora_targets = enc.get("lora_target_modules", default_cfg.encoder.lora_target_modules)
+        ft_cfg = FineTuneConfig(
+            strategy=strategy,
+            base_encoder=str(enc.get("base_encoder", default_cfg.encoder.base_encoder)),
+            model_name=str(enc.get("model_name", default_cfg.encoder.model_name)),
+            encoder_id=str(enc.get("encoder_id", default_cfg.encoder.encoder_id)),
+            revision=str(enc.get("revision", default_cfg.encoder.revision)),
+            device=str(enc.get("device", default_cfg.encoder.device)),
+            dtype=str(enc.get("dtype", default_cfg.encoder.dtype)),
+            dims=dims,
+            input_dims=int(hp.get("input_dims", enc.get("input_dims", default_cfg.encoder.input_dims))),
+            epochs=int(hp.get("finetune_epochs", enc.get("epochs", default_cfg.encoder.epochs))),
+            learning_rate=float(hp.get("finetune_lr", enc.get("learning_rate", default_cfg.encoder.learning_rate))),
+            l2=float(hp.get("finetune_l2", enc.get("l2", default_cfg.encoder.l2))),
+            margin=float(hp.get("margin", enc.get("margin", default_cfg.encoder.margin))),
+            pairs_per_example=int(hp.get("pairs_per_example", enc.get("pairs_per_example", default_cfg.encoder.pairs_per_example))),
+            lora_r=int(hp.get("lora_r", enc.get("lora_r", default_cfg.encoder.lora_r))),
+            lora_alpha=int(hp.get("lora_alpha", enc.get("lora_alpha", default_cfg.encoder.lora_alpha))),
+            lora_dropout=float(hp.get("lora_dropout", enc.get("lora_dropout", default_cfg.encoder.lora_dropout))),
+            lora_target_modules=tuple(str(m) for m in lora_targets),
+            batch_size=int(hp.get("batch_size", enc.get("batch_size", default_cfg.encoder.batch_size))),
+            seed=int(enc.get("seed", spec.seed)),
+            checkpoint_dir=str(enc.get("checkpoint_dir", default_cfg.encoder.checkpoint_dir)),
+        )
+        return FineTunedEncoder(ft_cfg)
     raise ValueError(f"unsupported search encoder type {enc_type!r}")
 
 
@@ -147,8 +194,72 @@ def _resolve_profiles(
     return profiles, profile_name
 
 
+def _tune_calibrated_profiles(
+    profiles: dict[str, OperatingProfile],
+    cal_scores: Sequence[dict[str, float]],
+    cal_gold: Sequence[Sequence[str]],
+    *,
+    fit_split: str,
+    skip_profile: str | None = None,
+) -> dict[str, OperatingProfile]:
+    """re-tune profile (low, high) bands on calibrated scores so posteriors stay aligned."""
+
+    source_prefix = f"calibrated:{fit_split}"
+    tuned: dict[str, OperatingProfile] = {}
+    for name, prof in profiles.items():
+        if skip_profile is not None and name == skip_profile:
+            tuned[name] = prof
+            continue
+        preset = BUILTIN_PRESETS.get(prof.preset, BUILTIN_PRESETS["balanced"])
+        band_cal = BandCalibrator(
+            precision_floor=preset.precision_floor if preset.precision_floor is not None else 0.45,
+            recall_floor=preset.recall_floor if preset.recall_floor is not None else 0.60,
+        )
+        band = band_cal.calibrate_band(cal_scores, cal_gold, prof, source_prefix=source_prefix)
+        band, class_bands = apply_gray_controls(
+            cal_scores,
+            cal_gold,
+            prof,
+            band,
+            band_cal,
+            source_prefix=source_prefix,
+        )
+        tuned[name] = replace(prof, default_band=band, class_bands=class_bands)
+    return tuned
+
+
+def _serialize_tuned_thresholds(
+    profiles: dict[str, OperatingProfile],
+) -> dict[str, dict[str, Any]]:
+    return {
+        name: {
+            "low": round(float(prof.default_band.low), 6),
+            "high": round(float(prof.default_band.high), 6),
+            "source": prof.default_band.source,
+        }
+        for name, prof in sorted(profiles.items())
+    }
+
+
+def _build_trainer_for_spec(spec: TrialSpec, default_cfg: ClassifierConfig) -> Trainer:
+    head = dict(spec.head)
+    hp = spec.hyperparams
+    head_type = str(head.get("type", default_cfg.head.type))
+    if head_type == "linear_logistic":
+        return LinearLogisticTrainer(
+            learning_rate=float(hp.get("learning_rate", head.get("learning_rate", default_cfg.head.learning_rate))),
+            epochs=int(hp.get("epochs", head.get("epochs", default_cfg.head.epochs))),
+            l2=float(hp.get("l2", head.get("l2", default_cfg.head.l2))),
+        )
+    if head_type == "prototype":
+        return PrototypeTrainer(
+            scale=float(hp.get("scale", head.get("scale", 4.0))),
+        )
+    raise ValueError(f"unsupported search head type {head_type!r}")
+
+
 class ClassifierTrialEvaluator:
-    """trains a candidate recipe on a train rung and evaluates on disjoint held-out rows."""
+    """trains a candidate recipe on train and evaluates on val (or held-out in 2-way mode)."""
 
     def __init__(
         self,
@@ -162,6 +273,10 @@ class ClassifierTrialEvaluator:
         confidence_level: float = 0.95,
         bootstrap_resamples: int = 500,
         primary_metric: str = "micro_f1",
+        calibration_method: str | None = None,
+        calibration_bins: int | None = None,
+        top_misses: int = 0,
+        target_profile: str | None = None,
     ) -> None:
         self.classifier_cfg = classifier_cfg
         self.split = split
@@ -172,37 +287,129 @@ class ClassifierTrialEvaluator:
         self.confidence_level = confidence_level
         self.bootstrap_resamples = bootstrap_resamples
         self.primary_metric = primary_metric
+        self.calibration_method = (
+            str(calibration_method)
+            if calibration_method is not None
+            else str(classifier_cfg.calibration.method)
+        )
+        # validate calibration method up front so invalid names fail cleanly.
+        make_calibrator(self.calibration_method)
+        self.calibration_bins = (
+            int(calibration_bins)
+            if calibration_bins is not None
+            else int(classifier_cfg.calibration.bins)
+        )
+        self.top_misses = max(0, int(top_misses))
+        if target_profile is not None and target_profile not in classifier_cfg.profiles:
+            raise ValueError(
+                f"unknown target profile {target_profile!r}; available: {sorted(classifier_cfg.profiles)}"
+            )
+        self.target_profile = target_profile
+        self.split_mode = "train_val_test" if split.has_val else "train_heldout"
         self._encoder_cache = EncoderCache(max_batch_size=64, embedding_cache=True)
         from hybrid_classifier.runtime.catalog import _build_feature_adapter
 
         self._feature_adapter = _build_feature_adapter(classifier_cfg.features)
         # adapt once per evaluator so every trial encodes the same text hc predict serves.
         self._adapted_train = adapt_rows(self._feature_adapter, split.train)
+        self._adapted_val = adapt_rows(self._feature_adapter, split.val) if split.has_val else []
         self._adapted_heldout = adapt_rows(self._feature_adapter, split.heldout)
+        self._raw_val = list(split.val) if split.has_val else []
+        self._raw_heldout = list(split.heldout)
 
-    def evaluate(self, spec: TrialSpec) -> TrialResult:
+    def _fit_candidate(
+        self,
+        spec: TrialSpec,
+    ) -> tuple[EncoderKey, HeadStrategy, dict[str, OperatingProfile], str, Any, str]:
         train_rows = _subsample_rows(self._adapted_train, spec.data_fraction, spec.seed)
-        heldout_rows = list(self._adapted_heldout)
-
         encoder = _build_encoder(spec, self.classifier_cfg)
         head = _build_head(spec, self.classifier_cfg)
         profiles, profile_name = _resolve_profiles(spec, self.classifier_cfg)
 
         cache = self._encoder_cache
-        enc_key: EncoderKey = (
-            f"{encoder.encoder_id}:{encoder.dims}",
-            encoder.revision,
-            encoder.device,
-            encoder.dtype,
-        )
+        if isinstance(encoder, FineTunedEncoder):
+            encoder.fit(
+                [r.item.text for r in train_rows],
+                [list(r.labels) for r in train_rows],
+                self.classifier_cfg.labels,
+            )
+            enc_key: EncoderKey = (
+                f"{encoder.encoder_id}:{encoder.dims}:{spec.trial_id}",
+                encoder.revision,
+                encoder.device,
+                encoder.dtype,
+            )
+        else:
+            enc_key = (
+                f"{encoder.encoder_id}:{encoder.dims}",
+                encoder.revision,
+                encoder.device,
+                encoder.dtype,
+            )
         cache.acquire(enc_key, lambda: encoder)
 
         train_vecs = cache.encode_items(enc_key, [r.item for r in train_rows])
-        head.fit(
-            train_vecs,
-            [list(r.labels) for r in train_rows],
-            self.classifier_cfg.labels,
+        train_gold = [list(r.labels) for r in train_rows]
+        head.fit(train_vecs, train_gold, self.classifier_cfg.labels)
+
+        calibrator = make_calibrator(self.calibration_method)
+        fit_split = "none"
+        cal_fit_raw: list[dict[str, float]] = []
+        cal_fit_gold: list[list[str]] = []
+        if self.calibration_method != "none":
+            if self.split.has_val:
+                val_vecs = cache.encode_items(enc_key, [r.item for r in self._adapted_val])
+                val_raw = head.predict_scores(val_vecs)
+                val_gold = [list(r.labels) for r in self._adapted_val]
+                calibrator.fit(val_raw, val_gold)
+                fit_split = "val"
+                cal_fit_raw = val_raw
+                cal_fit_gold = val_gold
+            else:
+                trainer = _build_trainer_for_spec(spec, self.classifier_cfg)
+                oof_scores, folds_used = compute_oof_scores(
+                    train_vecs,
+                    train_gold,
+                    self.classifier_cfg.labels,
+                    [r.group_key for r in train_rows],
+                    trainer,
+                    n_splits=5,
+                    seed=spec.seed,
+                )
+                if oof_scores and folds_used >= 2:
+                    calibrator.fit(oof_scores, train_gold)
+                    fit_split = "train_oof"
+                    cal_fit_raw = oof_scores
+                    cal_fit_gold = train_gold
+                else:
+                    calibrator = NoopCalibrator()
+                    fit_split = "none_fallback"
+        if calibrator.name != "none" and cal_fit_raw:
+            cal_fit_scores = calibrator.transform(cal_fit_raw)
+            explicit_band = "low" in spec.hyperparams or "high" in spec.hyperparams
+            profiles = _tune_calibrated_profiles(
+                profiles,
+                cal_fit_scores,
+                cal_fit_gold,
+                fit_split=fit_split,
+                skip_profile=profile_name if explicit_band else None,
+            )
+        operating_profile = (
+            self.target_profile
+            if (self.target_profile is not None and self.target_profile in profiles)
+            else profile_name
         )
+        return enc_key, head, profiles, operating_profile, calibrator, fit_split
+
+    def evaluate(self, spec: TrialSpec) -> TrialResult:
+        eval_rows = list(self._adapted_val) if self.split.has_val else list(self._adapted_heldout)
+        eval_split = "val" if self.split.has_val else "heldout"
+
+        enc_key, head, profiles, profile_name, calibrator, fit_split = self._fit_candidate(spec)
+        cache = self._encoder_cache
+
+        eval_vecs = cache.encode_items(enc_key, [r.item for r in eval_rows])
+        raw_scores = head.predict_scores(eval_vecs)
 
         scorer = SinglePassScorer(
             classifier=self.classifier_cfg.name,
@@ -213,27 +420,63 @@ class ClassifierTrialEvaluator:
             default_profile=profile_name,
             judge=None,
             escalation_mode="off",
+            calibrator=calibrator if calibrator.name != "none" else None,
+        )
+        active_profiles = tuple(
+            p
+            for p in dict.fromkeys((profile_name, *self.classifier_cfg.active_profiles, *profiles.keys()))
+            if p in profiles
         )
         t0 = time.perf_counter()
         preds = scorer.score_items(
-            [r.item for r in heldout_rows],
-            profiles=(profile_name,),
+            [r.item for r in eval_rows],
+            profiles=active_profiles,
             allow_judge=False,
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        latency_ms = elapsed_ms / max(1, len(heldout_rows))
+        latency_ms = elapsed_ms / max(1, len(eval_rows))
 
-        gold = [list(r.labels) for r in heldout_rows]
-        ev = compute_eval_metrics(
-            classifier=self.classifier_cfg.name,
-            profile=profile_name,
-            labels=self.classifier_cfg.labels,
-            predictions=preds,
-            gold_labels=gold,
-        )
-        gzr = gray_zone_rate(preds, profile_name)
+        gold = [list(r.labels) for r in eval_rows]
+        profile_metrics: dict[str, dict[str, float]] = {}
+        ev = None
+        gzr = 0.0
+        for p_name in active_profiles:
+            p_ev = compute_eval_metrics(
+                classifier=self.classifier_cfg.name,
+                profile=p_name,
+                labels=self.classifier_cfg.labels,
+                predictions=preds,
+                gold_labels=gold,
+            )
+            p_gzr = gray_zone_rate(preds, p_name)
+            profile_metrics[p_name] = {
+                "precision": float(p_ev.precision),
+                "recall": float(p_ev.recall),
+                "micro_f1": float(p_ev.micro_f1),
+                "macro_f1": float(p_ev.macro_f1),
+                "gray_zone_rate": float(p_gzr),
+            }
+            if p_name == profile_name:
+                ev = p_ev
+                gzr = p_gzr
+        assert ev is not None
         judge_cost = gzr * self.judge_unit_cost
         outcomes = _per_item_f1(preds, gold, profile_name)
+        cal_metrics = compute_calibration_metrics(
+            [p.scores for p in preds],
+            gold,
+            method=calibrator.name,
+            raw_scores=raw_scores,
+            n_bins=self.calibration_bins,
+        )
+        err_sig = build_error_signature(
+            eval_rows,
+            preds,
+            gold,
+            profile_name=profile_name,
+            labels=self.classifier_cfg.labels,
+            split=eval_split,
+        )
 
         item_ci = bootstrap_ci(
             outcomes,
@@ -242,7 +485,7 @@ class ClassifierTrialEvaluator:
             seed=spec.seed,
             metric="item_f1",
         )
-        # anchor primary metric CI around the held-out point estimate using bootstrap half-width.
+        # anchor primary metric CI around the evaluated point estimate using bootstrap half-width.
         primary_val = float(getattr(ev, self.primary_metric, ev.micro_f1))
         half_lo = max(0.0, item_ci.estimate - item_ci.lower)
         half_hi = max(0.0, item_ci.upper - item_ci.estimate)
@@ -266,6 +509,15 @@ class ClassifierTrialEvaluator:
             "latency_ms": float(latency_ms),
             "gray_zone_rate": float(gzr),
             "judge_cost": float(judge_cost),
+            "ece": float(cal_metrics.ece),
+            "brier_score": float(cal_metrics.brier_score),
+        }
+        tuned_thresholds = _serialize_tuned_thresholds(profiles)
+        cal_info = {
+            **cal_metrics.to_dict(),
+            "fit_split": fit_split,
+            "params": calibrator.to_dict(),
+            "tuned_thresholds": tuned_thresholds,
         }
         return TrialResult(
             trial_id=spec.trial_id,
@@ -281,7 +533,127 @@ class ClassifierTrialEvaluator:
             resource_snapshot=snap,
             spec=spec.to_dict(),
             error=None,
+            calibration=cal_info,
+            error_signature=err_sig,
+            profile_metrics=profile_metrics,
         )
+
+    def evaluate_selected(
+        self,
+        spec: TrialSpec,
+        *,
+        top_misses: int | None = None,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """evaluate the selected winner on untouched test (3-way) and collect top misses."""
+
+        k = self.top_misses if top_misses is None else max(0, int(top_misses))
+        if not self.split.has_val and k <= 0:
+            return None, None
+
+        enc_key, head, profiles, profile_name, calibrator, fit_split = self._fit_candidate(spec)
+        cache = self._encoder_cache
+        target_rows = list(self._adapted_heldout)
+        raw_rows = list(self._raw_heldout)
+        split_label = "test" if self.split.has_val else "heldout"
+
+        vecs = cache.encode_items(enc_key, [r.item for r in target_rows])
+        raw_scores = head.predict_scores(vecs)
+        scorer = SinglePassScorer(
+            classifier=self.classifier_cfg.name,
+            encoder_key=enc_key,
+            encoder_cache=cache,
+            head=head,
+            profiles=profiles,
+            default_profile=profile_name,
+            judge=None,
+            escalation_mode="off",
+            calibrator=calibrator if calibrator.name != "none" else None,
+        )
+        active_profiles = tuple(
+            p
+            for p in dict.fromkeys((profile_name, *self.classifier_cfg.active_profiles, *profiles.keys()))
+            if p in profiles
+        )
+        preds = scorer.score_items(
+            [r.item for r in target_rows],
+            profiles=active_profiles,
+            allow_judge=False,
+        )
+        gold = [list(r.labels) for r in target_rows]
+
+        error_analysis_dict: dict[str, Any] | None = None
+        if k > 0:
+            ea = collect_top_misses(
+                raw_rows,
+                preds,
+                gold,
+                profile_name=profile_name,
+                operating_profile=profiles.get(profile_name),
+                split=split_label,
+                top_k=k,
+                include_text=bool(self.classifier_cfg.features.include_text),
+            )
+            error_analysis_dict = ea.to_dict()
+
+        if not self.split.has_val:
+            return None, error_analysis_dict
+
+        profile_metrics: dict[str, dict[str, float]] = {}
+        ev = None
+        gzr = 0.0
+        for p_name in active_profiles:
+            p_ev = compute_eval_metrics(
+                classifier=self.classifier_cfg.name,
+                profile=p_name,
+                labels=self.classifier_cfg.labels,
+                predictions=preds,
+                gold_labels=gold,
+            )
+            p_gzr = gray_zone_rate(preds, p_name)
+            profile_metrics[p_name] = {
+                "precision": round(float(p_ev.precision), 6),
+                "recall": round(float(p_ev.recall), 6),
+                "micro_f1": round(float(p_ev.micro_f1), 6),
+                "macro_f1": round(float(p_ev.macro_f1), 6),
+                "gray_zone_rate": round(float(p_gzr), 6),
+            }
+            if p_name == profile_name:
+                ev = p_ev
+                gzr = p_gzr
+        assert ev is not None
+        cal_metrics = compute_calibration_metrics(
+            [p.scores for p in preds],
+            gold,
+            method=calibrator.name,
+            raw_scores=raw_scores,
+            n_bins=self.calibration_bins,
+        )
+        tuned_thresholds = _serialize_tuned_thresholds(profiles)
+        test_eval: dict[str, Any] = {
+            "trial_id": spec.trial_id,
+            "config_key": spec.config_key,
+            "split": "test",
+            "n_items": len(target_rows),
+            "profile": profile_name,
+            "thresholds": tuned_thresholds.get(profile_name, {}),
+            "metrics": {
+                "precision": round(float(ev.precision), 6),
+                "recall": round(float(ev.recall), 6),
+                "micro_f1": round(float(ev.micro_f1), 6),
+                "macro_f1": round(float(ev.macro_f1), 6),
+                "gray_zone_rate": round(float(gzr), 6),
+                "ece": round(float(cal_metrics.ece), 6),
+                "brier_score": round(float(cal_metrics.brier_score), 6),
+            },
+            "profile_metrics": profile_metrics,
+            "calibration": {
+                **cal_metrics.to_dict(),
+                "fit_split": fit_split,
+                "params": calibrator.to_dict(),
+                "tuned_thresholds": tuned_thresholds,
+            },
+        }
+        return test_eval, error_analysis_dict
 
 
 def _operating_preferred_error(evaluator: Any) -> str:
@@ -377,8 +749,11 @@ class ParallelSearchRunner:
         out_bundle: str | Path | None = None,
     ) -> SearchReport:
         all_results: list[TrialResult] = []
+        specs_by_id: dict[str, TrialSpec] = {}
         batch = strategy.plan(space, max_trials=max_trials, seed=seed)
         while batch:
+            for sp in batch:
+                specs_by_id[sp.trial_id] = sp
             rung_results = self._run_batch(
                 batch,
                 done_before=len(all_results),
@@ -402,10 +777,11 @@ class ParallelSearchRunner:
         frontier_only = [p for p in pareto_points if p.is_frontier]
 
         promotion = None
+        best_challenger: TrialResult | None = None
         if completed:
-            # The reported best trial is the completed trial with the best primary
+            # the reported best trial is the completed trial with the best primary
             # objective at any rung (for halving, an earlier rung can score higher
-            # than the final rung). Gate that trial so the promotion delta matches it.
+            # than the final rung). gate that trial so the promotion delta matches it.
             primary = space.objectives[0]
             scored = [r for r in completed if primary.metric in r.metrics]
 
@@ -428,6 +804,25 @@ class ParallelSearchRunner:
                     preferred_error=preferred_error,
                 )
 
+        test_evaluation: dict[str, Any] | None = None
+        error_analysis: dict[str, Any] | None = None
+        if (
+            best_challenger is not None
+            and best_challenger.trial_id in specs_by_id
+            and hasattr(self.evaluator, "evaluate_selected")
+        ):
+            test_evaluation, error_analysis = self.evaluator.evaluate_selected(
+                specs_by_id[best_challenger.trial_id]
+            )
+
+        split_mode = str(getattr(self.evaluator, "split_mode", "train_heldout"))
+        cal_method = str(getattr(self.evaluator, "calibration_method", "none"))
+        split_obj = getattr(self.evaluator, "split", None)
+        n_train = len(split_obj.train) if split_obj is not None else None
+        n_val = len(split_obj.val) if split_obj is not None else None
+        n_test = len(split_obj.heldout) if split_obj is not None else None
+        n_deduped = int(split_obj.dropped_duplicates) if split_obj is not None else None
+
         run_snap = asdict(
             self.monitor.snapshot(stage="search_complete", classifier=space.classifier)
         )
@@ -444,6 +839,14 @@ class ParallelSearchRunner:
             pareto_frontier=tuple(frontier_only),
             promotion=promotion,
             resource_snapshot=run_snap,
+            split_mode=split_mode,
+            calibration_method=cal_method,
+            test_evaluation=test_evaluation,
+            error_analysis=error_analysis,
+            n_train=n_train,
+            n_val=n_val,
+            n_test=n_test,
+            n_deduped=n_deduped,
         )
 
         if out_bundle is not None:
@@ -451,13 +854,15 @@ class ParallelSearchRunner:
                 env_id=self.env_id,
                 config_hash=space.canonical_hash(),
             )
-            summary = {
+            summary: dict[str, Any] = {
                 "bundle_kind": "search_trials",
                 "strategy": strategy.name,
                 "classifier": space.classifier,
                 "env_id": self.env_id,
                 "host_class": self.host_class,
                 "seed": seed,
+                "split_mode": split_mode,
+                "calibration_method": cal_method,
                 "effective_workers": self.effective_workers,
                 "total_trials": report.total_trials,
                 "completed_trials": report.completed_trials,
@@ -469,6 +874,19 @@ class ParallelSearchRunner:
                 "resource_snapshot": run_snap,
                 "protocol_violations": {},
             }
+            if n_train is not None:
+                summary["n_train"] = n_train
+            if n_val is not None:
+                summary["n_val"] = n_val
+            if n_test is not None:
+                summary["n_test"] = n_test
+            if n_deduped is not None:
+                summary["n_deduped"] = n_deduped
+            if test_evaluation is not None:
+                summary["test_evaluation"] = dict(test_evaluation)
+            if error_analysis is not None:
+                # telemetry bundles never store raw text snippets.
+                summary["error_analysis"] = strip_error_analysis_text(error_analysis)
             write_run_bundle(
                 out_bundle,
                 envelope=envelope,

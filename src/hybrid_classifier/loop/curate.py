@@ -59,27 +59,38 @@ def adapt_rows(adapter: Any, rows: Sequence[LabeledRow]) -> list[LabeledRow]:
 
 @dataclass(frozen=True)
 class CuratedSplit:
-    """Disjoint train and held-out rows for one classifier."""
+    """disjoint train, optional validation, and untouched held-out rows for one classifier."""
 
     classifier: str
     train: tuple[LabeledRow, ...]
     heldout: tuple[LabeledRow, ...]
     dropped_duplicates: int = 0
     split_method: str = "explicit"
+    val: tuple[LabeledRow, ...] = ()
+    val_split_method: str = "none"
 
     def __post_init__(self) -> None:
         assert_disjoint(self.train, self.heldout)
+        if self.val:
+            assert_disjoint(self.train, self.val, left_name="train", right_name="val")
+            assert_disjoint(self.val, self.heldout, left_name="val", right_name="held-out")
         if not self.train:
             raise ValueError("train split is empty")
         if not self.heldout:
             raise ValueError("held-out split is empty")
 
     @property
+    def has_val(self) -> bool:
+        return bool(self.val)
+
+    @property
     def manifest_hash(self) -> str:
-        payload = {
+        payload: dict[str, list[str]] = {
             "train": sorted(r.item.content_sha for r in self.train),
             "heldout": sorted(r.item.content_sha for r in self.heldout),
         }
+        if self.val:
+            payload["val"] = sorted(r.item.content_sha for r in self.val)
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -121,26 +132,53 @@ def load_rows_jsonl(path: str | Path) -> list[LabeledRow]:
     return rows_from_records(records)
 
 
+def content_fingerprint(row: LabeledRow) -> str:
+    """Return the content key used for deduplication and held-out leak checks.
+
+    Rows with text are keyed by their text content hash, unchanged from before.
+    Rows whose text is empty or whitespace (for example signal-only datasets with
+    include_text = false) would otherwise all share sha256("") and collapse into one
+    duplicate or report a false held-out leak. Those rows are keyed by their id (the
+    id overlap check already rejects a repeated id), then by group, then by their
+    canonicalized metadata when both id and group are absent.
+    """
+
+    if row.item.text.strip():
+        return "text:" + row.item.content_sha
+    if row.item.id:
+        return "id:" + row.item.id
+    if row.group:
+        return "group:" + row.group
+    canon = json.dumps(row.item.metadata, sort_keys=True, separators=(",", ":"), default=str)
+    return "meta:" + hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
 def find_leaks(
     train: Sequence[LabeledRow], heldout: Sequence[LabeledRow]
 ) -> dict[str, list[str]]:
     """Return overlapping ids, content hashes, and groups between the two splits."""
 
     train_ids = {r.item.id for r in train}
-    train_shas = {r.item.content_sha for r in train}
+    train_shas = {content_fingerprint(r) for r in train}
     train_groups = {r.group for r in train if r.group}
     return {
         "ids": sorted(train_ids & {r.item.id for r in heldout}),
-        "content_shas": sorted(train_shas & {r.item.content_sha for r in heldout}),
+        "content_shas": sorted(train_shas & {content_fingerprint(r) for r in heldout}),
         "groups": sorted(train_groups & {r.group for r in heldout if r.group}),
     }
 
 
-def assert_disjoint(train: Sequence[LabeledRow], heldout: Sequence[LabeledRow]) -> None:
+def assert_disjoint(
+    train: Sequence[LabeledRow],
+    heldout: Sequence[LabeledRow],
+    *,
+    left_name: str = "train",
+    right_name: str = "held-out",
+) -> None:
     leaks = find_leaks(train, heldout)
     bad = {k: v for k, v in leaks.items() if v}
     if bad:
-        raise SplitLeakError(f"held-out leak into train split: {bad}")
+        raise SplitLeakError(f"{right_name} leak into {left_name} split: {bad}")
 
 
 def dedupe(rows: Sequence[LabeledRow]) -> tuple[list[LabeledRow], int]:
@@ -150,10 +188,11 @@ def dedupe(rows: Sequence[LabeledRow]) -> tuple[list[LabeledRow], int]:
     seen_shas: set[str] = set()
     out: list[LabeledRow] = []
     for row in rows:
-        if row.item.id in seen_ids or row.item.content_sha in seen_shas:
+        key = content_fingerprint(row)
+        if row.item.id in seen_ids or key in seen_shas:
             continue
         seen_ids.add(row.item.id)
-        seen_shas.add(row.item.content_sha)
+        seen_shas.add(key)
         out.append(row)
     return out, len(rows) - len(out)
 
@@ -163,21 +202,81 @@ def _stable_bucket(key: str, seed: int) -> float:
     return int.from_bytes(digest[:8], "little") / float(1 << 64)
 
 
-class CurateStage:
-    """Builds a disjoint CuratedSplit from mined/labeled rows.
+def _stratified_group_split(
+    rows: Sequence[LabeledRow],
+    fraction: float,
+    seed: int,
+) -> tuple[list[LabeledRow], list[LabeledRow], str]:
+    """carve a deterministic group-aware stratified validation slice from train rows."""
 
-    With an explicit held-out set, rows are only checked (and held-out groups are removed
-    from train is NOT done silently: any overlap is an error so leaks are visible).
-    Without one, rows are split deterministically by group hash so a group never straddles
-    the split.
+    if fraction <= 0.0 or len(rows) < 2:
+        return list(rows), [], "skipped_tiny"
+
+    groups: dict[str, list[LabeledRow]] = {}
+    for row in rows:
+        groups.setdefault(row.group_key, []).append(row)
+    if len(groups) < 2:
+        return list(rows), [], "skipped_tiny"
+
+    by_stratum: dict[tuple[str, ...], list[str]] = {}
+    for gkey, grows in groups.items():
+        labels_present = tuple(sorted({lbl for r in grows for lbl in r.labels}))
+        by_stratum.setdefault(labels_present, []).append(gkey)
+
+    val_seed = seed ^ 0x9E3779B9
+    val_groups: set[str] = set()
+    for stratum in sorted(by_stratum):
+        gkeys = sorted(by_stratum[stratum], key=lambda k: (_stable_bucket(k, val_seed), k))
+        if len(gkeys) < 2:
+            continue
+        take = int(round(len(gkeys) * fraction))
+        if take <= 0 and len(gkeys) * fraction >= 0.5:
+            take = 1
+        take = min(take, len(gkeys) - 1)
+        val_groups.update(gkeys[:take])
+
+    if not val_groups:
+        all_keys = sorted(groups.keys(), key=lambda k: (_stable_bucket(k, val_seed), k))
+        take = max(1, min(len(all_keys) - 1, int(round(len(all_keys) * fraction))))
+        val_groups.update(all_keys[:take])
+
+    train_out: list[LabeledRow] = []
+    val_out: list[LabeledRow] = []
+    for row in rows:
+        if row.group_key in val_groups:
+            val_out.append(row)
+        else:
+            train_out.append(row)
+
+    if not train_out or not val_out:
+        return list(rows), [], "skipped_tiny"
+    return train_out, val_out, "stratified_group"
+
+
+class CurateStage:
+    """builds a disjoint CuratedSplit from mined/labeled rows.
+
+    with an explicit held-out set, rows are only checked (any overlap is an error so
+    leaks are visible). without one, rows are split deterministically by group hash so
+    a group never straddles the split. when val_rows or val_fraction > 0 is supplied,
+    a third disjoint validation split is produced while keeping held-out untouched.
     """
 
     name = "curate"
 
-    def __init__(self, *, heldout_fraction: float = 0.25, seed: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        heldout_fraction: float = 0.25,
+        val_fraction: float = 0.0,
+        seed: int = 0,
+    ) -> None:
         if not (0.0 < heldout_fraction < 1.0):
             raise ValueError("heldout_fraction must be between 0 and 1")
+        if not (0.0 <= val_fraction < 1.0):
+            raise ValueError("val_fraction must be in [0, 1)")
         self.heldout_fraction = heldout_fraction
+        self.val_fraction = val_fraction
         self.seed = seed
 
     def run(
@@ -185,47 +284,64 @@ class CurateStage:
         classifier: str,
         rows: Sequence[LabeledRow],
         heldout_rows: Sequence[LabeledRow] | None = None,
+        val_rows: Sequence[LabeledRow] | None = None,
     ) -> CuratedSplit:
         pool, dropped = dedupe(rows)
         if heldout_rows is not None:
             heldout, heldout_dropped = dedupe(heldout_rows)
-            # Content duplicated across the provided files is a leak, not a duplicate to drop.
+            # content duplicated across the provided files is a leak, not a duplicate to drop.
             assert_disjoint(pool, heldout)
-            return CuratedSplit(
-                classifier=classifier,
-                train=tuple(pool),
-                heldout=tuple(heldout),
-                dropped_duplicates=dropped + heldout_dropped,
-                split_method="explicit_heldout",
+            train = list(pool)
+            total_dropped = dropped + heldout_dropped
+            split_method = "explicit_heldout"
+        else:
+            train = []
+            heldout = []
+            for row in pool:
+                if _stable_bucket(row.group_key, self.seed) < self.heldout_fraction:
+                    heldout.append(row)
+                else:
+                    train.append(row)
+            if pool and (not train or not heldout):
+                # tiny inputs: fall back to a deterministic row split so both sides are non-empty.
+                ordered = sorted(pool, key=lambda r: _stable_bucket(r.item.content_sha, self.seed))
+                cut = max(1, int(round(len(ordered) * self.heldout_fraction)))
+                cut = min(cut, len(ordered) - 1) if len(ordered) > 1 else 0
+                heldout = ordered[:cut]
+                heldout_ids = {id(r) for r in heldout}
+                train = [r for r in ordered if id(r) not in heldout_ids]
+                # group safety: move any train row sharing a held-out group into held-out.
+                held_groups = {r.group for r in heldout if r.group}
+                moved = [r for r in train if r.group and r.group in held_groups]
+                if moved:
+                    train = [r for r in train if r not in moved]
+                    heldout = heldout + moved
+            total_dropped = dropped
+            split_method = "group_hash"
+
+        val: list[LabeledRow] = []
+        val_split_method = "none"
+        if val_rows is not None:
+            val, val_dropped = dedupe(val_rows)
+            assert_disjoint(train, val, left_name="train", right_name="val")
+            assert_disjoint(val, heldout, left_name="val", right_name="held-out")
+            total_dropped += val_dropped
+            val_split_method = "explicit_val"
+        elif self.val_fraction > 0.0:
+            train, val, val_split_method = _stratified_group_split(
+                train,
+                self.val_fraction,
+                self.seed,
             )
 
-        train: list[LabeledRow] = []
-        heldout = []
-        for row in pool:
-            if _stable_bucket(row.group_key, self.seed) < self.heldout_fraction:
-                heldout.append(row)
-            else:
-                train.append(row)
-        if pool and (not train or not heldout):
-            # Tiny inputs: fall back to a deterministic row split so both sides are non-empty.
-            ordered = sorted(pool, key=lambda r: _stable_bucket(r.item.content_sha, self.seed))
-            cut = max(1, int(round(len(ordered) * self.heldout_fraction)))
-            cut = min(cut, len(ordered) - 1) if len(ordered) > 1 else 0
-            heldout = ordered[:cut]
-            heldout_ids = {id(r) for r in heldout}
-            train = [r for r in ordered if id(r) not in heldout_ids]
-            # Group safety: move any train row sharing a held-out group into held-out.
-            held_groups = {r.group for r in heldout if r.group}
-            moved = [r for r in train if r.group and r.group in held_groups]
-            if moved:
-                train = [r for r in train if r not in moved]
-                heldout = heldout + moved
         return CuratedSplit(
             classifier=classifier,
             train=tuple(train),
             heldout=tuple(heldout),
-            dropped_duplicates=dropped,
-            split_method="group_hash",
+            dropped_duplicates=total_dropped,
+            split_method=split_method,
+            val=tuple(val),
+            val_split_method=val_split_method,
         )
 
 
@@ -368,13 +484,13 @@ def merge_mined_rows(
     if heldout_rows is not None:
         for row in heldout_rows:
             heldout_ids.add(row.item.id)
-            heldout_shas.add(row.item.content_sha)
+            heldout_shas.add(content_fingerprint(row))
             if row.group:
                 heldout_groups.add(row.group)
 
     merged = list(base_rows)
     seen_ids = {r.item.id for r in merged}
-    seen_shas = {r.item.content_sha for r in merged}
+    seen_shas = {content_fingerprint(r) for r in merged}
     added = 0
     skipped_heldout = 0
 
@@ -385,15 +501,16 @@ def merge_mined_rows(
         if heldout_rows is not None:
             if (
                 row.item.id in heldout_ids
-                or row.item.content_sha in heldout_shas
+                or content_fingerprint(row) in heldout_shas
                 or (row.group and row.group in heldout_groups)
             ):
                 skipped_heldout += 1
                 continue
-        if row.item.id in seen_ids or row.item.content_sha in seen_shas:
+        key = content_fingerprint(row)
+        if row.item.id in seen_ids or key in seen_shas:
             continue
         seen_ids.add(row.item.id)
-        seen_shas.add(row.item.content_sha)
+        seen_shas.add(key)
         merged.append(row)
         added += 1
 

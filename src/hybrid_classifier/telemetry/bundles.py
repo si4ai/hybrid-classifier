@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import time
 from typing import Any, Mapping, Sequence
 import uuid
 
@@ -42,6 +43,23 @@ def fsync_directory(directory: Path) -> None:
         os.close(fd)
 
 
+def _replace_atomic(src: Path, dst: Path) -> None:
+    """replace dst with src, retrying transient Windows sharing violations."""
+
+    if not _is_windows():
+        os.replace(src, dst)
+        return
+    attempts = 40
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(min(0.05, 0.002 * (1.25 ** attempt)))
+
+
 def atomic_write_text(path: str | Path, content: str) -> Path:
     """write text to a sibling temp file, fsync, atomically replace, and fsync dir."""
 
@@ -54,7 +72,7 @@ def atomic_write_text(path: str | Path, content: str) -> Path:
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, target)
+        _replace_atomic(tmp, target)
         fsync_directory(target.parent)
     except Exception:
         if tmp.exists():

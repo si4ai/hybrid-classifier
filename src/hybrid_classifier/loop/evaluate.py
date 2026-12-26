@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 
 from hybrid_classifier.loop.curate import LabeledRow, adapt_rows
 from hybrid_classifier.models import EvalMetrics, Item, OperatingProfile, Prediction
+from hybrid_classifier.calibration.protocol import ProbabilityCalibrator
 from hybrid_classifier.protocols import HeadStrategy
 from hybrid_classifier.runtime.scorer import SinglePassScorer, compute_eval_metrics
 from hybrid_classifier.runtime.encoder_cache import EncoderCache, EncoderKey
@@ -94,6 +95,8 @@ class HeldoutEvaluator:
         profiles: Mapping[str, OperatingProfile],
         rows: Sequence[LabeledRow],
         profile_names: Sequence[str],
+        *,
+        calibrator: ProbabilityCalibrator | None = None,
     ) -> list[Prediction]:
         scorer = SinglePassScorer(
             classifier=self.classifier,
@@ -104,6 +107,7 @@ class HeldoutEvaluator:
             default_profile=profile_names[0],
             judge=None,
             escalation_mode="off",
+            calibrator=calibrator if (calibrator is not None and calibrator.name != "none") else None,
         )
         # Apply the configured feature adapter here, matching hc predict, so a
         # direct caller of the evaluator does not score unadapted text.
@@ -118,8 +122,9 @@ class HeldoutEvaluator:
         profile_names: Sequence[str],
         *,
         model: str,
+        calibrator: ProbabilityCalibrator | None = None,
     ) -> HeldoutEvaluation:
-        preds = self.predict(head, profiles, rows, profile_names)
+        preds = self.predict(head, profiles, rows, profile_names, calibrator=calibrator)
         gold = [list(r.labels) for r in rows]
         by_profile: dict[str, ProfileEvaluation] = {}
         for p_name in profile_names:

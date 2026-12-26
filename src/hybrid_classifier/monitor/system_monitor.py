@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 import shutil
 import subprocess
+import sys
 import threading
 
 try:
@@ -84,6 +85,69 @@ def _windows_cpu_percent() -> float | None:
         return None
 
 
+def _darwin_memory_status() -> tuple[int, int] | None:
+    """return (used_bytes, total_bytes) on macOS via sysconf/sysctl and vm_stat."""
+
+    if sys.platform != "darwin":
+        return None
+    total_b = 0
+    try:
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+        phys_pages = int(os.sysconf("SC_PHYS_PAGES"))
+        if page_size > 0 and phys_pages > 0:
+            total_b = page_size * phys_pages
+    except (AttributeError, OSError, ValueError):
+        total_b = 0
+    if total_b <= 0:
+        try:
+            proc = subprocess.run(
+                ["sysctl", "-n", "hw.memsize"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            if proc.returncode == 0 and proc.stdout.strip().isdigit():
+                total_b = int(proc.stdout.strip())
+        except (OSError, subprocess.SubprocessError, ValueError):
+            total_b = 0
+    if total_b <= 0:
+        return None
+
+    used_b = 0
+    try:
+        proc = subprocess.run(
+            ["vm_stat"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            vm_page_size = 4096
+            counts: dict[str, int] = {}
+            for line in proc.stdout.splitlines():
+                if "page size of" in line:
+                    for tok in line.split():
+                        if tok.isdigit():
+                            vm_page_size = int(tok)
+                            break
+                elif ":" in line:
+                    key, val = line.split(":", 1)
+                    num = val.strip().rstrip(".")
+                    if num.isdigit():
+                        counts[key.strip().lower()] = int(num)
+            used_pages = (
+                counts.get("pages active", 0)
+                + counts.get("pages wired down", 0)
+                + counts.get("pages occupied by compressor", 0)
+            )
+            used_b = min(total_b, max(0, used_pages * vm_page_size))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        used_b = 0
+    return used_b, total_b
+
+
 def _read_ram_mb() -> tuple[float, float]:
     win = _windows_memory_status()
     if win is not None:
@@ -104,6 +168,10 @@ def _read_ram_mb() -> tuple[float, float]:
         avail_kb = values.get("MemAvailable", values.get("MemFree", 0))
         used_kb = max(0, total_kb - avail_kb)
         return round(used_kb / 1024.0, 2), round(total_kb / 1024.0, 2)
+    darwin = _darwin_memory_status()
+    if darwin is not None:
+        used_b, total_b = darwin
+        return round(used_b / (1024.0 * 1024.0), 2), round(total_b / (1024.0 * 1024.0), 2)
     return 0.0, 0.0
 
 

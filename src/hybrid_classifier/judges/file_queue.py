@@ -3,11 +3,39 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+from urllib.parse import quote
 from pathlib import Path
 import time
 
 from hybrid_classifier.judges.base import DispatchResult, ManagedJudgeBase
 from hybrid_classifier.models import JudgeRequest, JudgeVerdict
+
+
+# Characters that Windows NTFS rejects in file names, plus control characters.
+_ILLEGAL_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*%]|[\x00-\x1f]')
+
+
+def _queue_stem(classifier: str, item_id: str) -> str:
+    """Return a file stem safe on Windows and POSIX for a classifier and item id.
+
+    Slash keeps its historical replacement with underscore. Other characters that are
+    illegal on Windows (for example the colons in ids like repo:file:path.py) and the
+    percent sign are percent-encoded, so distinct ids keep distinct file names and
+    ids without such characters keep their previous file names.
+    """
+
+    raw = f"{classifier}__{item_id}".replace("/", "_")
+    return _ILLEGAL_FILENAME_CHARS.sub(lambda m: quote(m.group(0), safe=""), raw)
+
+
+def _readable_name(name: str) -> bool:
+    """Return False when a legacy file name cannot be opened on this platform."""
+
+    if os.name != "nt":
+        return True
+    return not re.search(r'[<>:"\\|?*]|[\x00-\x1f]', name)
 
 
 class FileQueueJudge(ManagedJudgeBase):
@@ -29,12 +57,13 @@ class FileQueueJudge(ManagedJudgeBase):
         self.poll_interval_s = poll_interval_s
 
     def _request_path(self, classifier: str, item_id: str) -> Path:
-        safe = f"{classifier}__{item_id}".replace("/", "_")
-        return self.requests_dir / f"{safe}.json"
+        return self.requests_dir / f"{_queue_stem(classifier, item_id)}.json"
 
     def _verdict_path(self, classifier: str, item_id: str) -> Path:
-        safe = f"{classifier}__{item_id}".replace("/", "_")
-        return self.verdicts_dir / f"{safe}.json"
+        return self.verdicts_dir / f"{_queue_stem(classifier, item_id)}.json"
+
+    def _legacy_verdict_path(self, classifier: str, item_id: str) -> Path:
+        return self.verdicts_dir / f"{f'{classifier}__{item_id}'.replace('/', '_')}.json"
 
     def _send_one(self, request: JudgeRequest) -> DispatchResult:
         self.requests_dir.mkdir(parents=True, exist_ok=True)
@@ -56,6 +85,10 @@ class FileQueueJudge(ManagedJudgeBase):
         deadline = time.monotonic() + self.poll_timeout_s
         while True:
             v_path = self._verdict_path(request.classifier, request.item_id)
+            if not v_path.exists():
+                legacy = self._legacy_verdict_path(request.classifier, request.item_id)
+                if legacy != v_path and _readable_name(legacy.name) and legacy.exists():
+                    v_path = legacy
             if v_path.exists():
                 raw = json.loads(v_path.read_text(encoding="utf-8"))
                 verdict = JudgeVerdict(

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 import hashlib
 import json
-from typing import Any, Literal, Mapping, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Literal, Mapping, Protocol, Sequence, runtime_checkable
 
 Direction = Literal["max", "min"]
 
@@ -222,11 +223,14 @@ class TrialResult:
     resource_snapshot: dict[str, Any] = field(default_factory=dict)
     spec: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
+    calibration: dict[str, Any] = field(default_factory=dict)
+    error_signature: dict[str, Any] = field(default_factory=dict)
+    profile_metrics: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def to_telemetry_record(self) -> dict[str, Any]:
         """serialize as an env-stamped telemetry record with no raw item payloads."""
 
-        return {
+        rec: dict[str, Any] = {
             "record_kind": "search_trial",
             "trial_id": self.trial_id,
             "config_key": self.config_key,
@@ -241,6 +245,16 @@ class TrialResult:
             "spec": dict(self.spec),
             "error": self.error,
         }
+        if self.calibration:
+            rec["calibration"] = dict(self.calibration)
+        if self.error_signature:
+            rec["error_signature"] = dict(self.error_signature)
+        if self.profile_metrics:
+            rec["profile_metrics"] = {
+                str(p): {str(k): round(float(v), 6) for k, v in sorted(m.items())}
+                for p, m in sorted(self.profile_metrics.items())
+            }
+        return rec
 
     def to_dict(self) -> dict[str, Any]:
         return self.to_telemetry_record()
@@ -269,6 +283,15 @@ class TrialResult:
             resource_snapshot=dict(raw.get("resource_snapshot", {})),
             spec=dict(raw.get("spec", {})),
             error=None if raw.get("error") is None else str(raw["error"]),
+            calibration=dict(raw.get("calibration", {})) if isinstance(raw.get("calibration"), Mapping) else {},
+            error_signature=dict(raw.get("error_signature", {})) if isinstance(raw.get("error_signature"), Mapping) else {},
+            profile_metrics={
+                str(p): {str(k): float(v) for k, v in dict(m).items()}
+                for p, m in dict(raw.get("profile_metrics", {})).items()
+                if isinstance(m, Mapping)
+            }
+            if isinstance(raw.get("profile_metrics"), Mapping)
+            else {},
         )
 
 
@@ -350,14 +373,24 @@ class SearchReport:
     pareto_frontier: tuple[ParetoPoint, ...]
     promotion: PromotionDecision | None
     resource_snapshot: dict[str, Any] = field(default_factory=dict)
+    split_mode: str = "train_heldout"
+    calibration_method: str = "none"
+    test_evaluation: dict[str, Any] | None = None
+    error_analysis: dict[str, Any] | None = None
+    n_train: int | None = None
+    n_val: int | None = None
+    n_test: int | None = None
+    n_deduped: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "strategy": self.strategy,
             "classifier": self.classifier,
             "env_id": self.env_id,
             "host_class": self.host_class,
             "seed": self.seed,
+            "split_mode": self.split_mode,
+            "calibration_method": self.calibration_method,
             "total_trials": self.total_trials,
             "completed_trials": self.completed_trials,
             "failed_trials": self.failed_trials,
@@ -366,6 +399,19 @@ class SearchReport:
             "promotion": self.promotion.to_dict() if self.promotion is not None else None,
             "resource_snapshot": dict(self.resource_snapshot),
         }
+        if self.n_train is not None:
+            out["n_train"] = int(self.n_train)
+        if self.n_val is not None:
+            out["n_val"] = int(self.n_val)
+        if self.n_test is not None:
+            out["n_test"] = int(self.n_test)
+        if self.n_deduped is not None:
+            out["n_deduped"] = int(self.n_deduped)
+        if self.test_evaluation is not None:
+            out["test_evaluation"] = dict(self.test_evaluation)
+        if self.error_analysis is not None:
+            out["error_analysis"] = dict(self.error_analysis)
+        return out
 
 
 @runtime_checkable
@@ -386,38 +432,67 @@ class SearchStrategy(Protocol):
 
 
 class SearchStrategyRegistry:
-    """registry mapping strategy names to SearchStrategy instances."""
+    """registry mapping strategy names to fresh per-run SearchStrategy factories."""
 
     def __init__(self) -> None:
-        self._strategies: dict[str, SearchStrategy] = {}
+        self._factories: dict[str, Callable[[], SearchStrategy]] = {}
+
+    def register_factory(self, name: str, factory: Callable[[], SearchStrategy]) -> None:
+        """register a factory that builds a fresh per-run SearchStrategy instance."""
+
+        if not name:
+            raise ValueError("strategy name must be non-empty")
+        if not callable(factory):
+            raise TypeError(f"{factory!r} must be callable")
+        self._factories[name] = factory
 
     def register(self, strategy: SearchStrategy) -> None:
+        """register a strategy prototype; each get() returns an isolated copy."""
+
         if not isinstance(strategy, SearchStrategy):
             raise TypeError(f"{strategy!r} does not satisfy SearchStrategy protocol")
-        self._strategies[strategy.name] = strategy
+        prototype = strategy
+        self._factories[strategy.name] = lambda proto=prototype: copy.deepcopy(proto)
 
     def get(self, name: str) -> SearchStrategy:
-        if name not in self._strategies:
-            known = sorted(self._strategies)
+        """return a fresh isolated SearchStrategy instance safe for concurrent runs."""
+
+        if name not in self._factories:
+            known = sorted(self._factories)
             raise KeyError(f"unknown search strategy {name!r}; expected one of {known}")
-        return self._strategies[name]
+        return self._factories[name]()
 
     def has(self, name: str) -> bool:
-        return name in self._strategies
+        return name in self._factories
 
     def names(self) -> tuple[str, ...]:
-        return tuple(sorted(self._strategies))
+        return tuple(sorted(self._factories))
 
 
 def default_search_registry() -> SearchStrategyRegistry:
-    """build a registry pre-populated with builtin search strategies."""
+    """build a registry pre-populated with fresh per-run builtin search strategy factories."""
 
+    from hybrid_classifier.search.bandit import BanditStrategy
+    from hybrid_classifier.search.bayesian import BayesianStrategy
+    from hybrid_classifier.search.evolutionary import EvolutionaryStrategy
+    from hybrid_classifier.search.grid import GridStrategy
     from hybrid_classifier.search.halving import SuccessiveHalvingStrategy
+    from hybrid_classifier.search.hyperband import HyperbandStrategy
+    from hybrid_classifier.search.local_search import LocalSearchStrategy
     from hybrid_classifier.search.monte_carlo import MonteCarloStrategy
 
     reg = SearchStrategyRegistry()
-    reg.register(MonteCarloStrategy())
-    reg.register(SuccessiveHalvingStrategy())
+    for name, factory in (
+        ("monte_carlo", MonteCarloStrategy),
+        ("halving", SuccessiveHalvingStrategy),
+        ("grid", GridStrategy),
+        ("hyperband", HyperbandStrategy),
+        ("bayesian", BayesianStrategy),
+        ("evolutionary", EvolutionaryStrategy),
+        ("bandit", BanditStrategy),
+        ("local_search", LocalSearchStrategy),
+    ):
+        reg.register_factory(name, factory)
     return reg
 
 

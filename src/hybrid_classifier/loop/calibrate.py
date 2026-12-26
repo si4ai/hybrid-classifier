@@ -22,6 +22,8 @@ from dataclasses import dataclass, replace
 from typing import Mapping, Sequence
 
 from hybrid_classifier.calibration.bands import BandCalibrator, apply_gray_controls, compute_oof_scores
+from hybrid_classifier.calibration.protocol import CalibrationMetrics, ProbabilityCalibrator, compute_calibration_metrics
+from hybrid_classifier.calibration.strategies import NoopCalibrator, make_calibrator
 from hybrid_classifier.config.presets import BUILTIN_PRESETS, PresetDefinition
 from hybrid_classifier.loop.curate import LabeledRow
 from hybrid_classifier.loop.train import Trainer
@@ -80,6 +82,8 @@ class CalibrateStage:
         labels: Sequence[str] | None = None,
         n_folds: int = 5,
         seed: int = 0,
+        calibration_method: str = "none",
+        calibration_bins: int = 10,
     ) -> None:
         self.encoder_key = encoder_key
         self.encoder_cache = encoder_cache
@@ -89,43 +93,78 @@ class CalibrateStage:
         self.labels = tuple(labels) if labels is not None else None
         self.n_folds = n_folds
         self.seed = seed
+        self.calibration_method = str(calibration_method)
+        make_calibrator(self.calibration_method)
+        self.calibration_bins = int(calibration_bins)
+        self.last_prob_calibrator: ProbabilityCalibrator = NoopCalibrator()
+        self.last_calibration_metrics: CalibrationMetrics | None = None
 
     def run(
         self,
         head: HeadStrategy,
         profiles: Mapping[str, OperatingProfile],
         train_rows: Sequence[LabeledRow],
+        val_rows: Sequence[LabeledRow] | None = None,
     ) -> tuple[dict[str, OperatingProfile], dict[str, ProfileCalibration]]:
-        vectors = self.encoder_cache.encode_items(
-            self.encoder_key, [r.item for r in train_rows]
-        )
-        gold = [list(r.labels) for r in train_rows]
         labels = self.labels or tuple(getattr(head, "labels", ()))
 
         calibration_mode = "in_sample"
         oof_folds = 0
-        scores: list[dict[str, float]] = []
+        raw_scores: list[dict[str, float]] = []
+        gold: list[list[str]] = []
 
-        if self.trainer is not None and labels:
-            groups = [r.group_key for r in train_rows]
-            oof_scores, folds_used = compute_oof_scores(
-                vectors,
-                gold,
-                labels,
-                groups,
-                self.trainer,
-                n_splits=self.n_folds,
-                seed=self.seed,
+        if val_rows:
+            val_vecs = self.encoder_cache.encode_items(
+                self.encoder_key, [r.item for r in val_rows]
             )
-            if oof_scores and folds_used >= 2:
-                scores = oof_scores
-                calibration_mode = "oof"
-                oof_folds = folds_used
+            raw_scores = head.predict_scores(val_vecs)
+            gold = [list(r.labels) for r in val_rows]
+            calibration_mode = "val"
+        else:
+            vectors = self.encoder_cache.encode_items(
+                self.encoder_key, [r.item for r in train_rows]
+            )
+            gold = [list(r.labels) for r in train_rows]
+            if self.trainer is not None and labels:
+                groups = [r.group_key for r in train_rows]
+                oof_scores, folds_used = compute_oof_scores(
+                    vectors,
+                    gold,
+                    labels,
+                    groups,
+                    self.trainer,
+                    n_splits=self.n_folds,
+                    seed=self.seed,
+                )
+                if oof_scores and folds_used >= 2:
+                    raw_scores = oof_scores
+                    calibration_mode = "oof"
+                    oof_folds = folds_used
+            if not raw_scores:
+                raw_scores = head.predict_scores(vectors)
 
-        if not scores:
-            scores = head.predict_scores(vectors)
+        prob_calibrator: ProbabilityCalibrator = make_calibrator(self.calibration_method)
+        if self.calibration_method != "none":
+            if calibration_mode in ("val", "oof"):
+                prob_calibrator.fit(raw_scores, gold)
+            else:
+                prob_calibrator = NoopCalibrator()
+        scores = prob_calibrator.transform(raw_scores) if prob_calibrator.name != "none" else raw_scores
+        self.last_prob_calibrator = prob_calibrator
+        self.last_calibration_metrics = compute_calibration_metrics(
+            scores,
+            gold,
+            method=prob_calibrator.name,
+            raw_scores=raw_scores,
+            n_bins=self.calibration_bins,
+        )
 
-        source_prefix = "calibrated:oof" if calibration_mode == "oof" else "calibrated"
+        if calibration_mode == "val":
+            source_prefix = "calibrated:val"
+        elif calibration_mode == "oof":
+            source_prefix = "calibrated:oof"
+        else:
+            source_prefix = "calibrated"
 
         tuned: dict[str, OperatingProfile] = {}
         report: dict[str, ProfileCalibration] = {}

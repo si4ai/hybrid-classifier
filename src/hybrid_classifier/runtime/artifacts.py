@@ -10,6 +10,8 @@ import shutil
 from typing import Any, Mapping
 import uuid
 
+from hybrid_classifier.calibration.protocol import ProbabilityCalibrator
+from hybrid_classifier.calibration.strategies import calibrator_from_dict
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
 from hybrid_classifier.heads.prototype import PrototypeHead
 from hybrid_classifier.models import OperatingProfile, ThresholdBand
@@ -291,6 +293,7 @@ class ArtifactStore:
         profiles: Mapping[str, OperatingProfile],
         *,
         profiles_payload: Mapping[str, Any] | None = None,
+        calibrator: ProbabilityCalibrator | None = None,
     ) -> tuple[Path, dict[str, str]]:
         """W1: write head.json and profiles.json into an isolated .staging dir and fsync.
 
@@ -320,6 +323,14 @@ class ArtifactStore:
                 "head.json": sha256_file(head_path),
                 "profiles.json": sha256_file(profiles_path),
             }
+            if calibrator is not None and calibrator.name != "none":
+                cal_path = staging_dir / "calibrator.json"
+                cal_path.write_text(
+                    json.dumps(calibrator.to_dict(), indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                _fsync_file(cal_path)
+                file_hashes["calibrator.json"] = sha256_file(cal_path)
             return staging_dir, file_hashes
         except Exception:
             shutil.rmtree(staging_dir, ignore_errors=True)
@@ -463,6 +474,16 @@ class ArtifactStore:
                 f"{self.classifier}/{version}: legacy artifact files unreadable: {exc}"
             ) from exc
         return manifest
+
+    def load_calibrator(self, version: str) -> ProbabilityCalibrator | None:
+        """load optional calibrator.json for an already-verified version."""
+
+        cal_path = self.root / version / "calibrator.json"
+        if not cal_path.is_file():
+            return None
+        raw = json.loads(cal_path.read_text(encoding="utf-8"))
+        cal = calibrator_from_dict(raw)
+        return None if cal.name == "none" else cal
 
     def load_version_verified(
         self, version: str

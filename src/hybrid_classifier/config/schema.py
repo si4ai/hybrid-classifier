@@ -49,6 +49,21 @@ class EncoderConfig:
     dtype: str = "float32"
     dims: int = 128
     model_name: str = ""
+    strategy: str = "projection_finetune"
+    base_encoder: str = "hash_projection"
+    input_dims: int = 256
+    epochs: int = 15
+    learning_rate: float = 0.05
+    l2: float = 0.001
+    margin: float = 0.25
+    pairs_per_example: int = 4
+    lora_r: int = 8
+    lora_alpha: int = 16
+    lora_dropout: float = 0.05
+    lora_target_modules: tuple[str, ...] = ("query", "value")
+    batch_size: int = 16
+    seed: int = 0
+    checkpoint_dir: str = ""
 
 
 @dataclass(frozen=True)
@@ -58,6 +73,14 @@ class FeatureAdapterConfig:
     signal_keys: tuple[str, ...] = ()
     include_text: bool = True
     signal_prefix: str = "sig"
+
+
+@dataclass(frozen=True)
+class CalibrationConfig:
+    """post-hoc probability calibration configuration fitted on validation scores."""
+
+    method: str = "none"
+    bins: int = 10
 
 
 @dataclass(frozen=True)
@@ -134,6 +157,7 @@ class ClassifierConfig:
     encoder: EncoderConfig = field(default_factory=EncoderConfig)
     features: FeatureAdapterConfig = field(default_factory=FeatureAdapterConfig)
     head: HeadConfig = field(default_factory=HeadConfig)
+    calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     judge: JudgeConfig = field(default_factory=JudgeConfig)
     preload: bool = False
     task: str = "classifier"
@@ -200,6 +224,15 @@ class ClassifierConfig:
             raise ValueError(
                 f"Classifier {self.name!r} unsupported features.type: {self.features.type!r}"
             )
+        from hybrid_classifier.calibration.strategies import CALIBRATION_METHODS
+
+        if self.calibration.method not in CALIBRATION_METHODS:
+            raise ValueError(
+                f"classifier {self.name!r} unknown calibration.method {self.calibration.method!r}; "
+                f"choose one of {list(CALIBRATION_METHODS)}"
+            )
+        if self.calibration.bins < 2:
+            raise ValueError(f"classifier {self.name!r} calibration.bins must be >= 2")
         if self.judge.max_calls_per_run < 0:
             raise ValueError(f"Classifier {self.name!r} judge.max_calls_per_run must be >= 0")
         if self.judge.lease_ttl_s <= 0:

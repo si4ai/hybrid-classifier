@@ -1,5 +1,15 @@
-"""Five-stage self-improvement loop: curate, train, calibrate, evaluate, promote/rollback."""
+"""five-stage self-improvement loop and three-layer concurrent loop primitives."""
 
+from hybrid_classifier.loop.allocator import (
+    ALL_STRATEGIES,
+    BALANCED_STRATEGIES,
+    EXPLOIT_STRATEGIES,
+    AllocationMode,
+    AllocationPlan,
+    RegimeSnapshot,
+    StrategyAllocator,
+    StrategyBackoffState,
+)
 from hybrid_classifier.loop.calibrate import CalibrateStage, ProfileCalibration
 from hybrid_classifier.loop.curate import (
     CuratedSplit,
@@ -12,9 +22,47 @@ from hybrid_classifier.loop.curate import (
     mine_gray_items,
     rows_from_records,
 )
+from hybrid_classifier.loop.derivatives import (
+    PROFILE_ORDER,
+    CycleMetricPoint,
+    CycleProgress,
+    LoopGateAction,
+    LoopGateDecision,
+    ParetoProfileSummary,
+    ProfileScoreSummary,
+    compute_cycle_progress,
+    evaluate_cycle_gate,
+    evaluate_profiles_single_pass,
+    resolve_profile_thresholds,
+)
 from hybrid_classifier.loop.evaluate import HeldoutEvaluation, HeldoutEvaluator, ProfileEvaluation
+from hybrid_classifier.loop.governor import (
+    GovernorDecision,
+    HostLease,
+    ResourceGovernor,
+    ResourceLimits,
+    unique_bundle_id,
+)
 from hybrid_classifier.loop.pipeline import STAGE_ORDER, LoopPipeline, LoopResult, StageTelemetry
 from hybrid_classifier.loop.promote import GateCheck, GateDecision, PromotionGate, PromotionStore
+from hybrid_classifier.loop.scheduler import (
+    ClassifierJobSpec,
+    MultiClassifierScheduler,
+    ScheduledSlot,
+    SchedulerCycleReport,
+)
+from hybrid_classifier.loop.tracks import (
+    VALID_TRACK_C_STATES,
+    AtomicPointerStore,
+    DatasetSnapshot,
+    PointerConflictError,
+    PointerState,
+    ServingPointers,
+    StaleBundleError,
+    TrackCState,
+    build_dataset_snapshot,
+    compute_split_hash,
+)
 from hybrid_classifier.loop.train import (
     LinearLogisticTrainer,
     PrototypeTrainer,
@@ -23,30 +71,68 @@ from hybrid_classifier.loop.train import (
 )
 
 __all__ = [
+    "ALL_STRATEGIES",
+    "BALANCED_STRATEGIES",
+    "EXPLOIT_STRATEGIES",
+    "PROFILE_ORDER",
     "STAGE_ORDER",
+    "VALID_TRACK_C_STATES",
+    "AllocationMode",
+    "AllocationPlan",
+    "AtomicPointerStore",
     "CalibrateStage",
+    "ClassifierJobSpec",
     "CurateStage",
     "CuratedSplit",
+    "CycleMetricPoint",
+    "CycleProgress",
+    "DatasetSnapshot",
     "GateCheck",
     "GateDecision",
+    "GovernorDecision",
     "HeldoutEvaluation",
     "HeldoutEvaluator",
+    "HostLease",
     "LabeledRow",
     "LinearLogisticTrainer",
+    "LoopGateAction",
+    "LoopGateDecision",
     "LoopPipeline",
     "LoopResult",
+    "MultiClassifierScheduler",
+    "ParetoProfileSummary",
+    "PointerConflictError",
+    "PointerState",
     "ProfileCalibration",
     "ProfileEvaluation",
+    "ProfileScoreSummary",
     "PromotionGate",
     "PromotionStore",
     "PrototypeTrainer",
+    "RegimeSnapshot",
+    "ResourceGovernor",
+    "ResourceLimits",
+    "ScheduledSlot",
+    "SchedulerCycleReport",
+    "ServingPointers",
     "SplitLeakError",
     "StageTelemetry",
+    "StaleBundleError",
+    "StrategyAllocator",
+    "StrategyBackoffState",
+    "TrackCState",
     "Trainer",
     "assert_disjoint",
+    "build_dataset_snapshot",
+    "compute_cycle_progress",
+    "compute_split_hash",
     "curate_judged_rows",
+    "evaluate_cycle_gate",
+    "evaluate_profiles_single_pass",
     "load_rows_jsonl",
-    "mine_gray_items",
     "make_trainer",
+    "mine_gray_items",
+    "resolve_profile_thresholds",
     "rows_from_records",
+    "unique_bundle_id",
 ]

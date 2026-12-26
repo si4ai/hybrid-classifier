@@ -7,6 +7,7 @@ import json
 import sys
 from typing import Any
 
+from hybrid_classifier.calibration import CALIBRATION_METHODS
 from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.loop.curate import CurateStage, load_rows_jsonl
 from hybrid_classifier.search.protocol import default_search_registry
@@ -20,6 +21,16 @@ from hybrid_classifier.telemetry.bundles import default_env_id
 
 
 SEARCH_UNSUPPORTED_TASKS = ("estimator", "anomaly")
+SEARCH_STRATEGIES = (
+    "monte_carlo",
+    "halving",
+    "grid",
+    "hyperband",
+    "bayesian",
+    "evolutionary",
+    "bandit",
+    "local_search",
+)
 
 
 def _reject_unsupported_search_task(cls_cfg: Any) -> None:
@@ -82,15 +93,29 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
 
         rows = load_rows_jsonl(args.input)
         heldout = load_rows_jsonl(args.heldout) if args.heldout else None
+        val_rows = load_rows_jsonl(args.val) if getattr(args, "val", None) else None
         split = CurateStage(
             heldout_fraction=args.heldout_fraction,
+            val_fraction=float(getattr(args, "val_fraction", 0.0) or 0.0),
             seed=args.seed,
-        ).run(args.classifier, rows, heldout)
+        ).run(args.classifier, rows, heldout, val_rows)
 
         registry = default_search_registry()
         strategy = registry.get(args.strategy)
         env_id = args.env_id or cfg.runtime.env_id or default_env_id()
         host_class = args.host_class
+
+        cli_profile = getattr(args, "profile", None)
+        if cli_profile is not None:
+            if cli_profile not in cls_cfg.profiles:
+                raise ValueError(
+                    f"unknown profile {cli_profile!r}; available: {sorted(cls_cfg.profiles)}"
+                )
+            target_profile: str | None = str(cli_profile)
+        elif cls_cfg.default_profile in space.profiles:
+            target_profile = cls_cfg.default_profile
+        else:
+            target_profile = None
 
         evaluator = ClassifierTrialEvaluator(
             classifier_cfg=cls_cfg,
@@ -101,6 +126,9 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
             confidence_level=space.confidence_level,
             bootstrap_resamples=space.bootstrap_resamples,
             primary_metric=space.objectives[0].metric,
+            calibration_method=getattr(args, "calibration", None),
+            top_misses=int(getattr(args, "top_misses", 0) or 0),
+            target_profile=target_profile,
         )
         runner = ParallelSearchRunner(
             evaluator=evaluator,
@@ -151,15 +179,49 @@ def register_search_subcommand(subparsers: Any) -> None:
 
     p_search = subparsers.add_parser(
         "search",
-        help="run parallel recipe search (monte carlo or successive halving) with bootstrap CIs.",
+        help="run parallel recipe search (8 strategies: monte_carlo, halving, grid, hyperband, bayesian, evolutionary, bandit, local_search) with bootstrap CIs.",
     )
     p_search.add_argument("--config", required=True, help="path to classifier TOML config.")
     p_search.add_argument("--classifier", required=True, help="named classifier.")
     p_search.add_argument("--input", required=True, help="labeled JSONL dataset.")
     p_search.add_argument(
+        "--val",
+        default=None,
+        help="optional explicit validation JSONL for search ranking and calibration (keeps --heldout untouched as final test gate).",
+    )
+    p_search.add_argument(
+        "--val-fraction",
+        type=float,
+        default=0.0,
+        help="optional deterministic stratified validation fraction carved from train when --val is not supplied (default 0.0).",
+    )
+    p_search.add_argument(
         "--heldout",
         default=None,
-        help="optional explicit held-out JSONL (must be disjoint).",
+        help="optional explicit held-out/test JSONL (must be disjoint).",
+    )
+    p_search.add_argument(
+        "--calibration",
+        default=None,
+        choices=list(CALIBRATION_METHODS),
+        help=(
+            "probability calibration fitted on val (never train or test): "
+            "none = raw probabilities; "
+            "temperature = scalar temperature scaling; "
+            "platt = logistic sigmoid calibration; "
+            "isotonic = monotonic PAVA isotonic regression."
+        ),
+    )
+    p_search.add_argument(
+        "--profile",
+        default=None,
+        help="optional operating profile for primary ranking and test evaluation (defaults to classifier default_profile).",
+    )
+    p_search.add_argument(
+        "--top-misses",
+        type=int,
+        default=0,
+        help="optional top-k worst false positives and false negatives to dump for the winning recipe (default 0).",
     )
     p_search.add_argument(
         "--space",
@@ -169,8 +231,18 @@ def register_search_subcommand(subparsers: Any) -> None:
     p_search.add_argument(
         "--strategy",
         default="monte_carlo",
-        choices=["monte_carlo", "halving"],
-        help="search strategy (default monte_carlo).",
+        choices=list(SEARCH_STRATEGIES),
+        help=(
+            "search strategy (default monte_carlo): "
+            "monte_carlo = seeded random recipes; "
+            "halving = successive halving, prune weak recipes on small data fractions; "
+            "grid = deterministic cartesian sweep, strided to --trials; "
+            "hyperband = multi-bracket halving balancing breadth and budget; "
+            "bayesian = TPE density-ratio model proposing promising recipes; "
+            "evolutionary = tournament selection, crossover, and mutation; "
+            "bandit = UCB1 allocation across encoder+head+profile families; "
+            "local_search = simulated annealing around the current recipe."
+        ),
     )
     p_search.add_argument("--trials", type=int, default=8, help="number of initial trials.")
     p_search.add_argument(

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Mapping, Sequence
 import uuid
 
-from hybrid_classifier.calibration.temperature import TemperatureCalibrator
+from hybrid_classifier.calibration.protocol import ProbabilityCalibrator
 from hybrid_classifier.features.adapter import FeatureAdapter
 from hybrid_classifier.judge.ledger import (
     AlreadyDispatched,
@@ -52,7 +52,7 @@ class SinglePassScorer:
         ledger: BudgetLedger | None = None,
         feature_adapter: FeatureAdapter | None = None,
         escalation_mode: EscalationMode = "off",
-        calibrator: TemperatureCalibrator | None = None,
+        calibrator: ProbabilityCalibrator | None = None,
         artifact_version: str = "unversioned",
         max_tokens: int | None = None,
         max_retries: int = 0,

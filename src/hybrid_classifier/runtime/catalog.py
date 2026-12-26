@@ -8,12 +8,18 @@ import threading
 from typing import Any, Sequence
 
 from hybrid_classifier.calibration.bands import BandCalibrator, compute_oof_scores
+from hybrid_classifier.calibration.protocol import ProbabilityCalibrator
 from hybrid_classifier.config.schema import (
     CatalogConfig,
     ClassifierConfig,
     EncoderConfig,
     FeatureAdapterConfig,
     JudgeConfig,
+)
+from hybrid_classifier.encoders.finetune import (
+    FineTuneConfig,
+    FineTunedEncoder,
+    VALID_FINETUNE_STRATEGIES,
 )
 from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
 from hybrid_classifier.encoders.sentence_transformer import SentenceTransformerEncoder
@@ -62,6 +68,32 @@ def _build_encoder(cfg: EncoderConfig) -> EncoderAdapter:
             dtype=cfg.dtype,
             dims=cfg.dims,
         )
+    if cfg.type == "finetuned" or cfg.type in VALID_FINETUNE_STRATEGIES:
+        strategy = cfg.strategy if cfg.type == "finetuned" else cfg.type
+        ft_cfg = FineTuneConfig(
+            strategy=strategy,
+            base_encoder=cfg.base_encoder,
+            model_name=cfg.model_name,
+            encoder_id=cfg.encoder_id,
+            revision=cfg.revision,
+            device=cfg.device,
+            dtype=cfg.dtype,
+            dims=cfg.dims,
+            input_dims=cfg.input_dims,
+            epochs=cfg.epochs,
+            learning_rate=cfg.learning_rate,
+            l2=cfg.l2,
+            margin=cfg.margin,
+            pairs_per_example=cfg.pairs_per_example,
+            lora_r=cfg.lora_r,
+            lora_alpha=cfg.lora_alpha,
+            lora_dropout=cfg.lora_dropout,
+            lora_target_modules=cfg.lora_target_modules,
+            batch_size=cfg.batch_size,
+            seed=cfg.seed,
+            checkpoint_dir=cfg.checkpoint_dir,
+        )
+        return FineTunedEncoder(ft_cfg)
     raise ValueError(f"Unsupported encoder type: {cfg.type!r}")
 
 
@@ -135,6 +167,7 @@ class VerifiedSnapshot:
     version: str
     head: HeadStrategy
     profiles: dict[str, OperatingProfile]
+    calibrator: ProbabilityCalibrator | None = None
 
 
 class ClassifierHandle:
@@ -155,6 +188,7 @@ class ClassifierHandle:
         head: HeadStrategy,
         profiles: dict[str, OperatingProfile],
         artifact_version: str,
+        calibrator: ProbabilityCalibrator | None = None,
         violations: ViolationRegistry | None = None,
     ) -> None:
         self.config = config
@@ -169,6 +203,7 @@ class ClassifierHandle:
         self.head = head
         self.profiles = profiles
         self.artifact_version = artifact_version
+        self.calibrator = calibrator
         self.violations = violations or ViolationRegistry()
         self._snapshot_lock = threading.Lock()
         self._snapshots: dict[str, VerifiedSnapshot] = {}
@@ -177,8 +212,9 @@ class ClassifierHandle:
                 version=artifact_version,
                 head=head,
                 profiles=dict(profiles),
+                calibrator=calibrator,
             )
-        self._scorer = self._make_scorer(head, profiles, artifact_version)
+        self._scorer = self._make_scorer(head, profiles, artifact_version, calibrator=calibrator)
 
     def _make_scorer(
         self,
@@ -186,6 +222,7 @@ class ClassifierHandle:
         profiles: dict[str, OperatingProfile],
         artifact_version: str,
         *,
+        calibrator: ProbabilityCalibrator | None = None,
         ledger: SqliteBudgetLedger | None = None,
         judge_all_labels: bool | None = None,
     ) -> SinglePassScorer:
@@ -211,6 +248,7 @@ class ClassifierHandle:
             max_retries=self.config.judge.max_retries,
             judge_all_labels=use_all,
             all_labels=self.config.labels,
+            calibrator=calibrator,
         )
 
     def _resolve_snapshot_r1(self) -> VerifiedSnapshot | None:
@@ -232,15 +270,17 @@ class ClassifierHandle:
             return cached
         try:
             ver, head, profiles = self.artifacts.load_version_verified(version)
+            calibrator = self.artifacts.load_calibrator(ver)
         except ManifestHashMismatchError:
             self.violations.record("manifest_hash_mismatch")
             raise
-        snap = VerifiedSnapshot(version=ver, head=head, profiles=profiles)
+        snap = VerifiedSnapshot(version=ver, head=head, profiles=profiles, calibrator=calibrator)
         with self._snapshot_lock:
             self._snapshots[ver] = snap
             self.artifact_version = ver
             self.head = head
             self.profiles = profiles
+            self.calibrator = calibrator
         return snap
 
     def predict(
@@ -259,6 +299,7 @@ class ClassifierHandle:
                     self.head,
                     self.profiles,
                     self.artifact_version,
+                    calibrator=self.calibrator,
                     ledger=ledger,
                     judge_all_labels=judge_all_labels,
                 )
@@ -278,6 +319,7 @@ class ClassifierHandle:
             snap.head,
             snap.profiles,
             snap.version,
+            calibrator=snap.calibrator,
             ledger=ledger,
             judge_all_labels=judge_all_labels,
         )
@@ -432,8 +474,10 @@ class ClassifierCatalog:
 
     def _load_classifier_handle(self, spec: ClassifierConfig, parts: HandleParts) -> ClassifierHandle:
         store = parts.store
+        calibrator: ProbabilityCalibrator | None = None
         if store.current_version() is not None:
             version, head, profiles = store.load_current()
+            calibrator = store.load_calibrator(version)
         else:
             head = LinearLogisticHead(
                 learning_rate=spec.head.learning_rate,
@@ -456,6 +500,7 @@ class ClassifierCatalog:
             head=head,
             profiles=profiles,
             artifact_version=version,
+            calibrator=calibrator,
             violations=self.violations,
         )
 
@@ -553,6 +598,15 @@ class ClassifierCatalog:
 
         adapted_items = handle.feature_adapter.adapt_items(items)
         with handle.lock.acquire():
+            encoder = self.encoder_cache.get_encoder(handle.encoder_key)
+            if isinstance(encoder, FineTunedEncoder):
+                report_progress(stage="finetune", progress_pct=20, stage_detail=f"fine-tuning encoder ({encoder.config.strategy})")
+                encoder.fit(
+                    [it.text for it in adapted_items],
+                    gold_labels,
+                    handle.config.labels,
+                )
+                self.encoder_cache.invalidate_embeddings(handle.encoder_key)
             report_progress(stage="encode", progress_pct=35, stage_detail=f"encoding {len(items)} items")
             vectors = self.encoder_cache.encode_items(handle.encoder_key, adapted_items)
             report_progress(stage="train", progress_pct=50, stage_detail="fitting head")

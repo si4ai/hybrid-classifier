@@ -147,9 +147,11 @@ def _search_argv(args: Mapping[str, Any]) -> list[list[str]]:
     ]
     strategy = _optional_str(args, "strategy")
     if strategy is not None:
-        if strategy not in ("monte_carlo", "halving"):
+        from hybrid_classifier.search.cli import SEARCH_STRATEGIES
+
+        if strategy not in SEARCH_STRATEGIES:
             raise ToolArgumentError(
-                f"argument 'strategy' must be 'monte_carlo' or 'halving', got {strategy!r}"
+                f"argument 'strategy' must be one of {list(SEARCH_STRATEGIES)}, got {strategy!r}"
             )
         argv += ["--strategy", strategy]
     for key, flag, kind in (
@@ -281,7 +283,7 @@ _SEARCH = ToolSpec(
             "input": {"type": "string", "description": "labeled JSONL dataset."},
             "heldout": {"type": "string", "description": "optional disjoint held-out JSONL."},
             "space": {"type": "string", "description": "optional search space TOML file."},
-            "strategy": {"type": "string", "enum": ["monte_carlo", "halving"], "default": "monte_carlo"},
+            "strategy": {"type": "string", "enum": ["monte_carlo", "halving", "grid", "hyperband", "bayesian", "evolutionary", "bandit", "local_search"], "default": "monte_carlo"},
             "trials": {"type": "integer", "default": 8},
             "workers": {"type": "integer", "default": 2, "description": "capped by runtime.max_workers."},
             "seed": {"type": "integer", "default": 0},
