@@ -28,6 +28,8 @@ dependencies = [
 
 [project.optional-dependencies]
 sentence-transformers = ["sentence-transformers>=3.0", "torch>=2.1"]
+finetune = ["sentence-transformers>=3.0", "torch>=2.1", "transformers>=4.40"]
+lora = ["sentence-transformers>=3.0", "torch>=2.1", "transformers>=4.40", "peft>=0.10"]
 http = ["fastapi>=0.110", "uvicorn>=0.29"]
 mcp = ["mcp>=1.0"]
 dev = ["pytest>=8.0", "pytest-xdist>=3.5"]

@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import Any, Protocol, Sequence, runtime_checkable
 
 from hybrid_classifier.config.schema import ClassifierConfig
+from hybrid_classifier.encoders.finetune import (
+    FineTuneConfig,
+    FineTunedEncoder,
+    VALID_FINETUNE_STRATEGIES,
+)
 from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
 from hybrid_classifier.heads.prototype import PrototypeHead
@@ -105,6 +110,33 @@ def _build_encoder(spec: TrialSpec, default_cfg: ClassifierConfig) -> EncoderAda
             dtype=str(enc.get("dtype", default_cfg.encoder.dtype)),
             dims=dims,
         )
+    if enc_type == "finetuned" or enc_type in VALID_FINETUNE_STRATEGIES:
+        strategy = str(enc.get("strategy", default_cfg.encoder.strategy)) if enc_type == "finetuned" else enc_type
+        lora_targets = enc.get("lora_target_modules", default_cfg.encoder.lora_target_modules)
+        ft_cfg = FineTuneConfig(
+            strategy=strategy,
+            base_encoder=str(enc.get("base_encoder", default_cfg.encoder.base_encoder)),
+            model_name=str(enc.get("model_name", default_cfg.encoder.model_name)),
+            encoder_id=str(enc.get("encoder_id", default_cfg.encoder.encoder_id)),
+            revision=str(enc.get("revision", default_cfg.encoder.revision)),
+            device=str(enc.get("device", default_cfg.encoder.device)),
+            dtype=str(enc.get("dtype", default_cfg.encoder.dtype)),
+            dims=dims,
+            input_dims=int(hp.get("input_dims", enc.get("input_dims", default_cfg.encoder.input_dims))),
+            epochs=int(hp.get("finetune_epochs", enc.get("epochs", default_cfg.encoder.epochs))),
+            learning_rate=float(hp.get("finetune_lr", enc.get("learning_rate", default_cfg.encoder.learning_rate))),
+            l2=float(hp.get("finetune_l2", enc.get("l2", default_cfg.encoder.l2))),
+            margin=float(hp.get("margin", enc.get("margin", default_cfg.encoder.margin))),
+            pairs_per_example=int(hp.get("pairs_per_example", enc.get("pairs_per_example", default_cfg.encoder.pairs_per_example))),
+            lora_r=int(hp.get("lora_r", enc.get("lora_r", default_cfg.encoder.lora_r))),
+            lora_alpha=int(hp.get("lora_alpha", enc.get("lora_alpha", default_cfg.encoder.lora_alpha))),
+            lora_dropout=float(hp.get("lora_dropout", enc.get("lora_dropout", default_cfg.encoder.lora_dropout))),
+            lora_target_modules=tuple(str(m) for m in lora_targets),
+            batch_size=int(hp.get("batch_size", enc.get("batch_size", default_cfg.encoder.batch_size))),
+            seed=int(enc.get("seed", spec.seed)),
+            checkpoint_dir=str(enc.get("checkpoint_dir", default_cfg.encoder.checkpoint_dir)),
+        )
+        return FineTunedEncoder(ft_cfg)
     raise ValueError(f"unsupported search encoder type {enc_type!r}")
 
 
@@ -189,12 +221,25 @@ class ClassifierTrialEvaluator:
         profiles, profile_name = _resolve_profiles(spec, self.classifier_cfg)
 
         cache = self._encoder_cache
-        enc_key: EncoderKey = (
-            f"{encoder.encoder_id}:{encoder.dims}",
-            encoder.revision,
-            encoder.device,
-            encoder.dtype,
-        )
+        if isinstance(encoder, FineTunedEncoder):
+            encoder.fit(
+                [r.item.text for r in train_rows],
+                [list(r.labels) for r in train_rows],
+                self.classifier_cfg.labels,
+            )
+            enc_key: EncoderKey = (
+                f"{encoder.encoder_id}:{encoder.dims}:{spec.trial_id}",
+                encoder.revision,
+                encoder.device,
+                encoder.dtype,
+            )
+        else:
+            enc_key = (
+                f"{encoder.encoder_id}:{encoder.dims}",
+                encoder.revision,
+                encoder.device,
+                encoder.dtype,
+            )
         cache.acquire(enc_key, lambda: encoder)
 
         train_vecs = cache.encode_items(enc_key, [r.item for r in train_rows])
