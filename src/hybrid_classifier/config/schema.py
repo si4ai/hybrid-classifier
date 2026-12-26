@@ -89,6 +89,10 @@ class JudgeConfig:
     candidate_scope: str = "gray"
     include_local_scores: bool = False
     local_scores_top_k: int | None = None
+    # file_queue only: seconds to wait for a verdict file after writing a request.
+    # 0.0 keeps async mode non-blocking; a positive value lets a synchronous or batch
+    # judge flow settle verdicts within the same predict call.
+    poll_timeout_s: float = 0.0
 
 
 TASK_KINDS = ("classifier", "estimator")
@@ -204,6 +208,8 @@ class ClassifierConfig:
             raise ValueError(f"Classifier {self.name!r} judge.timeout_s must be positive")
         if self.judge.max_retries < 0:
             raise ValueError(f"Classifier {self.name!r} judge.max_retries must be >= 0")
+        if self.judge.poll_timeout_s < 0:
+            raise ValueError(f"Classifier {self.name!r} judge.poll_timeout_s must be >= 0")
         if self.judge.candidate_scope not in ("gray", "all"):
             raise ValueError(
                 f"Classifier {self.name!r} judge.candidate_scope must be 'gray' or 'all'"

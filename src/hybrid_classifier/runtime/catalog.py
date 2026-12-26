@@ -87,7 +87,9 @@ def _build_judge(cfg: JudgeConfig) -> JudgeAdapter:
     if cfg.adapter == "noop":
         return NoopJudge()
     if cfg.adapter == "file_queue":
-        return FileQueueJudge(cfg.queue_dir or "state/judge_queue")
+        return FileQueueJudge(
+            cfg.queue_dir or "state/judge_queue", poll_timeout_s=float(cfg.poll_timeout_s)
+        )
     if cfg.adapter == "cli_stdio":
         return CliStdioJudge(cfg.command, timeout_s=cfg.timeout_s)
     if cfg.adapter == "openai_compatible":

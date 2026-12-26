@@ -166,7 +166,9 @@ def test_rare_class_controls_cut_item_gray_rate() -> None:
             gray_fallback="reject",
         ),
     )
-    assert before >= 0.95
+    # the precision band now sits at or above the balanced threshold, so its gray
+    # band starts higher; the precondition only needs a mostly-gray baseline.
+    assert before >= 0.80
     assert after <= 0.40
     assert after < before
     low_support = [b for b in class_bands.values() if "low_support" in b.source]

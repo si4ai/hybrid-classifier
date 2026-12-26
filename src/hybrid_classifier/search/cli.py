@@ -131,6 +131,7 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
             journal.update(**summarize_search_report(report.to_dict()))
         except Exception:
             pass
+    _record_search_learning(cfg.runtime.state_dir, args.classifier, report, len(split.train))
     print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     if report.total_trials > 0 and report.completed_trials == 0:
         errors = sorted({str(t.error) for t in report.trials if t.error})
@@ -201,3 +202,33 @@ def register_search_subcommand(subparsers: Any) -> None:
         help="optional path to write env-stamped trial telemetry bundle JSON.",
     )
     p_search.set_defaults(func=cmd_search)
+
+
+def _record_search_learning(state_dir: Any, classifier: str, report: Any, train_rows: int | None) -> None:
+    """append one learning-curve point per completed search trial; never fails search."""
+    try:
+        from hybrid_classifier.dashboard.learning import append_learning_point
+
+        for trial in getattr(report, "trials", ()) or ():
+            if getattr(trial, "status", None) != "ok":
+                continue
+            metrics = getattr(trial, "metrics", None) or {}
+            fraction = getattr(trial, "data_fraction", None)
+            n_samples = None
+            if isinstance(train_rows, int) and isinstance(fraction, (int, float)):
+                n_samples = int(round(train_rows * float(fraction)))
+            append_learning_point(
+                state_dir,
+                classifier,
+                {
+                    "fraction": float(fraction) if isinstance(fraction, (int, float)) else 1.0,
+                    "n_samples": n_samples,
+                    "train_f1": metrics.get("train_micro_f1", metrics.get("train_f1")),
+                    "val_f1": metrics.get("micro_f1", metrics.get("val_f1")),
+                    "gray_zone_rate": metrics.get("gray_zone_rate"),
+                    "source": "search",
+                    "trial": getattr(trial, "trial_id", None),
+                },
+            )
+    except Exception:
+        pass

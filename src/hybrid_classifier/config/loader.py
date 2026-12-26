@@ -182,6 +182,7 @@ def _parse_classifier(
             if judge_raw.get("local_scores_top_k") is None
             else int(judge_raw["local_scores_top_k"])
         ),
+        poll_timeout_s=float(judge_raw.get("poll_timeout_s", 0.0)),
     )
 
     estimator_profiles: dict[str, EstimatorProfile] = {}
@@ -336,6 +337,24 @@ def load_config(
     return _resolve_miner_paths(cfg, Path(path).resolve().parent)
 
 
+def _resolve_relative_miner_path(path: str, base_dir: Path) -> Path:
+    """resolve a relative miner path against the config directory, falling back to cwd.
+
+    the config directory wins when the file (or directory) exists there. when it does
+    not, but the same relative path exists under the working directory, the working
+    directory copy is used, so a config kept in a subdirectory still finds logs written
+    next to the command. when neither exists, the config-directory path is kept and the
+    miner later treats it as an empty source.
+    """
+    config_path = base_dir / path
+    if config_path.exists():
+        return config_path
+    cwd_path = Path.cwd() / path
+    if cwd_path.exists():
+        return cwd_path.resolve()
+    return config_path
+
+
 def _resolve_miner_paths(cfg: CatalogConfig, base_dir: Path) -> CatalogConfig:
     """make relative configured miner paths relative to the config file directory."""
 
@@ -345,7 +364,7 @@ def _resolve_miner_paths(cfg: CatalogConfig, base_dir: Path) -> CatalogConfig:
         miners = []
         for miner in clf.miners:
             if miner.path and not Path(miner.path).is_absolute():
-                miner = replace(miner, path=str(base_dir / miner.path))
+                miner = replace(miner, path=str(_resolve_relative_miner_path(miner.path, base_dir)))
                 changed = True
             miners.append(miner)
         if changed:
