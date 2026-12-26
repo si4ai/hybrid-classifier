@@ -298,9 +298,17 @@ class ParallelSearchRunner:
         self.host_class = host_class
         self.monitor = SystemResourceMonitor(probe_gpu=probe_gpu)
 
-    def _run_batch(self, specs: Sequence[TrialSpec]) -> list[TrialResult]:
+    def _run_batch(
+        self,
+        specs: Sequence[TrialSpec],
+        *,
+        done_before: int = 0,
+        planned_total: int | None = None,
+    ) -> list[TrialResult]:
         if not specs:
             return []
+        from hybrid_classifier.dashboard.recorder import report_progress
+
         results: list[TrialResult] = []
         with ThreadPoolExecutor(max_workers=self.effective_workers) as pool:
             future_map = {pool.submit(self.evaluator.evaluate, s): s for s in specs}
@@ -322,6 +330,13 @@ class ParallelSearchRunner:
                             error=str(exc),
                         )
                     )
+                done = done_before + len(results)
+                total = max(planned_total or 0, done)
+                report_progress(
+                    stage=f"trial {done}/{total}",
+                    progress_pct=round(100.0 * done / total, 3) if total else None,
+                    stage_detail=f"rung {spec.rung} trial {spec.trial_id} finished",
+                )
         results.sort(key=lambda r: (r.rung, r.trial_id))
         return results
 
@@ -338,7 +353,11 @@ class ParallelSearchRunner:
         all_results: list[TrialResult] = []
         batch = strategy.plan(space, max_trials=max_trials, seed=seed)
         while batch:
-            rung_results = self._run_batch(batch)
+            rung_results = self._run_batch(
+                batch,
+                done_before=len(all_results),
+                planned_total=max(max_trials, len(all_results) + len(batch)),
+            )
             all_results.extend(rung_results)
             batch = strategy.next_rung(space, all_results, seed=seed)
 

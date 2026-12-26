@@ -9,10 +9,12 @@ change the command result: the dashboard is an observer, not part of the run.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import threading
 import time
 from typing import Any, Iterator
 import uuid
@@ -20,6 +22,9 @@ import uuid
 RUNS_DIR = "runs"
 ACTIVE_DIR = "active"
 MAX_RUN_RECORDS = 200
+PROGRESS_FIELDS = ("stage", "progress_pct", "stage_detail")
+
+_CURRENT_JOURNAL: ContextVar["RunJournal | None"] = ContextVar("hc_run_journal", default=None)
 
 
 def dashboard_dir(state_dir: str | Path) -> Path:
@@ -57,6 +62,8 @@ class RunJournal:
         self.started_at = _now()
         self.details: dict[str, Any] = {}
         self.status = "completed"
+        self._marker_lock = threading.Lock()
+        self._progress: dict[str, Any] = {}
 
     @property
     def marker(self) -> Path:
@@ -64,6 +71,44 @@ class RunJournal:
 
     def update(self, **details: Any) -> None:
         self.details.update(details)
+
+    def update_progress(
+        self,
+        *,
+        stage: str | None = None,
+        progress_pct: float | int | None = None,
+        stage_detail: str | None = None,
+    ) -> None:
+        """persist stage progress onto this run's active marker (best effort).
+
+        progress_pct is clamped to 0..100; a non-numeric value is stored as None.
+        """
+        pct: float | None
+        if progress_pct is None or isinstance(progress_pct, bool):
+            pct = None
+        else:
+            try:
+                pct = round(min(100.0, max(0.0, float(progress_pct))), 3)
+            except (TypeError, ValueError):
+                pct = None
+        progress = {
+            "stage": None if stage is None else str(stage),
+            "progress_pct": pct,
+            "stage_detail": None if stage_detail is None else str(stage_detail),
+        }
+        try:
+            with self._marker_lock:
+                self._progress = progress
+                marker = self.marker
+                if not marker.is_file():
+                    return
+                row = json.loads(marker.read_text(encoding="utf-8"))
+                if not isinstance(row, dict):
+                    return
+                row.update(progress)
+                _write_json(marker, row)
+        except (OSError, TypeError, ValueError):
+            pass
 
     def _record(self, status: str) -> dict[str, Any]:
         return {
@@ -101,7 +146,8 @@ class RunJournal:
         except (OSError, TypeError, ValueError):
             pass
         try:
-            self.marker.unlink()
+            with self._marker_lock:
+                self.marker.unlink()
         except OSError:
             pass
 
@@ -114,6 +160,7 @@ def journal_run(state_dir: str | Path | None, *, kind: str, classifier: str) -> 
         return
     journal = RunJournal(state_dir, kind=kind, classifier=classifier)
     journal.start()
+    token = _CURRENT_JOURNAL.set(journal)
     try:
         yield journal
     except BaseException:
@@ -121,6 +168,24 @@ def journal_run(state_dir: str | Path | None, *, kind: str, classifier: str) -> 
         raise
     else:
         journal.finish(journal.status)
+    finally:
+        _CURRENT_JOURNAL.reset(token)
+
+
+def report_progress(
+    *,
+    stage: str | None = None,
+    progress_pct: float | int | None = None,
+    stage_detail: str | None = None,
+) -> None:
+    """report stage progress for the run journal active in this context, if any."""
+    journal = _CURRENT_JOURNAL.get()
+    if journal is None:
+        return
+    try:
+        journal.update_progress(stage=stage, progress_pct=progress_pct, stage_detail=stage_detail)
+    except Exception:
+        pass
 
 
 def state_dir_of(config_path: str | Path) -> str | None:
@@ -192,4 +257,14 @@ def summarize_search_report(report: dict[str, Any]) -> dict[str, Any]:
         "promotion": promotion if isinstance(promotion, dict) else None,
         "bottleneck": snap.get("bottleneck") if isinstance(snap, dict) else None,
         "resources": snap if isinstance(snap, dict) else None,
+        **_search_rows(report),
     }
+
+
+def _search_rows(report: dict[str, Any]) -> dict[str, Any]:
+    try:
+        from hybrid_classifier.dashboard.leaderboard import search_rows
+
+        return search_rows(report)
+    except Exception:
+        return {"leaderboard": [], "pareto_frontier": []}

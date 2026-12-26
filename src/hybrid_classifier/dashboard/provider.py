@@ -165,6 +165,64 @@ class DashboardProvider:
         snap = asdict(self.monitor.snapshot(stage="dashboard"))
         return {"resources": snap, "bottleneck": snap.get("bottleneck")}
 
+    def _search_records(self) -> list[dict[str, Any]]:
+        """search run records, newest first: finished runs, then active runs."""
+        runs = self.runs()
+        finished = [r for r in runs["recent"] if r.get("kind") == "search"]
+        active = [r for r in runs["active"] if r.get("kind") == "search"]
+        active.sort(key=lambda r: str(r.get("started_at") or ""), reverse=True)
+        return finished + active
+
+    def search(self, run_key: str | None = None) -> dict[str, Any]:
+        """leaderboard and pareto frontier of one search run (latest when run_key is None)."""
+        records = self._search_records()
+        chosen: dict[str, Any] | None = None
+        if run_key is None:
+            chosen = records[0] if records else None
+        else:
+            chosen = next((r for r in records if r.get("run_key") == run_key), None)
+        if chosen is None:
+            return {"run_key": None, "leaderboard": [], "pareto_frontier": []}
+        leaderboard = chosen.get("leaderboard")
+        pareto = chosen.get("pareto_frontier")
+        return {
+            "run_key": chosen.get("run_key"),
+            "classifier": chosen.get("classifier"),
+            "status": chosen.get("status"),
+            "strategy": chosen.get("strategy"),
+            "finished_at": chosen.get("finished_at"),
+            "best_trial_id": chosen.get("best_trial_id"),
+            "leaderboard": leaderboard if isinstance(leaderboard, list) else [],
+            "pareto_frontier": pareto if isinstance(pareto, list) else [],
+        }
+
+    def learning_curves(self, classifier: str | None = None) -> dict[str, Any]:
+        """learning-curve record for one classifier, or the most recent record."""
+        from hybrid_classifier.dashboard.learning import (
+            empty_learning_curve,
+            read_learning_curves,
+        )
+
+        records = read_learning_curves(self.state_dir)
+        curves = {
+            name: {
+                "classifier": rec.get("classifier"),
+                "generated_at": rec.get("generated_at"),
+                "diagnosis": rec.get("diagnosis"),
+                "rationale": rec.get("rationale"),
+                "points": rec.get("points") if isinstance(rec.get("points"), list) else [],
+            }
+            for name, rec in records.items()
+        }
+        if classifier is not None:
+            top = curves.get(classifier) or empty_learning_curve(classifier)
+        elif curves:
+            latest = max(curves.values(), key=lambda c: str(c.get("generated_at") or ""))
+            top = latest
+        else:
+            top = empty_learning_curve(None)
+        return {**top, "classifiers": curves}
+
     def summary(self) -> dict[str, Any]:
         runs = self.runs()
         resources = self.resources()

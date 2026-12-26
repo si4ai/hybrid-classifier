@@ -53,6 +53,9 @@ def cmd_search(args: argparse.Namespace) -> int:
 
 def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
 
+    from hybrid_classifier.dashboard.recorder import report_progress
+
+    report_progress(stage="plan", progress_pct=0, stage_detail="loading search space and rows")
     try:
         cfg = load_config(args.config)
         if args.classifier not in cfg.classifiers:

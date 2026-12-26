@@ -178,6 +178,7 @@ class LoopPipeline:
     ) -> LoopResult:
         run_id = uuid.uuid4().hex[:12]
         self._telemetry = []
+        from hybrid_classifier.dashboard.recorder import report_progress
         profile_names = tuple(self.spec.active_profiles) or tuple(self.spec.profiles)
         gate_profile = self.spec.default_profile
         envelope = RunEnvelope(
@@ -193,6 +194,7 @@ class LoopPipeline:
         self._ensure_encoder()
 
         # Stage 1: optional domain mining + curate (preserving disjoint split invariants).
+        report_progress(stage="curate", progress_pct=10, stage_detail="mining and splitting rows")
         t0 = time.perf_counter()
         mined_added = 0
         mined_skipped_heldout = 0
@@ -214,6 +216,7 @@ class LoopPipeline:
         self._record("curate", t0)
 
         # Stage 2: train on the train split only.
+        report_progress(stage="train", progress_pct=30, stage_detail="encoding and fitting the candidate head")
         t0 = time.perf_counter()
         vectors = self.catalog.encoder_cache.encode_items(
             self.encoder_key, [r.item for r in split.train]
@@ -224,6 +227,7 @@ class LoopPipeline:
         self._record("train", t0)
 
         # Stage 3: calibrate profiles on train scores only.
+        report_progress(stage="calibrate", progress_pct=50, stage_detail="calibrating profile bands")
         t0 = time.perf_counter()
         calibrator = CalibrateStage(
             encoder_key=self.encoder_key,
@@ -238,6 +242,7 @@ class LoopPipeline:
         self._record("calibrate", t0)
 
         # Stage 4: held-out evaluation of candidate and incumbent.
+        report_progress(stage="evaluate", progress_pct=70, stage_detail="scoring candidate and incumbent on held-out rows")
         t0 = time.perf_counter()
         evaluator = HeldoutEvaluator(
             classifier=self.classifier,
@@ -260,6 +265,7 @@ class LoopPipeline:
         self._record("evaluate", t0)
 
         # Stage 5: gate, staged publish, then CAS promotion under lock.
+        report_progress(stage="promote", progress_pct=90, stage_detail="gating and publishing the candidate")
         t0 = time.perf_counter()
         decision: GateDecision = self.gate.decide(
             gate_profile=gate_profile,
