@@ -14,8 +14,8 @@ def _config(tmp_path: Path) -> Path:
     cfg = tmp_path / "hc.toml"
     cfg.write_text(
         "[runtime]\n"
-        f'artifact_dir = "{tmp_path / "artifacts"}"\n'
-        f'state_dir = "{tmp_path / "state"}"\n'
+        f'artifact_dir = "{(tmp_path / "artifacts").as_posix()}"\n'
+        f'state_dir = "{(tmp_path / "state").as_posix()}"\n'
         "max_workers = 2\n\n"
         "[classifiers.wake]\n"
         'labels = ["wake"]\n'

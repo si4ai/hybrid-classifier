@@ -6,7 +6,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import time
 from typing import Any, Literal, Mapping, Sequence
 
 from hybrid_classifier.loop.curate import LabeledRow
@@ -249,8 +251,19 @@ class AtomicPointerStore:
     def _read_unlocked(self) -> PointerState:
         if not self.pointers_path.exists():
             return PointerState(classifier=self.classifier)
-        raw = json.loads(self.pointers_path.read_text(encoding="utf-8"))
-        return PointerState.from_dict(raw)
+        if os.name != "nt":
+            raw = json.loads(self.pointers_path.read_text(encoding="utf-8"))
+            return PointerState.from_dict(raw)
+        attempts = 40
+        for attempt in range(attempts):
+            try:
+                raw = json.loads(self.pointers_path.read_text(encoding="utf-8"))
+                return PointerState.from_dict(raw)
+            except PermissionError:
+                if attempt + 1 >= attempts:
+                    raise
+                time.sleep(min(0.05, 0.002 * (1.25 ** attempt)))
+        raise RuntimeError("unreachable")
 
     def _write_unlocked(self, state: PointerState) -> PointerState:
         payload = json.dumps(state.to_dict(), indent=2, sort_keys=True) + "\n"
