@@ -352,30 +352,22 @@ details.rationale { margin-top: 0.45rem; font-size: 0.78rem; color: var(--muted)
 details.rationale summary { cursor: pointer; font-weight: 500; color: var(--indigo); }
 details.rationale ul { margin: 0.35rem 0 0; padding-left: 1.15rem; }
 
-/* Contract-ready two-column grid */
-.split-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-  gap: 1rem;
-  margin-bottom: 1rem;
-}
-.split-grid > section.panel { margin-bottom: 0; }
-.contract-note {
-  margin-top: 0.65rem;
-  padding: 0.6rem 0.75rem;
-  border-radius: 6px;
-  background: var(--surface-alt);
-  border: 1px dashed var(--border);
-  font-size: 0.79rem;
-  color: var(--muted);
-}
-.contract-note code {
-  font-family: var(--mono);
-  font-size: 0.75rem;
-  background: var(--neutral-bg);
-  padding: 0.05rem 0.3rem;
-  border-radius: 3px;
-}
+.bar-fill.indigo { background: var(--indigo); }
+.active-stage-row { display: flex; justify-content: space-between; align-items: baseline; gap: 0.4rem; font-size: 0.77rem; color: var(--indigo); font-weight: 600; margin-top: 0.35rem; }
+.active-detail { font-size: 0.75rem; color: var(--muted); margin-top: 0.2rem; }
+.chart-box { border: 1px solid var(--border-soft); border-radius: 6px; background: var(--surface-alt); padding: 0.55rem 0.65rem; margin-bottom: 0.7rem; }
+.chart-box svg { display: block; width: 100%; height: auto; max-height: 235px; }
+.chart-box svg text { font-size: 10px; fill: #526173; }
+.chart-box svg .sub { font-size: 9px; fill: #7b8a9e; }
+.chart-box svg .gy { stroke: #e2e8f0; stroke-width: 1; }
+.chart-box svg .gx { stroke: #edf1f6; stroke-width: 1; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 0.75rem; font-size: 0.75rem; color: var(--muted); margin-bottom: 0.35rem; }
+.lg-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 0.3rem; vertical-align: middle; }
+.diag-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.75rem; padding: 0.55rem 0.8rem; border-radius: 6px; border: 1px solid var(--border-soft); background: var(--surface-alt); margin-bottom: 0.7rem; font-size: 0.82rem; }
+.diag-banner.amber { background: var(--amber-bg); border-color: #f0c987; }
+.diag-banner.teal { background: var(--teal-bg); border-color: #a9ddd6; }
+th.sortable { cursor: pointer; user-select: none; }
+th.sortable:hover { color: var(--ink); }
 
 footer.foot {
   margin-top: 0.5rem;
@@ -553,38 +545,50 @@ footer.foot {
     <div class="clf-grid" id="classifiers-cards"></div>
   </section>
 
-  <div class="split-grid" id="sec-contract-gaps">
-    <section class="panel" id="sec-leaderboard" aria-labelledby="h-leaderboard">
-      <div class="panel-head">
-        <h2 id="h-leaderboard">Recipe leaderboard &amp; pareto frontier</h2>
-        <span class="pill pill-indigo" id="lb-badge">best-recipe view</span>
+  <section class="panel" id="sec-leaderboard" aria-labelledby="h-leaderboard">
+    <div class="panel-head">
+      <h2 id="h-leaderboard">Recipe leaderboard &amp; pareto frontier</h2>
+      <span class="pill pill-neutral" id="lb-badge">loading</span>
+    </div>
+    <div class="filter-bar">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem;">
+        <label class="muted" for="lb-run-select">search run:</label>
+        <select id="lb-run-select" class="ctl"><option value="">latest search</option></select>
+        <div class="seg" role="group" aria-label="filter trials" id="lb-filter-seg">
+          <button type="button" data-lb-filter="all" class="active">all trials</button>
+          <button type="button" data-lb-filter="pareto">pareto frontier only</button>
+        </div>
+        <div class="seg" role="group" aria-label="pareto X axis" id="lb-x-seg">
+          <button type="button" data-lb-x="latency_ms" class="active">latency_ms</button>
+          <button type="button" data-lb-x="gray_zone_rate">gray_zone_rate</button>
+        </div>
       </div>
-      <div id="leaderboard-body"></div>
-    </section>
+      <span class="muted" id="lb-meta">0 trials</span>
+    </div>
+    <div id="lb-chart"></div>
+    <div id="leaderboard-body"></div>
+  </section>
 
-    <section class="panel" id="sec-learning-curves" aria-labelledby="h-lc">
-      <div class="panel-head">
-        <h2 id="h-lc">learning-curve bottleneck View</h2>
-        <span class="pill pill-amber">awaiting backend route</span>
+  <section class="panel" id="sec-learning-curves" aria-labelledby="h-lc">
+    <div class="panel-head">
+      <h2 id="h-lc">learning-curve bottleneck view</h2>
+      <span class="pill" id="lc-badge">loading</span>
+    </div>
+    <div class="filter-bar">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem;">
+        <label class="muted" for="lc-clf-select">Classifier:</label>
+        <select id="lc-clf-select" class="ctl"><option value="">latest recorded</option></select>
       </div>
-      <div id="lc-body">
-        <div class="empty">
-          <strong>Not yet reported by backend.</strong> No synthetic data is shown here.
-          Once exposed, this panel plots 25% / 50% / 75% / 100% label-fraction train-vs-validation curves
-          and classifies data-limited vs capacity-limited bottlenecks.
-        </div>
-        <div class="contract-note">
-          Expected route: <code>GET /api/dashboard/learning-curves</code> (or per-run <code>learning_curve[]</code>
-          with <code>fraction</code>, <code>train_f1</code>, <code>val_f1</code>, <code>n_samples</code>, and
-          <code>diagnosis</code>).
-        </div>
-      </div>
-    </section>
-  </div>
+      <span class="muted" id="lc-meta">&mdash;</span>
+    </div>
+    <div id="lc-diagnosis"></div>
+    <div id="lc-chart"></div>
+    <div id="lc-body"></div>
+  </section>
 
   <footer class="foot">
     <span>Read-only GET polling (3 s) &middot; Zero mutation endpoints</span>
-    <span id="foot-sources">Endpoints: /api/dashboard/summary, /api/dashboard/runs, /api/dashboard/resources, /metrics</span>
+    <span id="foot-sources">Endpoints: /api/dashboard/summary, /api/dashboard/runs, /api/dashboard/resources, /metrics, /api/dashboard/search, /api/dashboard/learning-curves</span>
   </footer>
 </main>
 
@@ -599,12 +603,27 @@ footer.foot {
     paused: false,
     kindFilter: "all",
     clfFilter: "all",
+    searchRunKey: "",
+    lbFilter: "all",
+    lbXAxis: "latency_ms",
+    lbSortKey: "rank",
+    lbSortDir: "asc",
+    lcClassifier: "",
     lastSummary: null,
     lastRuns: null,
     lastResources: null,
     lastMetrics: null,
+    lastSearch: null,
+    lastLearning: null,
     lastUpdatedAt: null,
     inFlight: false
+  };
+
+  var DIAG_COPY = {
+    data_limited: { label: "data-limited", tone: "amber", help: "more labeled training data is likely to improve validation F1." },
+    capacity_limited: { label: "capacity-limited", tone: "amber", help: "training F1 is low with a small gap; try a richer encoder or head." },
+    balanced: { label: "balanced", tone: "teal", help: "validation F1 is steady with a small train-validation gap." },
+    insufficient_data: { label: "insufficient data", tone: "neutral", help: "record at least two label fractions with train and validation F1." }
   };
 
   var BOTTLENECK_COPY = {
@@ -948,9 +967,21 @@ footer.foot {
     } else {
       activeEl.innerHTML = '<div class="active-grid">' + active.map(function (r) {
         var elapsed = fmtDuration(r.started_at, null, nowMs);
-        var stageLine = r.stage
-          ? ("Stage: " + esc(r.stage) + (isNum(r.progress_pct) ? " (" + fmtPct(r.progress_pct, false) + ")" : ""))
-          : "Stage progress awaiting backend field";
+        var hasPct = isNum(r.progress_pct);
+        var pct = hasPct ? Math.max(0, Math.min(100, r.progress_pct)) : null;
+        var hasStage = Boolean(r.stage) || hasPct || Boolean(r.stage_detail);
+        var stageBlock = "";
+        if (hasStage) {
+          stageBlock =
+            '<div class="active-stage-row">' +
+              "<span>" + esc(r.stage || "running") + "</span>" +
+              (hasPct ? '<span class="mono">' + esc(fmtPct(pct, false)) + "</span>" : "") +
+            "</div>" +
+            (hasPct ? '<div class="bar-track" aria-label="stage progress"><div class="bar-fill indigo" style="width:' + pct.toFixed(1) + '%"></div></div>' : "") +
+            (r.stage_detail ? '<div class="active-detail">' + esc(r.stage_detail) + "</div>" : "");
+        } else {
+          stageBlock = '<div class="active-detail">running -- stage not reported</div>';
+        }
         return (
           '<div class="active-card">' +
             '<div class="active-head">' +
@@ -962,7 +993,7 @@ footer.foot {
               '<span class="mono">elapsed ' + esc(elapsed) + "</span>" +
               "<span>started " + esc(fmtTime(r.started_at)) + "</span>" +
             "</div>" +
-            '<div class="active-stage">' + stageLine + "</div>" +
+            stageBlock +
           "</div>"
         );
       }).join("") + "</div>";
@@ -1203,69 +1234,222 @@ footer.foot {
     }).join("");
   }
 
-  function renderLeaderboard(runs) {
-    var recent = (runs && Array.isArray(runs.recent)) ? runs.recent : [];
-    var searches = recent.filter(function (r) { return r.kind === "search"; });
-    var el = document.getElementById("leaderboard-body");
-    var badge = document.getElementById("lb-badge");
+  function syncSearchSelect(runs, search) {
+    var sel = document.getElementById("lb-run-select");
+    if (!sel) return;
+    var items = [], seen = {};
+    function add(r) {
+      if (!r || r.kind !== "search" || !r.run_key || seen[r.run_key]) return;
+      seen[r.run_key] = true;
+      items.push({ k: r.run_key, l: (r.classifier || "search") + " (" + (r.strategy || r.status || r.run_key) + ")" });
+    }
+    if (runs && Array.isArray(runs.recent)) runs.recent.forEach(add);
+    if (runs && Array.isArray(runs.active)) runs.active.forEach(add);
+    if (search && search.run_key && !seen[search.run_key]) items.push({ k: search.run_key, l: (search.classifier || "search") + " (" + search.run_key + ")" });
+    var opts = '<option value="">latest search</option>' + items.map(function (it) { return '<option value="' + esc(it.k) + '">' + esc(it.l) + "</option>"; }).join("");
+    if (sel.innerHTML !== opts) sel.innerHTML = opts;
+    if (state.searchRunKey && seen[state.searchRunKey]) sel.value = state.searchRunKey;
+    else if (!state.searchRunKey) sel.value = "";
+  }
 
-    if (!searches.length) {
-      badge.textContent = "awaiting search runs";
-      badge.className = "pill pill-amber";
-      el.innerHTML =
-        '<div class="empty">No recipe-search runs recorded yet. Run <code>hc search</code> to populate best-recipe summaries.</div>' +
-        '<div class="contract-note">Full multi-trial leaderboard and pareto frontier rows (<code>leaderboard[]</code>, <code>pareto_frontier[]</code>) will render automatically once exposed on <code>/api/dashboard/runs</code> or <code>/api/dashboard/search</code>.</div>';
+  function fmtHyperparams(hp) {
+    if (!hp || typeof hp !== "object") return EM;
+    var ks = Object.keys(hp);
+    if (!ks.length) return EM;
+    return ks.slice(0, 4).map(function (k) {
+      var v = hp[k];
+      return k + "=" + (typeof v === "number" ? fmtNum(v, 3) : String(v));
+    }).join(", ") + (ks.length > 4 ? " ..." : "");
+  }
+
+  function buildParetoSvg(rows, bestId, xKey) {
+    var pts = rows.filter(function (r) { var o = r.objectives || {}; return isNum(o.micro_f1) && isNum(o[xKey]); });
+    if (!pts.length) return '<div class="muted" style="margin-bottom:0.6rem;">No trials with both micro_f1 and ' + esc(xKey) + " to plot.</div>";
+    var W = 560, H = 220, L = 48, R = 18, T = 16, B = 34, pw = W - L - R, ph = H - T - B;
+    var xs = pts.map(function (p) { return p.objectives[xKey]; });
+    var ys = pts.map(function (p) { return p.objectives.micro_f1; });
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
+    var y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    if (x1 === x0) { x0 = Math.max(0, x0 - 1); x1 += 1; } else { var xp = (x1 - x0) * 0.08; x0 = Math.max(0, x0 - xp); x1 += xp; }
+    y0 = Math.max(0, Math.min(y0 - 0.04, y1 - 0.1));
+    y1 = Math.min(1, Math.max(y1 + 0.04, y0 + 0.1));
+    function sx(v) { return L + ((v - x0) / (x1 - x0)) * pw; }
+    function sy(v) { return T + (1 - (v - y0) / (y1 - y0)) * ph; }
+
+    var grid = "";
+    for (var i = 0; i <= 4; i++) {
+      var gy = T + (ph * i) / 4, yv = y1 - ((y1 - y0) * i) / 4;
+      var gx = L + (pw * i) / 4, xv = x0 + ((x1 - x0) * i) / 4;
+      grid += '<line class="gy" x1="' + L + '" y1="' + gy.toFixed(1) + '" x2="' + (W - R) + '" y2="' + gy.toFixed(1) + '"/>' +
+        '<text x="' + (L - 6) + '" y="' + (gy + 3).toFixed(1) + '" text-anchor="end">' + yv.toFixed(2) + "</text>" +
+        '<line class="gx" x1="' + gx.toFixed(1) + '" y1="' + T + '" x2="' + gx.toFixed(1) + '" y2="' + (H - B) + '"/>' +
+        '<text x="' + gx.toFixed(1) + '" y="' + (H - B + 14) + '" text-anchor="middle">' + (xKey === "gray_zone_rate" ? (xv * 100).toFixed(0) + "%" : fmtNum(xv, 1)) + "</text>";
+    }
+    var fr = pts.filter(function (p) { return p.is_pareto; }).sort(function (a, b) { return a.objectives[xKey] - b.objectives[xKey]; });
+    var poly = fr.length >= 2
+      ? '<polyline fill="none" stroke="#0d7a6f" stroke-width="2" stroke-dasharray="4 2" points="' + fr.map(function (p) { return sx(p.objectives[xKey]).toFixed(1) + "," + sy(p.objectives.micro_f1).toFixed(1); }).join(" ") + '"/>'
+      : "";
+    var dots = pts.map(function (p) {
+      var o = p.objectives, cx = sx(o[xKey]).toFixed(1), cy = sy(o.micro_f1).toFixed(1);
+      var tip = ["trial " + (p.trial_id || EM), [p.encoder, p.head, p.profile].filter(Boolean).join(" / "), "micro_f1=" + fmtNum(o.micro_f1, 4), isNum(o.latency_ms) ? "latency_ms=" + fmtNum(o.latency_ms, 2) : "", isNum(o.gray_zone_rate) ? "gray_zone_rate=" + fmtPct(o.gray_zone_rate, true) : ""].filter(Boolean).join(" | ");
+      var ring = bestId && p.trial_id === bestId ? '<circle cx="' + cx + '" cy="' + cy + '" r="8" fill="none" stroke="#2b4c9b" stroke-width="2"/>' : "";
+      return ring + '<circle cx="' + cx + '" cy="' + cy + '" r="' + (p.is_pareto ? 5 : 4) + '" fill="' + (p.is_pareto ? "#0d7a6f" : "#94a3b8") + '" stroke="#fff" stroke-width="1.2"><title>' + esc(tip) + "</title></circle>";
+    }).join("");
+    var xLbl = xKey === "gray_zone_rate" ? "gray_zone_rate (lower is better)" : "latency_ms (lower is better)";
+    return '<div class="chart-box"><div class="chart-legend">' +
+      '<span><span class="lg-dot" style="background:#0d7a6f"></span>pareto frontier</span>' +
+      '<span><span class="lg-dot" style="background:#94a3b8"></span>dominated trial</span>' +
+      '<span><span class="lg-dot" style="background:#fff;border:2px solid #2b4c9b"></span>best trial</span></div>' +
+      '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="pareto frontier scatter plot">' + grid + poly + dots +
+      '<text x="' + (L + pw / 2) + '" y="' + (H - 4) + '" text-anchor="middle">' + esc(xLbl) + "</text>" +
+      '<text x="12" y="' + (T + ph / 2) + '" text-anchor="middle" transform="rotate(-90 12 ' + (T + ph / 2) + ')">micro_f1</text></svg></div>';
+  }
+
+  function sortLeaderboardRows(rows, key, dir) {
+    var m = dir === "desc" ? -1 : 1;
+    return rows.slice().sort(function (a, b) {
+      var av = (key === "micro_f1" || key === "latency_ms" || key === "gray_zone_rate") ? (a.objectives ? a.objectives[key] : null) : a[key];
+      var bv = (key === "micro_f1" || key === "latency_ms" || key === "gray_zone_rate") ? (b.objectives ? b.objectives[key] : null) : b[key];
+      if ((av === null || av === undefined) && (bv === null || bv === undefined)) return 0;
+      if (av === null || av === undefined) return 1;
+      if (bv === null || bv === undefined) return -1;
+      return (typeof av === "number" && typeof bv === "number") ? (av - bv) * m : String(av).localeCompare(String(bv)) * m;
+    });
+  }
+
+  function renderLeaderboard(search, runs) {
+    syncSearchSelect(runs, search);
+    var chartEl = document.getElementById("lb-chart"), bodyEl = document.getElementById("leaderboard-body");
+    var badge = document.getElementById("lb-badge"), metaEl = document.getElementById("lb-meta");
+    var allRows = (search && Array.isArray(search.leaderboard)) ? search.leaderboard : [];
+    var fCnt = (search && Array.isArray(search.pareto_frontier)) ? search.pareto_frontier.length : allRows.filter(function (r) { return r.is_pareto; }).length;
+    if (!allRows.length) {
+      badge.textContent = "no search runs"; badge.className = "pill"; metaEl.textContent = "0 trials"; chartEl.innerHTML = "";
+      bodyEl.innerHTML = '<div class="empty">No recipe-search runs recorded yet. Run <code>hc search</code> to populate the leaderboard and pareto frontier.</div>';
       return;
     }
-
-    var hasFullRows = searches.some(function (s) {
-      return (Array.isArray(s.leaderboard) && s.leaderboard.length) || (Array.isArray(s.pareto_frontier) && s.pareto_frontier.length);
-    });
-    badge.textContent = hasFullRows ? "pareto + leaderboard" : "best-recipe view";
-    badge.className = "pill " + (hasFullRows ? "pill-teal" : "pill-indigo");
-
-    var rows = searches.slice(0, 8).map(function (s) {
-      var rec = s.best_recipe && typeof s.best_recipe === "object" ? s.best_recipe : {};
-      var recipeTxt = [rec.encoder, rec.head, rec.profile].filter(Boolean).join(" / ") || rec.config_key || EM;
-      var trialsTxt = isNum(s.total_trials)
-        ? ((isNum(s.completed_trials) ? s.completed_trials : 0) + "/" + s.total_trials) : EM;
-      var promo = s.promotion && typeof s.promotion === "object" && s.promotion.decision
-        ? pillHtml(s.promotion.decision, statusTone(s.promotion.decision)) : '<span class="muted">' + EM + "</span>";
-      return (
-        "<tr>" +
-          "<td><strong>" + esc(s.classifier || EM) + "</strong></td>" +
-          "<td>" + esc(s.strategy || EM) + "</td>" +
-          '<td class="mono">' + esc(s.best_trial_id || EM) + "</td>" +
-          '<td class="mono">' + esc(recipeTxt) + "</td>" +
-          '<td class="num">' + esc(trialsTxt) + "</td>" +
-          "<td>" + promo + "</td>" +
-        "</tr>"
-      );
+    var xKey = state.lbXAxis, altKey = xKey === "latency_ms" ? "gray_zone_rate" : "latency_ms";
+    if (!allRows.some(function (r) { return r.objectives && isNum(r.objectives[xKey]); }) && allRows.some(function (r) { return r.objectives && isNum(r.objectives[altKey]); })) xKey = altKey;
+    badge.textContent = fCnt + " pareto / " + allRows.length + " trials";
+    badge.className = "pill pill-teal";
+    var tag = [search.classifier, search.strategy, search.status].filter(Boolean).join(" \u00b7 ");
+    metaEl.textContent = (tag ? tag + " \u00b7 " : "") + allRows.length + " trials";
+    var shown = state.lbFilter === "pareto" ? allRows.filter(function (r) { return r.is_pareto; }) : allRows;
+    chartEl.innerHTML = buildParetoSvg(allRows, search.best_trial_id, xKey);
+    var sorted = sortLeaderboardRows(shown, state.lbSortKey, state.lbSortDir);
+    function th(k, lbl, n) {
+      var mk = state.lbSortKey === k ? (state.lbSortDir === "asc" ? " ^" : " v") : "";
+      return '<th class="sortable' + (n ? " num" : "") + '" data-sort="' + k + '">' + lbl + mk + "</th>";
+    }
+    var trs = sorted.map(function (r) {
+      var o = r.objectives || {}, b = "";
+      if (search.best_trial_id && r.trial_id === search.best_trial_id) b += " " + pillHtml("best", "indigo");
+      if (r.is_pareto) b += " " + pillHtml("pareto", "teal");
+      return "<tr><td class=\"num\">" + esc(isNum(r.rank) ? r.rank : EM) + "</td><td class=\"mono\">" + esc(r.trial_id || EM) + b + "</td>" +
+        '<td class="mono">' + esc(r.encoder || EM) + '</td><td class="mono">' + esc(r.head || EM) + '</td><td class="mono">' + esc(r.profile || EM) + "</td>" +
+        '<td class="mono muted">' + esc(fmtHyperparams(r.hyperparams)) + "</td>" +
+        '<td class="num">' + esc(isNum(o.micro_f1) ? fmtNum(o.micro_f1, 4) : EM) + '</td><td class="num">' + esc(isNum(o.latency_ms) ? fmtNum(o.latency_ms, 2) : EM) + "</td>" +
+        '<td class="num">' + esc(isNum(o.gray_zone_rate) ? fmtPct(o.gray_zone_rate, true) : EM) + "</td><td>" + pillHtml(r.status || EM, statusTone(r.status)) + "</td></tr>";
     }).join("");
+    bodyEl.innerHTML = '<div class="table-wrap"><table id="lb-table"><thead><tr>' +
+      th("rank", "rank", true) + th("trial_id", "trial", false) + "<th>encoder</th><th>head</th><th>profile</th><th>hyperparams</th>" +
+      th("micro_f1", "micro_f1", true) + th("latency_ms", "latency_ms", true) + th("gray_zone_rate", "gray_zone_rate", true) + th("status", "status", false) +
+      "</tr></thead><tbody>" + (trs || '<tr><td colspan="10" class="muted">No trials match this filter.</td></tr>') + "</tbody></table></div>";
+  }
 
-    el.innerHTML =
-      '<div class="table-wrap"><table><thead><tr>' +
-        '<th>Classifier</th><th>Strategy</th><th>best trial</th><th>best Recipe</th><th class="num">trials</th><th>promotion</th>' +
-      "</tr></thead><tbody>" + rows + "</tbody></table></div>" +
-      (hasFullRows ? "" : '<div class="contract-note">showing <code>best_recipe</code> from recent search runs. Full multi-trial <code>leaderboard[]</code> and <code>pareto_frontier[]</code> rows will populate once exposed by the backend.</div>');
+  function syncLcSelect(lc, summary) {
+    var sel = document.getElementById("lc-clf-select");
+    if (!sel) return;
+    var names = {};
+    if (lc && lc.classifiers && typeof lc.classifiers === "object") Object.keys(lc.classifiers).forEach(function (n) { names[n] = true; });
+    if (summary && Array.isArray(summary.classifiers)) summary.classifiers.forEach(function (c) { if (c && c.classifier) names[c.classifier] = true; });
+    var opts = '<option value="">latest recorded</option>' + Object.keys(names).sort().map(function (n) { return '<option value="' + esc(n) + '">' + esc(n) + "</option>"; }).join("");
+    if (sel.innerHTML !== opts) sel.innerHTML = opts;
+    if (state.lcClassifier && names[state.lcClassifier]) sel.value = state.lcClassifier;
+    else if (!state.lcClassifier) sel.value = "";
+  }
+
+  function buildLearningSvg(points) {
+    var W = 560, H = 220, L = 48, R = 18, T = 16, B = 38, pw = W - L - R, ph = H - T - B;
+    var fracs = points.map(function (p) { return p.fraction; });
+    var x0 = Math.min.apply(null, fracs), x1 = Math.max.apply(null, fracs);
+    if (x1 === x0) { x0 = Math.max(0, x0 - 0.1); x1 = Math.min(1, x1 + 0.1); }
+    function sx(f) { return L + ((f - x0) / (x1 - x0)) * pw; }
+    function sy(v) { return T + (1 - Math.max(0, Math.min(1, v))) * ph; }
+    var grid = "";
+    for (var i = 0; i <= 4; i++) {
+      var yv = 1 - i * 0.25, gy = sy(yv);
+      grid += '<line class="gy" x1="' + L + '" y1="' + gy.toFixed(1) + '" x2="' + (W - R) + '" y2="' + gy.toFixed(1) + '"/>' +
+        '<text x="' + (L - 6) + '" y="' + (gy + 3).toFixed(1) + '" text-anchor="end">' + yv.toFixed(2) + "</text>";
+    }
+    var ticks = points.map(function (p) {
+      var gx = sx(p.fraction).toFixed(1);
+      return '<line class="gx" x1="' + gx + '" y1="' + T + '" x2="' + gx + '" y2="' + (H - B) + '"/>' +
+        '<text x="' + gx + '" y="' + (H - B + 14) + '" text-anchor="middle">' + Math.round(p.fraction * 100) + "%</text>" +
+        (isNum(p.n_samples) ? '<text class="sub" x="' + gx + '" y="' + (H - 4) + '" text-anchor="middle">n=' + p.n_samples + "</text>" : "");
+    }).join("");
+    var both = points.filter(function (p) { return isNum(p.train_f1) && isNum(p.val_f1); });
+    var gapPoly = both.length >= 2
+      ? '<polygon fill="rgba(43,76,155,0.10)" points="' + both.map(function (p) { return sx(p.fraction).toFixed(1) + "," + sy(p.train_f1).toFixed(1); }).concat(both.slice().reverse().map(function (p) { return sx(p.fraction).toFixed(1) + "," + sy(p.val_f1).toFixed(1); })).join(" ") + '"/>'
+      : "";
+    function series(key, col, dash) {
+      var v = points.filter(function (p) { return isNum(p[key]); });
+      if (!v.length) return "";
+      var ln = v.length >= 2 ? '<polyline fill="none" stroke="' + col + '" stroke-width="2"' + (dash ? ' stroke-dasharray="' + dash + '"' : "") + ' points="' + v.map(function (p) { return sx(p.fraction).toFixed(1) + "," + sy(p[key]).toFixed(1); }).join(" ") + '"/>' : "";
+      return ln + v.map(function (p) {
+        var g = (isNum(p.train_f1) && isNum(p.val_f1)) ? fmtNum(p.train_f1 - p.val_f1, 3) : EM;
+        var tip = Math.round(p.fraction * 100) + "%" + (isNum(p.n_samples) ? " (n=" + p.n_samples + ")" : "") + " | " + key + "=" + fmtNum(p[key], 3) + " | gap=" + g;
+        return '<circle cx="' + sx(p.fraction).toFixed(1) + '" cy="' + sy(p[key]).toFixed(1) + '" r="4" fill="' + col + '" stroke="#fff" stroke-width="1.2"><title>' + esc(tip) + "</title></circle>";
+      }).join("");
+    }
+    var hasG = points.some(function (p) { return isNum(p.gray_zone_rate); });
+    return '<div class="chart-box"><div class="chart-legend">' +
+      '<span><span class="lg-dot" style="background:#2b4c9b"></span>train_f1</span>' +
+      '<span><span class="lg-dot" style="background:#0d7a6f"></span>val_f1</span>' +
+      (hasG ? '<span><span class="lg-dot" style="background:#9a5b00"></span>gray_zone_rate</span>' : "") + "</div>" +
+      '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="learning curve chart">' + grid + ticks + gapPoly +
+      series("train_f1", "#2b4c9b", "") + series("val_f1", "#0d7a6f", "") + (hasG ? series("gray_zone_rate", "#9a5b00", "4 3") : "") +
+      '<text x="12" y="' + (T + ph / 2) + '" text-anchor="middle" transform="rotate(-90 12 ' + (T + ph / 2) + ')">F1 / rate</text></svg></div>';
+  }
+
+  function renderLearningCurves(lc, summary) {
+    syncLcSelect(lc, summary);
+    var badge = document.getElementById("lc-badge"), metaEl = document.getElementById("lc-meta");
+    var diagEl = document.getElementById("lc-diagnosis"), chartEl = document.getElementById("lc-chart"), bodyEl = document.getElementById("lc-body");
+    var dk = (lc && lc.diagnosis) ? String(lc.diagnosis) : "insufficient_data";
+    var info = DIAG_COPY[dk] || { label: dk, tone: "neutral", help: "" };
+    var pts = (lc && Array.isArray(lc.points)) ? lc.points : [];
+    badge.textContent = info.label;
+    badge.className = "pill" + (info.tone !== "neutral" ? " pill-" + info.tone : "");
+    metaEl.textContent = "Classifier: " + ((lc && lc.classifier) ? lc.classifier : EM) + " \u00b7 generated: " + ((lc && lc.generated_at) ? fmtTime(lc.generated_at) : EM);
+    var rat = (lc && lc.rationale) ? lc.rationale : info.help;
+    diagEl.innerHTML = '<div class="diag-banner' + (info.tone !== "neutral" ? " " + info.tone : "") + '">' + pillHtml(info.label, info.tone) +
+      "<span><strong>" + esc(info.help) + "</strong> " + (rat && rat !== info.help ? esc(rat) : "") + "</span></div>";
+    if (!pts.length) {
+      chartEl.innerHTML = "";
+      bodyEl.innerHTML = '<div class="empty">No learning-curve points recorded yet. zero synthetic data is shown here.</div>';
+      return;
+    }
+    chartEl.innerHTML = buildLearningSvg(pts);
+    var trs = pts.map(function (p) {
+      var gap = (isNum(p.train_f1) && isNum(p.val_f1)) ? fmtNum(p.train_f1 - p.val_f1, 4) : EM;
+      return '<tr><td class="num">' + esc(isNum(p.fraction) ? Math.round(p.fraction * 100) + "%" : EM) + '</td><td class="num">' + esc(isNum(p.n_samples) ? p.n_samples : EM) +
+        '</td><td class="num">' + esc(isNum(p.train_f1) ? fmtNum(p.train_f1, 4) : EM) + '</td><td class="num">' + esc(isNum(p.val_f1) ? fmtNum(p.val_f1, 4) : EM) +
+        '</td><td class="num">' + esc(gap) + '</td><td class="num">' + esc(isNum(p.gray_zone_rate) ? fmtPct(p.gray_zone_rate, true) : EM) + "</td></tr>";
+    }).join("");
+    bodyEl.innerHTML = '<div class="table-wrap"><table id="lc-table"><thead><tr><th class="num">fraction</th><th class="num">samples</th><th class="num">train_f1</th><th class="num">val_f1</th><th class="num">gap</th><th class="num">gray_zone_rate</th></tr></thead><tbody>' + trs + "</tbody></table></div>";
   }
 
   function setPollState(mode, text) {
     var badge = document.getElementById("poll-badge");
-    var label = document.getElementById("poll-label");
     badge.className = "live-badge" + (mode === "paused" ? " paused" : (mode === "err" ? " err" : ""));
-    label.textContent = text;
+    document.getElementById("poll-label").textContent = text;
   }
 
   function showError(msg) {
     var el = document.getElementById("poll-error");
-    if (!msg) {
-      el.textContent = "";
-      el.classList.remove("show");
-      return;
-    }
-    el.textContent = msg;
-    el.classList.add("show");
+    el.textContent = msg || "";
+    el.classList.toggle("show", Boolean(msg));
   }
 
   async function getJson(path) {
@@ -1274,53 +1458,55 @@ footer.foot {
     return res.json();
   }
 
+  function searchUrl() { return "/api/dashboard/search" + (state.searchRunKey ? ("?run_key=" + encodeURIComponent(state.searchRunKey)) : ""); }
+  function learningUrl() { return "/api/dashboard/learning-curves" + (state.lcClassifier ? ("?classifier=" + encodeURIComponent(state.lcClassifier)) : ""); }
+
   function renderAll() {
     renderOps(state.lastSummary, state.lastRuns, state.lastResources);
     renderResources(state.lastResources, state.lastSummary);
     renderRuns(state.lastRuns, state.lastSummary);
     renderGrayAndJudge(state.lastSummary, state.lastMetrics);
     renderClassifiers(state.lastSummary);
-    renderLeaderboard(state.lastRuns);
+    renderLeaderboard(state.lastSearch, state.lastRuns);
+    renderLearningCurves(state.lastLearning, state.lastSummary);
+  }
+
+  async function fetchSearchOnly() {
+    try { state.lastSearch = await getJson(searchUrl()); renderLeaderboard(state.lastSearch, state.lastRuns); }
+    catch (e) { showError("search: " + e.message); }
+  }
+
+  async function fetchLearningOnly() {
+    try { state.lastLearning = await getJson(learningUrl()); renderLearningCurves(state.lastLearning, state.lastSummary); }
+    catch (e) { showError("learning-curves: " + e.message); }
   }
 
   async function refresh(force) {
-    if (state.paused && !force) return;
-    if (state.inFlight) return;
+    if ((state.paused && !force) || state.inFlight) return;
     state.inFlight = true;
     try {
-      var results = await Promise.allSettled([
+      var res = await Promise.allSettled([
         getJson("/api/dashboard/summary"),
         getJson("/api/dashboard/runs"),
         getJson("/api/dashboard/resources"),
-        getJson("/metrics")
+        getJson("/metrics"),
+        getJson(searchUrl()),
+        getJson(learningUrl())
       ]);
-      var errs = [];
-      if (results[0].status === "fulfilled") state.lastSummary = results[0].value;
-      else errs.push("summary: " + results[0].reason.message);
-
-      if (results[1].status === "fulfilled") state.lastRuns = results[1].value;
-      else errs.push("runs: " + results[1].reason.message);
-
-      if (results[2].status === "fulfilled") state.lastResources = results[2].value;
-      else errs.push("resources: " + results[2].reason.message);
-
-      if (results[3].status === "fulfilled") state.lastMetrics = results[3].value;
-      else errs.push("metrics: " + results[3].reason.message);
-
-      if (errs.length < 4) {
-        state.lastUpdatedAt = new Date();
-        renderAll();
+      var errs = [], keys = [["lastSummary", "summary"], ["lastRuns", "runs"], ["lastResources", "resources"], ["lastMetrics", "metrics"], ["lastSearch", "search"], ["lastLearning", "learning-curves"]];
+      for (var i = 0; i < keys.length; i++) {
+        if (res[i].status === "fulfilled") state[keys[i][0]] = res[i].value;
+        else errs.push(keys[i][1] + ": " + res[i].reason.message);
       }
-      if (errs.length === 0) {
+      if (errs.length < 6) { state.lastUpdatedAt = new Date(); renderAll(); }
+      if (!errs.length) {
         showError("");
-        setPollState(state.paused ? "paused" : "live", state.paused ? "paused" : "Live (3s)");
+        setPollState(state.paused ? "paused" : "live", state.paused ? "paused" : "live (3s)");
         document.getElementById("status").textContent = "updated " + state.lastUpdatedAt.toLocaleTimeString();
       } else {
-        showError("Partial or failed poll (showing last good data): " + errs.join("; "));
-        setPollState("err", errs.length === 4 ? "Poll failed" : "Partial data");
-        document.getElementById("status").textContent = state.lastUpdatedAt
-          ? ("Last ok " + state.lastUpdatedAt.toLocaleTimeString())
-          : "waiting for daemon";
+        showError("partial or failed poll (showing last good data): " + errs.join("; "));
+        setPollState("err", errs.length === 6 ? "poll failed" : "partial data");
+        document.getElementById("status").textContent = state.lastUpdatedAt ? ("last ok " + state.lastUpdatedAt.toLocaleTimeString()) : "waiting for daemon";
       }
     } finally {
       state.inFlight = false;
@@ -1329,55 +1515,64 @@ footer.foot {
 
   function wireControls() {
     var pauseBtn = document.getElementById("btn-pause");
-    if (pauseBtn) {
-      pauseBtn.addEventListener("click", function () {
-        state.paused = !state.paused;
-        pauseBtn.textContent = state.paused ? "resume" : "pause";
-        pauseBtn.setAttribute("aria-pressed", state.paused ? "true" : "false");
-        setPollState(state.paused ? "paused" : "live", state.paused ? "paused" : "Live (3s)");
-        if (!state.paused) refresh(true);
-      });
-    }
+    if (pauseBtn) pauseBtn.addEventListener("click", function () {
+      state.paused = !state.paused;
+      pauseBtn.textContent = state.paused ? "resume" : "pause";
+      pauseBtn.setAttribute("aria-pressed", state.paused ? "true" : "false");
+      setPollState(state.paused ? "paused" : "live", state.paused ? "paused" : "live (3s)");
+      if (!state.paused) refresh(true);
+    });
     var refBtn = document.getElementById("btn-refresh");
-    if (refBtn) {
-      refBtn.addEventListener("click", function () { refresh(true); });
-    }
+    if (refBtn) refBtn.addEventListener("click", function () { refresh(true); });
     var kindWrap = document.getElementById("kind-filters");
-    if (kindWrap) {
-      kindWrap.addEventListener("click", function (ev) {
-        var btn = ev.target.closest("button[data-kind]");
-        if (!btn) return;
-        state.kindFilter = btn.getAttribute("data-kind") || "all";
-        kindWrap.querySelectorAll("button").forEach(function (b) {
-          b.classList.toggle("active", b === btn);
-        });
-        renderRuns(state.lastRuns, state.lastSummary);
-      });
-    }
+    if (kindWrap) kindWrap.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("button[data-kind]");
+      if (!btn) return;
+      state.kindFilter = btn.getAttribute("data-kind") || "all";
+      kindWrap.querySelectorAll("button").forEach(function (b) { b.classList.toggle("active", b === btn); });
+      renderRuns(state.lastRuns, state.lastSummary);
+    });
     var clfSel = document.getElementById("clf-filter");
-    if (clfSel) {
-      clfSel.addEventListener("change", function () {
-        state.clfFilter = clfSel.value || "all";
-        renderRuns(state.lastRuns, state.lastSummary);
-      });
-    }
+    if (clfSel) clfSel.addEventListener("change", function () { state.clfFilter = clfSel.value || "all"; renderRuns(state.lastRuns, state.lastSummary); });
+    var lbRunSel = document.getElementById("lb-run-select");
+    if (lbRunSel) lbRunSel.addEventListener("change", function () { state.searchRunKey = lbRunSel.value || ""; fetchSearchOnly(); });
+    var lbFilterWrap = document.getElementById("lb-filter-seg");
+    if (lbFilterWrap) lbFilterWrap.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("button[data-lb-filter]");
+      if (!btn) return;
+      state.lbFilter = btn.getAttribute("data-lb-filter") || "all";
+      lbFilterWrap.querySelectorAll("button").forEach(function (b) { b.classList.toggle("active", b === btn); });
+      renderLeaderboard(state.lastSearch, state.lastRuns);
+    });
+    var lbXWrap = document.getElementById("lb-x-seg");
+    if (lbXWrap) lbXWrap.addEventListener("click", function (ev) {
+      var btn = ev.target.closest("button[data-lb-x]");
+      if (!btn) return;
+      state.lbXAxis = btn.getAttribute("data-lb-x") || "latency_ms";
+      lbXWrap.querySelectorAll("button").forEach(function (b) { b.classList.toggle("active", b === btn); });
+      renderLeaderboard(state.lastSearch, state.lastRuns);
+    });
+    var lbBody = document.getElementById("leaderboard-body");
+    if (lbBody) lbBody.addEventListener("click", function (ev) {
+      var th = ev.target.closest("th[data-sort]");
+      if (!th) return;
+      var key = th.getAttribute("data-sort");
+      if (state.lbSortKey === key) state.lbSortDir = state.lbSortDir === "asc" ? "desc" : "asc";
+      else { state.lbSortKey = key; state.lbSortDir = key === "micro_f1" ? "desc" : "asc"; }
+      renderLeaderboard(state.lastSearch, state.lastRuns);
+    });
+    var lcSel = document.getElementById("lc-clf-select");
+    if (lcSel) lcSel.addEventListener("change", function () { state.lcClassifier = lcSel.value || ""; fetchLearningOnly(); });
   }
 
   if (typeof window !== "undefined") {
     window.__HC_DASH__ = {
-      esc: esc,
-      fmtNum: fmtNum,
-      fmtPct: fmtPct,
-      fmtUptime: fmtUptime,
-      fmtDuration: fmtDuration,
-      bottleneckInfo: bottleneckInfo,
-      filterRuns: filterRuns,
-      aggregatePredictions: aggregatePredictions,
-      formatRunMetrics: formatRunMetrics,
-      formatRunDecision: formatRunDecision,
-      state: state,
-      renderAll: renderAll,
-      refresh: refresh
+      esc: esc, fmtNum: fmtNum, fmtPct: fmtPct, fmtUptime: fmtUptime, fmtDuration: fmtDuration,
+      bottleneckInfo: bottleneckInfo, filterRuns: filterRuns, aggregatePredictions: aggregatePredictions,
+      formatRunMetrics: formatRunMetrics, formatRunDecision: formatRunDecision,
+      buildParetoSvg: buildParetoSvg, buildLearningSvg: buildLearningSvg, sortLeaderboardRows: sortLeaderboardRows,
+      renderLeaderboard: renderLeaderboard, renderLearningCurves: renderLearningCurves,
+      state: state, renderAll: renderAll, refresh: refresh
     };
   }
 
