@@ -195,7 +195,7 @@ WINDOWS_ILLEGAL = '<>:"/\\|?*'
 
 def test_file_queue_sanitizes_colon_item_ids(tmp_path: Path) -> None:
     judge = FileQueueJudge(tmp_path, poll_timeout_s=0.0)
-    item_id = "sqlmodel:file:scripts_agent_banner.py"
+    item_id = "repo:file:scripts_agent_banner.py"
     req = JudgeRequest(
         classifier="rco_concepts",
         item_id=item_id,
