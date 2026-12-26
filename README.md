@@ -148,7 +148,8 @@ hc monitor
 pytest -n 1
 ```
 
-See `docs/ARCHITECTURE.md` and `docs/building-a-classifier.md` for the full design and roadmap.
+See `docs/ARCHITECTURE.md` and `docs/building-a-classifier.md` for the full design and roadmap,
+and `docs/protocol/three-layer-loop.md` for the SPIN-verified 0.2.1 three-layer loop diagrams.
 
 ## Self-describing CLI and dashboard (0.2.0)
 
@@ -250,6 +251,152 @@ Example MCP client config:
 ```json
 {"mcpServers": {"hc": {"command": "hc", "args": ["mcp"]}}}
 ```
+
+## 0.2.1 additions
+
+### three-way train / val / test split and probability calibration
+
+`hc search` and `hc loop run` accept `--val FILE` or `--val-fraction F` (default
+0.0). Either one carves a disjoint validation split from the train pool with a
+group-aware stratified split, and the held-out split stays untouched as the final
+test gate. With a validation split, `hc search` reports `split_mode`
+`train_val_test`; otherwise it reports `train_heldout`.
+
+`--calibration` (or `[classifiers.<name>.calibration] method`, default `none`)
+chooses post-hoc probability calibration:
+
+| method | what it fits |
+| --- | --- |
+| `none` | raw probabilities |
+| `temperature` | one scalar temperature |
+| `platt` | logistic sigmoid (slope and intercept) |
+| `isotonic` | monotonic isotonic regression |
+
+`[classifiers.<name>.calibration] bins` (default 10, at least 2) sets the bin
+count for the expected calibration error. Calibration is fitted on `val` when a
+validation split exists (`fit_split` = `val`). Without a validation split it is
+fitted on group-aware out-of-fold train scores (`fit_split` = `train_oof`). It is
+never fitted on the test split. Reports include `ece`, `brier_score`, and the
+before-calibration values `ece_before` and `brier_before`. `hc loop run` reports
+this under `prob_calibration`; `hc search` reports it per trial and, with a
+validation split, under `test_evaluation` for the winning recipe.
+
+```toml
+[classifiers.rco_concepts.calibration]
+method = "temperature"
+bins = 10
+```
+
+```bash
+hc search --config examples/hybrid-classifier.toml --classifier rco_concepts \
+  --input examples/rco_concepts.labeled.jsonl --val-fraction 0.2 \
+  --calibration temperature --top-misses 5 --out-bundle trials.json
+hc loop run --config examples/hybrid-classifier.toml --classifier rco_concepts \
+  --input examples/rco_concepts.labeled.jsonl --val-fraction 0.2 \
+  --calibration isotonic --top-misses 5
+```
+
+### error complementarity and top-miss dumps
+
+Each completed search trial records an `error_signature` (missed item ids and
+per-label misses) for the split it was ranked on. `hc collate` compares trials
+that share the same `split_hash` and adds `search_summary.complementarity`:
+pairwise `top_pairs` (best single accuracy, oracle combined accuracy,
+complementary gain, disagreement, rescued counts, and diversity such as
+`different_encoder`, `different_head`, or `different_encoder_and_head`),
+`per_class_winners`, `per_class_routing`, and a `recommendation` (for example
+`single_model_sufficient`). Pairs whose oracle combination beats the best single
+recipe point to a hybrid ensemble or a per-class router.
+
+`--top-misses K` on `hc search` and `hc loop run` dumps the K worst false
+positives and false negatives of the winning recipe on the test split, with item
+id, label, true and predicted labels, score, threshold, and margin. The local
+`hc search` and `hc loop run` output includes text snippets unless
+`features.include_text = false`; bundles written by `hc search --out-bundle` and
+the merged `hc collate` output always strip snippets (`include_text` = false).
+`hc collate --format markdown` renders the leaderboard, error complementarity, and top misses.
+
+```bash
+hc collate --input workstation.json --input cloud.json --output merged.json
+hc collate --input workstation.json --input cloud.json --format markdown
+```
+
+### encoder fine-tuning
+
+Set `[classifiers.<name>.encoder] type` to `finetuned` plus `strategy`, or set
+`type` directly to a strategy name:
+
+| strategy | what it trains | dependencies |
+| --- | --- | --- |
+| `projection_finetune` | pure-python supervised projection on top of a base encoder (`base_encoder`, default `hash_projection`), contrastive cosine-margin objective | none |
+| `contrastive` | contrastive (SetFit-style) fine-tuning of a sentence-transformer or code encoder | extra `finetune` |
+| `lora` | parameter-efficient LoRA fine-tuning (`lora_r` 8, `lora_alpha` 16, `lora_dropout` 0.05, `lora_target_modules` query and value) | extra `lora` |
+
+Other encoder keys: `model_name`, `input_dims` (256), `dims` (128), `epochs`
+(15), `learning_rate` (0.05), `l2` (0.001), `margin` (0.25),
+`pairs_per_example` (4), `batch_size` (16), `seed` (0), and `checkpoint_dir`.
+`hc train`, `hc loop run`, and `hc search` build the fine-tuned encoder from the
+config; `hc search` recipe spaces can also vary `finetune_epochs`,
+`finetune_lr`, and `finetune_l2`. Code-oriented base models listed in
+`RECOMMENDED_CODE_ENCODERS` include `jinaai/jina-embeddings-v2-base-code` and
+`microsoft/codebert-base`.
+
+```toml
+[classifiers.rco_concepts.encoder]
+type = "finetuned"
+strategy = "projection_finetune"
+base_encoder = "hash_projection"
+epochs = 15
+```
+
+### hard-negative generation (`hc augment`)
+
+`hc augment` generates targeted `hard_negative`, `paraphrase`, and `boundary`
+examples for weak classes (`--weak-class`, repeatable) or confusion pairs
+(`--confusion-pair TARGET:CONFUSED_WITH`, repeatable). `--gray-zone` seeds from
+escalation rows and `--train` supplies seed examples and dedup. `--dry-run`
+generates deterministic offline examples; without it, generation calls the
+classifier's `[judge]` endpoint and model. Every generated row is tagged
+`source=synthetic_hard_negative`, `verified=false`, and
+`split_policy=train_only`. When `--eval` is given, `hc augment` checks that file
+is synthetic-free and drops generated rows that duplicate eval ids or content.
+Review synthetic rows before adding them to train.
+
+```bash
+hc augment --config examples/hybrid-classifier.toml --classifier rco_concepts \
+  --confusion-pair layer.ui:layer.api --train examples/rco_concepts.labeled.jsonl \
+  --kind hard_negative --kind boundary --count 3 --output synthetic.train.jsonl --dry-run
+```
+
+### three-layer concurrent loop
+
+0.2.1 adds library primitives for running many classifiers concurrently:
+
+- **per-classifier tracks:** track A serves `v_live` and scores `v_shadow`,
+  track B publishes immutable `dataset_v(N+1)` snapshots, and track C searches,
+  trains, calibrates, diagnoses, and gates. `AtomicPointerStore` swaps
+  `v_candidate` -> `v_shadow` -> `v_live` with compare-and-swap on
+  `pointer_generation`, rejects stale bundles, and supports `rollback_live`.
+- **cycle derivatives and gate:** first and second derivatives, gain per
+  compute-hour, and train-eval gap feed a gate that returns `promote_shadow`,
+  `promote_live`, `needs_more_data`, `paused_for_debug`, or `continue`.
+  `paused_for_debug` stops track C only.
+- **explore-vs-exploit allocator:** `StrategyAllocator` chooses `exploit`,
+  `balanced`, or `explore` from the gap to target and the resource tier, backs
+  off losing strategies exponentially (1 -> 2 -> 4 -> 8, capped) instead of
+  dropping them, and resets backoffs when the data or feature regime changes.
+- **outer scheduler and governor:** `MultiClassifierScheduler` ranks classifiers
+  by fresh data, gain per hour, gap to target, and aging, with a starvation
+  guard. `ResourceGovernor` applies per-host CPU, RAM, VRAM, and disk
+  backpressure and multi-host exclusive leases.
+- **SPIN-verified protocol gate:** protocol C (`docs/protocol/hc_loop.pml`) is
+  checked by `verify/spin/run.sh` in the CI job `protocol_conformance`, together
+  with `tests/test_loop_3layer_concurrency.py`.
+
+See [docs/protocol/three-layer-loop.md](docs/protocol/three-layer-loop.md) for
+the SPIN-verified architecture and state diagrams, and
+[docs/building-a-classifier.md](docs/building-a-classifier.md) for the
+step-by-step guide.
 
 ## Phase 1b additions
 

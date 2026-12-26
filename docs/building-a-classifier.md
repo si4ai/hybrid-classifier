@@ -111,3 +111,122 @@ to a search strategy matched to the structure of the problem:
 3. Add pareto tracking as soon as judge token cost or latency becomes a constraint.
 4. Consider MCTS / evolutionary search or contextual bandits only after the single-pass
    calibrated baseline is in production and instrumented with honest telemetry.
+
+## Part 3: 0.2.1 command walkthrough
+
+This part walks through one classifier with the 0.2.1 commands. Every command
+below runs from a source checkout against the bundled example.
+
+### 1. define the classifier in `.toml`
+
+Start from `examples/hybrid-classifier.toml`. One `[classifiers.<name>]` table
+names the labels, the default profile, the active profiles, the encoder, the
+head, and the judge. Give every labeled row a `group` so related rows stay on
+one side of every split.
+
+```toml
+[classifiers.rco_concepts]
+labels = ["layer.api", "layer.ui", "parse.codegen"]
+default_profile = "recall"
+active_profiles = ["recall", "balanced", "precision"]
+
+[classifiers.rco_concepts.calibration]
+method = "temperature"
+```
+
+```bash
+hc validate-config --config examples/hybrid-classifier.toml
+```
+
+### 2. choose profiles and state the threshold rationale
+
+`recall`, `balanced`, and `precision` are scored together from one pass, so one
+calibrated model serves all three as three threshold sets. Record the tradeoff
+before tuning:
+
+| profile | objective | preferred error | threshold rationale |
+| --- | --- | --- | --- |
+| `recall` | max recall at `precision_floor` | false positive | lower band: discovery and context tools prefer extra candidates over misses |
+| `balanced` | max F1 | equal | middle band: false positives and false negatives cost about the same |
+| `precision` | max precision at `recall_floor` | false negative | higher band: triggers, wake filters, and CI blockers prefer misses over false alarms |
+
+Set `low` and `high` per profile, and optional per-class bands, under
+`[classifiers.<name>.profiles.<profile>]`. When bands are not pinned, they are
+tuned on the validation split when one exists, otherwise on group-aware
+out-of-fold train scores.
+
+### 3. search recipes and collate runs
+
+Use a validation split so search ranking and calibration never touch the test
+split. Run several of the 8 strategies (`monte_carlo`, `halving`, `grid`,
+`hyperband`, `bayesian`, `evolutionary`, `bandit`, `local_search`), on one host
+or several, and write one bundle per run.
+
+```bash
+hc search --config examples/hybrid-classifier.toml --classifier rco_concepts \
+  --input examples/rco_concepts.labeled.jsonl --val-fraction 0.2 \
+  --calibration temperature --strategy monte_carlo --trials 8 \
+  --env-id env-cpu --out-bundle runs/cpu.json
+hc search --config examples/hybrid-classifier.toml --classifier rco_concepts \
+  --input examples/rco_concepts.labeled.jsonl --val-fraction 0.2 \
+  --calibration temperature --strategy bayesian --trials 8 \
+  --env-id env-gpu --out-bundle runs/gpu.json
+hc collate --input runs/cpu.json --input runs/gpu.json --format markdown
+```
+
+### 4. calibrate on val
+
+Pick `--calibration temperature`, `platt`, or `isotonic`. With `--val` or
+`--val-fraction`, the calibrator is fitted on `val` (`fit_split` = `val`).
+Compare `ece` and `brier_score` with `ece_before` and `brier_before`. The
+winning recipe is then scored once on the untouched test split
+(`test_evaluation` in `hc search`).
+
+```bash
+hc loop run --config examples/hybrid-classifier.toml --classifier rco_concepts \
+  --input examples/rco_concepts.labeled.jsonl --val-fraction 0.2 \
+  --calibration temperature --top-misses 10
+```
+
+### 5. check the top misses
+
+`--top-misses K` lists the worst false positives and false negatives. Read them
+before changing the model: most early misses come from unclear label rules, bad
+labels, or missing signals. In the `hc collate` markdown report, check error
+complementarity: if a pair's oracle combined accuracy beats the best single
+recipe, consider an ensemble or a per-class router.
+
+### 6. add hard negatives for weak classes
+
+Generate train-only examples for a weak class or a confused pair. Preview with
+`--dry-run`, review the rows, and add accepted rows to the train file only.
+
+```bash
+hc augment --config examples/hybrid-classifier.toml --classifier rco_concepts \
+  --confusion-pair layer.ui:layer.api --train examples/rco_concepts.labeled.jsonl \
+  --kind hard_negative --kind boundary --count 3 \
+  --output synthetic.train.jsonl --dry-run
+```
+
+If the frozen encoder is the ceiling, try a fine-tuned encoder:
+`projection_finetune` (pure python, CPU), `contrastive`, or `lora` (see the
+README section "encoder fine-tuning").
+
+### 7. promote through shadow, then live
+
+`hc loop run` promotes a candidate to `current` only when its held-out gate
+passes. The 0.2.1 library adds a shadow step on top, through
+`AtomicPointerStore` in `hybrid_classifier.loop`:
+
+1. track B publishes the next immutable `dataset_vN` snapshot.
+2. track C stages the candidate (`stage_candidate`) only if its
+   `dataset_version` and `eval_hash` match the active snapshot.
+3. when the cycle gate returns `promote_shadow`, `promote_to_shadow` makes it
+   `v_shadow`; track A keeps serving `v_live` and scores `v_shadow` silently.
+4. after shadow results agree with the test split, `promote_shadow_to_live`
+   swaps `v_shadow` into `v_live`. `rollback_live` restores `previous_live`.
+5. `needs_more_data` sends track B to collect labels or hard negatives;
+   `paused_for_debug` stops track C only, and tracks A and B keep running.
+
+See [protocol/three-layer-loop.md](protocol/three-layer-loop.md) for the
+SPIN-verified diagrams of these transitions.
