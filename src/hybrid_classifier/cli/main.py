@@ -1105,6 +1105,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         # for example hc serve --port outside 0-65535
         emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
+    except RuntimeError as exc:
+        # predict, classify, or eval before any artifact is promoted (never trained,
+        # or every loop candidate was rejected) reaches an unfitted head, which
+        # raises "must be fitted" or "has not been fitted". report the standard
+        # exit-2 JSON error with the next step instead of a traceback.
+        folded = str(exc).casefold()
+        if "must be fitted" not in folded and "has not been fitted" not in folded:
+            raise
+        classifier = cli_usage._argv_value(cli_usage.CURRENT_ARGV, "--classifier")
+        subject = f"classifier {classifier!r}" if classifier else "this classifier"
+        emit_error(
+            {
+                "error": f"no promoted artifact exists yet for {subject}",
+                "kind": "no_promoted_artifact",
+                "hint": (
+                    "run hc train or hc loop run until a candidate is promoted, "
+                    "then retry this command"
+                ),
+            },
+            cli_usage.CURRENT_ARGV,
+        )
+        return 2
     except SystemExit as exc:
         if isinstance(exc.code, str):
             emit_error({"error": exc.code, "kind": "usage"}, cli_usage.CURRENT_ARGV)

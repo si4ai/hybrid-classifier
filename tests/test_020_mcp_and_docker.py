@@ -143,8 +143,9 @@ def test_hc_classify_before_training_is_tool_error_with_hint(workdir: Path) -> N
     assert "error" not in resp
     result = resp["result"]
     assert result["isError"] is True
-    assert "fitted or loaded" in result["structuredContent"]["error"]
-    assert "hc_loop" in result["structuredContent"]["hint"]
+    assert "no promoted artifact" in result["structuredContent"]["error"]
+    assert "hc loop run" in result["structuredContent"]["hint"]
+    assert result["structuredContent"]["exit_code"] == 2
 
 
 def test_hc_search_returns_report_and_journals_run(trained: Path) -> None:
