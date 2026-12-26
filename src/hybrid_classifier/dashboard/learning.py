@@ -168,3 +168,123 @@ def empty_learning_curve(classifier: str | None) -> dict[str, Any]:
         "rationale": "no learning-curve record has been recorded yet",
         "points": [],
     }
+
+
+def append_learning_point(
+    state_dir: str | Path,
+    classifier: str,
+    point: Mapping[str, Any],
+) -> dict[str, Any] | None:
+    """append one observed point (train, loop round, or search trial) to a classifier curve.
+
+    the point keeps the learning-curve fields (fraction, n_samples, train_f1, val_f1,
+    gray_zone_rate) plus optional provenance (source, round, trial). earlier points for
+    the same classifier are kept, so repeated runs build a curve over training-set size.
+    points that share a fraction are ordered by n_samples. recording never raises:
+    a dashboard write failure must not fail training, the loop, or search.
+    """
+    try:
+        path = learning_dir(state_dir) / f"{_safe_name(classifier)}.json"
+        previous: list[dict[str, Any]] = []
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                data = None
+            if isinstance(data, dict) and isinstance(data.get("points"), list):
+                previous = [dict(p) for p in data["points"] if isinstance(p, Mapping)]
+        row = _normalize_observed_point(point)
+        if row is None:
+            return None
+        rows = previous + [row]
+        _rescale_size_fractions(rows)
+        rows.sort(key=lambda p: (float(p.get("fraction", 0.0)), p.get("n_samples") or 0))
+        record = record_learning_curve(state_dir, classifier, rows)
+        # record_learning_curve normalizes to the chart fields; restore provenance.
+        record["points"] = _merge_provenance(record["points"], rows)
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        return record
+    except Exception:
+        return None
+
+
+_PROVENANCE_KEYS = ("source", "round", "trial")
+
+
+def _normalize_observed_point(raw: Mapping[str, Any]) -> dict[str, Any] | None:
+    rows = normalize_points([raw])
+    if not rows:
+        return None
+    row = rows[0]
+    for key in _PROVENANCE_KEYS:
+        if key in raw and raw[key] is not None:
+            row[key] = raw[key]
+    return row
+
+
+def _merge_provenance(
+    normalized: list[dict[str, Any]],
+    rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for base, src in zip(normalized, rows):
+        merged = dict(base)
+        for key in _PROVENANCE_KEYS:
+            if key in src:
+                merged[key] = src[key]
+        out.append(merged)
+    return out
+
+
+def record_run_learning_point(
+    state_dir: str | Path | None,
+    classifier: str,
+    *,
+    source: str,
+    n_samples: int | None,
+    fraction: float | None = None,
+    train_f1: float | None = None,
+    val_f1: float | None = None,
+    gray_zone_rate: float | None = None,
+    round_index: int | None = None,
+    trial: str | None = None,
+) -> dict[str, Any] | None:
+    """record one run observation; missing optional metrics are stored as null."""
+    if state_dir is None:
+        return None
+    if fraction is None:
+        fraction = 1.0
+    point: dict[str, Any] = {
+        "fraction": fraction,
+        "n_samples": n_samples,
+        "train_f1": train_f1,
+        "val_f1": val_f1,
+        "gray_zone_rate": gray_zone_rate,
+        "source": source,
+    }
+    if round_index is not None:
+        point["round"] = round_index
+    if trial is not None:
+        point["trial"] = trial
+    return append_learning_point(state_dir, classifier, point)
+
+
+def _rescale_size_fractions(rows: list[dict[str, Any]]) -> None:
+    """set fraction = n_samples / largest n_samples for train and loop points.
+
+    train and loop observations have no built-in data fraction, so their x position is
+    the training-set size relative to the largest recorded size. search trials keep
+    their own rung data_fraction.
+    """
+    sized = [
+        r
+        for r in rows
+        if r.get("source") in ("train", "loop") and isinstance(r.get("n_samples"), int)
+    ]
+    largest = max((r["n_samples"] for r in sized), default=0)
+    if largest <= 0:
+        return
+    for r in sized:
+        r["fraction"] = round(r["n_samples"] / largest, 4)

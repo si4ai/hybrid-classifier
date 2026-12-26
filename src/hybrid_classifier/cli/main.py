@@ -148,6 +148,34 @@ def _note_journal(args: argparse.Namespace, **details: Any) -> None:
     _JOURNAL_DETAILS[id(args)] = {**_JOURNAL_DETAILS.get(id(args), {}), **details}
 
 
+def _record_learning(state_dir: Any, classifier: str, **point: Any) -> None:
+    """append a dashboard learning-curve point; never fails the command."""
+    try:
+        from hybrid_classifier.dashboard.learning import record_run_learning_point
+
+        record_run_learning_point(state_dir, classifier, **point)
+    except Exception:
+        pass
+
+
+def _profile_metric(eval_block: Any, profile: str | None, key: str) -> float | None:
+    """read one metric for a profile from an eval block, or None when absent."""
+    if not isinstance(eval_block, dict):
+        return None
+    by_profile = eval_block.get("by_profile")
+    if isinstance(by_profile, dict) and by_profile:
+        row = by_profile.get(profile) if profile else None
+        if not isinstance(row, dict):
+            row = by_profile.get("balanced") if isinstance(by_profile.get("balanced"), dict) else None
+        if not isinstance(row, dict):
+            row = next((r for r in by_profile.values() if isinstance(r, dict)), None)
+        if isinstance(row, dict) and isinstance(row.get(key), (int, float)):
+            return float(row[key])
+        return None
+    value = eval_block.get(key)
+    return float(value) if isinstance(value, (int, float)) else None
+
+
 def _cmd_train(args: argparse.Namespace) -> int:
     return _journaled(args, "train", _cmd_train_inner)
 
@@ -169,6 +197,12 @@ def _cmd_train_inner(args: argparse.Namespace) -> int:
             emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
             return 2
         _note_journal(args, candidate_version=version, train_items=len(items), task=strategy.name)
+        _record_learning(
+            cfg.runtime.state_dir,
+            args.classifier,
+            source="train",
+            n_samples=len(items),
+        )
         print(
             json.dumps(
                 {
@@ -192,6 +226,13 @@ def _cmd_train_inner(args: argparse.Namespace) -> int:
     )
     report_progress(stage="publish", progress_pct=95, stage_detail=f"published {version}")
     _note_journal(args, candidate_version=version, train_items=len(items))
+    _record_learning(
+        cfg.runtime.state_dir,
+        args.classifier,
+        source="train",
+        n_samples=len(items),
+        train_f1=_train_micro_f1(catalog, args.classifier, items, gold),
+    )
     print(
         json.dumps(
             {
@@ -206,7 +247,92 @@ def _cmd_train_inner(args: argparse.Namespace) -> int:
     return 0
 
 
-def _prediction_rows(preds: Sequence[Any]) -> list[dict[str, object]]:
+def _train_micro_f1(
+    catalog: Any,
+    classifier: str,
+    items: Sequence[Item],
+    gold: Sequence[Sequence[str]],
+) -> float | None:
+    """training-set micro f1 of the just-trained artifact on the default profile, or none."""
+    try:
+        default_profile = catalog.load(classifier).config.default_profile
+        preds = catalog.predict(classifier, items, profiles=(default_profile,), allow_judge=False)
+        tp = fp = fn = 0
+        for pred, labels in zip(preds, gold):
+            decision = pred.by_profile.get(default_profile)
+            if decision is None:
+                return None
+            accepted = set(decision.accepted_labels)
+            gold_set = set(labels)
+            tp += len(accepted & gold_set)
+            fp += len(accepted - gold_set)
+            fn += len(gold_set - accepted)
+        denom = 2 * tp + fp + fn
+        return round(2 * tp / denom, 4) if denom else None
+    except Exception:
+        return None
+
+
+def _record_loop_learning(cfg: Any, classifier: str, result: Any) -> None:
+    """append one loop-round point: train size, held-out f1, and gray-zone rate."""
+    try:
+        data = result.to_dict()
+    except Exception:
+        return
+    if not isinstance(data, dict):
+        return
+    split = data.get("split") if isinstance(data.get("split"), dict) else {}
+    train_items = split.get("train_items")
+    profile = None
+    try:
+        profile = cfg.classifiers[classifier].default_profile
+    except Exception:
+        profile = None
+    candidate = data.get("candidate_eval")
+    _record_learning(
+        cfg.runtime.state_dir,
+        classifier,
+        source="loop",
+        n_samples=int(train_items) if isinstance(train_items, int) else None,
+        val_f1=_profile_metric(candidate, profile, "micro_f1"),
+        gray_zone_rate=_profile_metric(candidate, profile, "gray_zone_rate"),
+    )
+
+
+def _escalation_log_target(args: argparse.Namespace, cfg: Any) -> Path | None:
+    """escalation-log destination for hc predict, or None when logging is off.
+
+    --escalation-log PATH writes there. --escalation-log with no PATH uses the first
+    configured escalation_log miner path of the classifier (already resolved against
+    the config directory). without the flag nothing is written.
+    """
+    requested = getattr(args, "escalation_log", None)
+    if requested is None:
+        return None
+    if requested != "":
+        return Path(requested)
+    spec = cfg.classifiers.get(args.classifier)
+    for miner in getattr(spec, "miners", ()) or ():
+        if miner.type == "escalation_log" and miner.path:
+            return Path(miner.path)
+    emit_error(
+        {
+            "error": (
+                "--escalation-log without a PATH needs a configured "
+                "[[classifiers.<name>.miners]] entry of type escalation_log"
+            )
+        },
+        cli_usage.CURRENT_ARGV,
+    )
+    raise _EscalationLogUnconfigured
+
+
+class _EscalationLogUnconfigured(Exception):
+    """internal signal: no escalation-log destination; a JSON error was printed."""
+
+
+def _prediction_rows(
+preds: Sequence[Any]) -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
     for p in preds:
         out.append(
@@ -319,6 +445,18 @@ def _cmd_predict(args: argparse.Namespace) -> int:
             if is_strict_protocol() and catalog.violations.total() > 0:
                 return 2
             return 0
+    try:
+        log_path = _escalation_log_target(args, cfg)
+    except _EscalationLogUnconfigured:
+        return 2
+    if log_path is not None:
+        from hybrid_classifier.miners.escalation_log import write_escalation_log
+
+        written = write_escalation_log(log_path, preds, items)
+        print(
+            json.dumps({"escalation_log": str(log_path), "escalations_written": written}, sort_keys=True),
+            file=sys.stderr,
+        )
     out = _prediction_rows(preds)
     print(json.dumps(out, indent=2, sort_keys=True))
     if is_strict_protocol() and catalog.violations.total() > 0:
@@ -510,6 +648,7 @@ def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
             emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
             return 2
         _note_loop_journal(args, est_result)
+        _record_loop_learning(cfg, args.classifier, est_result)
         print(json.dumps(est_result.to_dict(), indent=2, sort_keys=True))
         return 0
     pipeline = loop
@@ -519,6 +658,7 @@ def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
         emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
     _note_loop_journal(args, result)
+    _record_loop_learning(cfg, args.classifier, result)
     print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     if is_strict_protocol() and result.protocol_violations:
         return 2
@@ -666,6 +806,17 @@ def _add_predict_args(p: argparse.ArgumentParser, *, daemon: bool) -> None:
     p.add_argument("--threshold-low", type=float, default=None, help="CLI override for low.")
     p.add_argument("--threshold-high", type=float, default=None, help="CLI override for high.")
     p.add_argument("--no-judge", action="store_true", help="Disable outbound judge calls.")
+    p.add_argument(
+        "--escalation-log",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Append gray-zone escalations and settled judge verdicts as JSONL for "
+            "hc loop miners. Without PATH, uses the configured escalation_log miner path."
+        ),
+    )
     if daemon:
         p.add_argument(
             "--daemon-url",
