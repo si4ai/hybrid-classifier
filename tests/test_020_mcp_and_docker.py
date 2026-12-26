@@ -21,7 +21,7 @@ from hybrid_classifier.mcp.tools import ToolRegistry
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = str(ROOT / "examples" / "hybrid-classifier.toml")
 LABELED = str(ROOT / "examples" / "rco_concepts.labeled.jsonl")
-TOOL_NAMES = ["hc_classify", "hc_search", "hc_loop", "hc_collate", "hc_status"]
+TOOL_NAMES = ["hc_classify", "hc_search", "hc_loop", "hc_collate", "hc_status", "hc_loop_derivatives", "hc_loop_gate", "hc_loop_profiles"]
 
 
 def _exchange(messages: list[object]) -> list[dict]:

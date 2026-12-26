@@ -633,7 +633,11 @@ def _cmd_loop_run(args: argparse.Namespace) -> int:
 def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
     from hybrid_classifier.loop.curate import load_rows_jsonl
 
+    from hybrid_classifier.actions.protocol import LoopLifecycleEvent
+    from hybrid_classifier.actions.webhook import build_webhook_adapter_from_args
+
     try:
+        webhook_adapter = build_webhook_adapter_from_args(args)
         cfg = load_config(args.config)
     except ValueError as exc:
         emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
@@ -660,7 +664,17 @@ def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
             return 2
         _note_loop_journal(args, est_result)
         _record_loop_learning(cfg, args.classifier, est_result)
-        cli_output.emit(est_result.to_dict(), args)
+        est_dict = est_result.to_dict()
+        if webhook_adapter is not None:
+            promoted = str(est_dict.get("decision", "")).lower() == "promote"
+            ev = LoopLifecycleEvent(
+                event_type="candidate_ready" if promoted else "wave_finished",
+                classifier=str(args.classifier),
+                artifact_path=str(est_dict.get("candidate_version", "") or ""),
+                metrics={"decision": est_dict.get("decision")},
+            )
+            est_dict["webhook_receipt"] = webhook_adapter.dispatch(ev).to_dict()
+        cli_output.emit(est_dict, args)
         return 0
     pipeline = loop
     try:
@@ -673,7 +687,23 @@ def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
         return 2
     _note_loop_journal(args, result)
     _record_loop_learning(cfg, args.classifier, result)
-    cli_output.emit(result.to_dict(), args)
+    res_dict = result.to_dict()
+    if webhook_adapter is not None:
+        decision_val = str(res_dict.get("decision", "")).lower()
+        promoted = decision_val in ("promote", "promoted", "candidate_ready")
+        eval_block = res_dict.get("evaluation") or {}
+        cls_cfg = cfg.classifiers[args.classifier]
+        test_f1 = _profile_metric(eval_block, cls_cfg.default_profile, "micro_f1")
+        ev = LoopLifecycleEvent(
+            event_type="candidate_ready" if promoted else "wave_finished",
+            classifier=str(args.classifier),
+            test_micro_f1=test_f1,
+            split_hash=str(res_dict.get("split_hash", "") or ""),
+            artifact_path=str(res_dict.get("candidate_version", "") or ""),
+            metrics={"decision": res_dict.get("decision")},
+        )
+        res_dict["webhook_receipt"] = webhook_adapter.dispatch(ev).to_dict()
+    cli_output.emit(res_dict, args)
     if is_strict_protocol() and result.protocol_violations:
         return 2
     return 0
@@ -982,6 +1012,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Optional escalation JSONL log path to mine judge-verified rows into stage 1 (repeatable).",
     )
+    from hybrid_classifier.actions.webhook import add_webhook_cli_args
+
+    add_webhook_cli_args(p_run)
     p_run.set_defaults(func=_cmd_loop_run)
 
     p_rb = loop_sub.add_parser("rollback", help="Roll back to the previously promoted version.")
@@ -993,6 +1026,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicit previously promoted version to roll back to (gate-rejected versions are refused).",
     )
     p_rb.set_defaults(func=_cmd_loop_rollback)
+
+    from hybrid_classifier.loop.derivatives_cli import register_derivatives_subcommands
+
+    register_derivatives_subcommands(loop_sub)
 
     p_budget = sub.add_parser("budget", help="Judge budget ledger inspection commands.")
     budget_sub = p_budget.add_subparsers(dest="budget_command", required=True)

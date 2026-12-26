@@ -33,6 +33,7 @@ from hybrid_classifier.loop.derivatives import (
     compute_cycle_progress,
     evaluate_cycle_gate,
     evaluate_profiles_single_pass,
+    load_cycle_history,
     resolve_profile_thresholds,
 )
 from hybrid_classifier.loop.evaluate import HeldoutEvaluation, HeldoutEvaluator, ProfileEvaluation
@@ -129,6 +130,7 @@ __all__ = [
     "curate_judged_rows",
     "evaluate_cycle_gate",
     "evaluate_profiles_single_pass",
+    "load_cycle_history",
     "load_rows_jsonl",
     "make_trainer",
     "mine_gray_items",

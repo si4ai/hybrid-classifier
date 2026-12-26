@@ -152,7 +152,7 @@ GUIDES: dict[str, CommandGuide] = {
             f"{_cfg('loop run')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
             f"{_cfg('loop rollback')} --classifier rco_concepts",
         ),
-        defaults=("subcommands: run, rollback.",),
+        defaults=("subcommands: run, rollback, derivatives, gate, profiles.",),
     ),
     "hc loop run": CommandGuide(
         example=f"{_cfg('loop run')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
@@ -179,6 +179,45 @@ GUIDES: dict[str, CommandGuide] = {
             f"{_cfg('loop rollback')} --classifier rco_concepts --to-version v0001",
         ),
         defaults=("--to-version defaults to the previously promoted version.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
+    ),
+    "hc loop derivatives": CommandGuide(
+        example="hc loop derivatives --input cycle-history.json",
+        examples=(
+            "hc loop derivatives --input cycle-history.json",
+            "hc loop derivatives --input cycle-history.jsonl --allow-split-drift",
+        ),
+        defaults=(
+            "--eps-hours defaults to 1e-6.",
+            "--allow-split-drift is off unless given.",
+            "--no-sort is off unless given (history is sorted by ascending cycle).",
+        ),
+        precedence="precedence: hc loop derivatives reads no .toml config.",
+    ),
+    "hc loop gate": CommandGuide(
+        example="hc loop gate --input cycle-history.json --target-metric 0.85",
+        examples=(
+            "hc loop gate --input cycle-history.json --target-metric 0.85",
+            "hc loop gate --input cycle-history.json --target-metric 0.85 --max-flat-cycles 2",
+        ),
+        defaults=(
+            "--min-delta defaults to 0.0.",
+            "--min-class-support defaults to 5.",
+            "--max-flat-cycles defaults to 1 (single flat cycle pauses for debug).",
+            "--webhook-auth-mode defaults to bearer.",
+        ),
+        precedence="precedence: hc loop gate reads no .toml config.",
+    ),
+    "hc loop profiles": CommandGuide(
+        example="hc loop profiles --input calibrated-scores.jsonl",
+        examples=(
+            "hc loop profiles --input calibrated-scores.jsonl",
+            "hc loop profiles --input calibrated-scores.jsonl --profile recall",
+        ),
+        defaults=(
+            "--config-profile defaults to balanced.",
+            "--profile defaults to none (overrides --config-profile when given).",
+        ),
+        precedence="precedence: --profile overrides --config-profile; hc loop profiles reads no .toml config.",
     ),
     "hc budget": CommandGuide(
         example=f"{_cfg('budget status')} --classifier rco_concepts",
@@ -209,7 +248,7 @@ GUIDES: dict[str, CommandGuide] = {
             "when to use: let an MCP client (agent host) call hc tools over stdio; "
             "for a shell or script, call the hc commands directly instead.",
             "no flags; reads newline-delimited JSON-RPC 2.0 requests on stdin until EOF.",
-            "tools: hc_classify, hc_search, hc_loop, hc_collate, hc_status.",
+            "tools: hc_classify, hc_search, hc_loop, hc_collate, hc_status, hc_loop_derivatives, hc_loop_gate, hc_loop_profiles.",
         ),
         precedence="precedence: hc mcp reads no .toml config; each tool call names its own config.",
         notes=(
