@@ -117,7 +117,7 @@ def test_collate_help_and_readme_document_runless_content_dedupe(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     with pytest.raises(SystemExit) as exc:
-        cli_main(["collate", "--help"])
+        cli_main(["collate", "--help", "--json"])
     assert exc.value.code == 0
     out = " ".join(capsys.readouterr().out.split())
     assert "identical content also count once" in out
@@ -151,7 +151,7 @@ def test_collate_non_object_envelope_exits_2_with_json_error(
 ) -> None:
     bad = tmp_path / "bad.json"
     bad.write_text(json.dumps({"envelope": envelope, "records": [{"a": 1}]}), encoding="utf-8")
-    rc = cli_main(["collate", "--input", str(bad)])
+    rc = cli_main(["collate", "--input", str(bad), "--json"])
     captured = capsys.readouterr()
     assert rc == 2
     err = json.loads(captured.err)
@@ -227,7 +227,7 @@ def test_unknown_classifier_exits_2_with_json_error(
         json.dumps({"id": "p1", "left": "a", "right": "b", "labels": ["similar"]}) + "\n",
         encoding="utf-8",
     )
-    rc = cli_main(["train", "--config", str(cfg), "--classifier", "nope", "--input", str(pairs)])
+    rc = cli_main(["train", "--config", str(cfg), "--classifier", "nope", "--input", str(pairs), "--json"])
     captured = capsys.readouterr()
     assert rc == 2
     err = json.loads(captured.err)

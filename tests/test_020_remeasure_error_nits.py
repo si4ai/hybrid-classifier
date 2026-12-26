@@ -64,7 +64,7 @@ def test_profiles_list_validate_config_cli_json(
 ) -> None:
     cfg = tmp_path / "bad_profiles_list.toml"
     cfg.write_text(PROFILES_LIST_CONFIG, encoding="utf-8")
-    rc = cli_main(["validate-config", "--config", str(cfg)])
+    rc = cli_main(["validate-config", "--config", str(cfg), "--json"])
     assert rc == 2
     err = _err(capsys)
     assert err["valid"] is False
@@ -119,8 +119,7 @@ def test_train_corrupt_jsonl_cli_json(tmp_path: Path, capsys: pytest.CaptureFixt
             "--classifier",
             "rco_concepts",
             "--input",
-            str(bad),
-        ]
+            str(bad), "--json"]
     )
     assert rc == 2
     err = _err(capsys)
@@ -142,8 +141,7 @@ def test_eval_corrupt_jsonl_cli_json(tmp_path: Path, capsys: pytest.CaptureFixtu
             "--classifier",
             "rco_concepts",
             "--input",
-            str(bad),
-        ]
+            str(bad), "--json"]
     )
     assert rc == 2
     err = _err(capsys)
@@ -159,7 +157,7 @@ def test_collate_non_object_line_example_is_collate(
 ) -> None:
     bad = tmp_path / "audit.jsonl"
     bad.write_text('{"a":1}\n[1,2]\n', encoding="utf-8")
-    rc = cli_main(["collate", "--input", str(bad)])
+    rc = cli_main(["collate", "--input", str(bad), "--json"])
     assert rc == 2
     err = _err(capsys)
     assert "expected JSON object per line" in err["error"]
@@ -172,7 +170,7 @@ def test_collate_corrupt_line_path_with_toml_keeps_collate_example(
 ) -> None:
     bad = tmp_path / "bad.toml.jsonl"
     bad.write_text("not-json\n", encoding="utf-8")
-    rc = cli_main(["collate", "--input", str(bad)])
+    rc = cli_main(["collate", "--input", str(bad), "--json"])
     assert rc == 2
     err = _err(capsys)
     assert str(err["example"]).startswith("hc collate ")
@@ -184,7 +182,7 @@ def test_bad_toml_still_points_at_validate_config(
 ) -> None:
     bad = tmp_path / "bad.toml"
     bad.write_text("x = [\n", encoding="utf-8")
-    rc = cli_main(["list", "--config", str(bad)])
+    rc = cli_main(["list", "--config", str(bad), "--json"])
     assert rc == 2
     err = _err(capsys)
     assert str(err["example"]).startswith("hc validate-config --config")

@@ -99,7 +99,7 @@ def test_collate_jsonl_non_object_envelope_exits_2_with_json_error(
         + "\n",
         encoding="utf-8",
     )
-    rc = cli_main(["collate", "--input", str(audit)])
+    rc = cli_main(["collate", "--input", str(audit), "--json"])
     err = _assert_json_error(rc, capsys.readouterr(), "envelope must be a JSON object")
     assert ":2:" in err["error"]
 
@@ -112,7 +112,7 @@ def test_collate_jsonl_object_envelope_still_collates(
         json.dumps({"envelope": {"env_id": "env-a"}, "record_kind": "note"}) + "\n",
         encoding="utf-8",
     )
-    assert cli_main(["collate", "--input", str(audit)]) == 0
+    assert cli_main(["collate", "--input", str(audit), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["record_count"] == 1
 
 
@@ -121,7 +121,7 @@ def test_collate_jsonl_malformed_line_still_exits_2_with_json_error(
 ) -> None:
     audit = tmp_path / "audit.jsonl"
     audit.write_text('{"env_id": "e"}\n{not json\n', encoding="utf-8")
-    rc = cli_main(["collate", "--input", str(audit)])
+    rc = cli_main(["collate", "--input", str(audit), "--json"])
     _assert_json_error(rc, capsys.readouterr(), "corrupt JSONL line")
 
 
@@ -178,5 +178,5 @@ def test_unknown_profile_exits_2_with_json_error(
 def test_collate_missing_input_still_exits_2_with_json_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rc = cli_main(["collate", "--input", str(tmp_path / "absent.json")])
+    rc = cli_main(["collate", "--input", str(tmp_path / "absent.json"), "--json"])
     _assert_json_error(rc, capsys.readouterr(), "collate input not found")

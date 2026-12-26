@@ -253,7 +253,7 @@ def test_config_calibration_validation_and_cli_valid_options(
         )
 
     with pytest.raises(SystemExit) as exc:
-        cli_main(["search", "--calibration", "bogus"])
+        cli_main(["search", "--calibration", "bogus", "--json"])
     assert exc.value.code == 2
     err = json.loads(capsys.readouterr().err)
     assert err["valid_options"] == ["none", "temperature", "platt", "isotonic"]
@@ -448,8 +448,7 @@ def test_e2e_search_val_calibration_collate_and_bundle_privacy(
             "--top-misses",
             "5",
             "--out-bundle",
-            str(b1),
-        ]
+            str(b1), "--json"]
     )
     assert code1 == 0
     rep1 = json.loads(capsys.readouterr().out)
@@ -486,13 +485,12 @@ def test_e2e_search_val_calibration_collate_and_bundle_privacy(
             "--workers",
             "2",
             "--out-bundle",
-            str(b2),
-        ]
+            str(b2), "--json"]
     )
     assert code2 == 0
     capsys.readouterr()
 
-    code_col = cli_main(["collate", "--input", str(b1), "--input", str(b2)])
+    code_col = cli_main(["collate", "--input", str(b1), "--input", str(b2), "--json"])
     assert code_col == 0
     merged = json.loads(capsys.readouterr().out)
     ss = merged["search_summary"]
@@ -536,8 +534,7 @@ def test_e2e_loop_run_and_eval_with_val_calibration_and_top_misses(
             "--calibration",
             "platt",
             "--top-misses",
-            "5",
-        ]
+            "5", "--json"]
     )
     assert code == 0
     out = json.loads(capsys.readouterr().out)
@@ -559,8 +556,7 @@ def test_e2e_loop_run_and_eval_with_val_calibration_and_top_misses(
             "--input",
             str(data_path),
             "--top-misses",
-            "3",
-        ]
+            "3", "--json"]
     )
     assert code_eval == 0
     eval_out = json.loads(capsys.readouterr().out)

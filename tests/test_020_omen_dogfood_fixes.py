@@ -487,7 +487,7 @@ def test_search_cli_resource_snapshot_probes_gpu(tmp_path: Path, monkeypatch: py
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        code = main(["search", "--config", str(cfg_path), "--classifier", "demo", "--input", str(data), "--trials", "2"])
+        code = main(["search", "--config", str(cfg_path), "--classifier", "demo", "--input", str(data), "--trials", "2", "--json"])
     assert code == 0
     assert captured == {"eval_probe": True, "runner_probe": True}
     snap = json.loads(buf.getvalue())["resource_snapshot"]

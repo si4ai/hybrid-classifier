@@ -322,8 +322,7 @@ preset = "precision"
             "--heldout",
             str(heldout_jsonl),
             "--miner-log",
-            str(esc_log),
-        ]
+            str(esc_log), "--json"]
     )
     assert rc == 0
     cli_out = json.loads(capsys.readouterr().out)

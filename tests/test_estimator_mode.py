@@ -250,7 +250,7 @@ def test_cli_end_to_end_train_predict_eval_loop(tmp_path: Path, capsys: pytest.C
     cfg = _config(tmp_path)
     data = _write_jsonl(tmp_path / "train.jsonl", _rows(80))
     heldout = _write_jsonl(tmp_path / "heldout.jsonl", _rows(20, seed=11))
-    assert main(["train", "--config", str(cfg), "--classifier", "job_cost", "--input", str(data)]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "job_cost", "--input", str(data), "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["task"] == "estimator" and out["version"] == "v0001"
 
@@ -265,8 +265,7 @@ def test_cli_end_to_end_train_predict_eval_loop(tmp_path: Path, capsys: pytest.C
                 "--input",
                 str(heldout),
                 "--profile",
-                "balanced",
-            ]
+                "balanced", "--json"]
         )
         == 0
     )
@@ -274,7 +273,7 @@ def test_cli_end_to_end_train_predict_eval_loop(tmp_path: Path, capsys: pytest.C
     assert len(preds) == 20 and preds[0]["task"] == "estimator"
     assert "value" in preds[0] and "balanced" in preds[0]["by_profile"]
 
-    assert main(["eval", "--config", str(cfg), "--classifier", "job_cost", "--input", str(heldout)]) == 0
+    assert main(["eval", "--config", str(cfg), "--classifier", "job_cost", "--input", str(heldout), "--json"]) == 0
     metrics = json.loads(capsys.readouterr().out)
     for key in ("mae", "rmse", "r2", "escalation_rate"):
         assert key in metrics["balanced"]
@@ -291,8 +290,7 @@ def test_cli_end_to_end_train_predict_eval_loop(tmp_path: Path, capsys: pytest.C
             "--input",
             str(data),
             "--heldout",
-            str(heldout),
-        ]
+            str(heldout), "--json"]
     )
     assert code == 0
     loop = json.loads(capsys.readouterr().out)
@@ -301,7 +299,7 @@ def test_cli_end_to_end_train_predict_eval_loop(tmp_path: Path, capsys: pytest.C
     assert loop["gate"]["metric"] == "mae"
 
     bad = _write_jsonl(tmp_path / "bad.jsonl", [{"id": "x", "text": "no target"}])
-    assert main(["train", "--config", str(cfg), "--classifier", "job_cost", "--input", str(bad)]) == 2
+    assert main(["train", "--config", str(cfg), "--classifier", "job_cost", "--input", str(bad), "--json"]) == 2
     assert "target" in capsys.readouterr().err
 
 
@@ -326,8 +324,7 @@ def test_daemon_serves_estimator_and_cli_daemon_url(tmp_path: Path, capsys: pyte
                     "--text",
                     "job size 3 depth 1",
                     "--daemon-url",
-                    runner.url,
-                ]
+                    runner.url, "--json"]
             )
             == 0
         )
@@ -368,7 +365,7 @@ def _tamper(path: Path) -> None:
 
 def test_serve_startup_on_tampered_artifact_exits_cleanly(tmp_path: Path) -> None:
     cfg, data = _classifier_setup(tmp_path)
-    assert main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(data)]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(data), "--json"]) == 0
     _tamper(tmp_path / "artifacts" / "demo" / "v0001" / "head.json")
     proc = subprocess.run(
         [
@@ -394,7 +391,7 @@ def test_serve_startup_on_tampered_artifact_exits_cleanly(tmp_path: Path) -> Non
 
 def test_running_serve_reverifies_cached_version(tmp_path: Path) -> None:
     cfg, data = _classifier_setup(tmp_path)
-    assert main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(data)]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(data), "--json"]) == 0
     catalog = ClassifierCatalog(load_config(cfg))
     server = build_server(catalog, host="127.0.0.1", port=0)
     with DaemonRunner(server) as runner:
@@ -483,9 +480,9 @@ def test_loop_eval_reports_bucket_accuracy_and_coverage(tmp_path: Path, capsys: 
     heldout_rows = _rows(20, seed=11)
     heldout = _write_jsonl(tmp_path / "heldout.jsonl", heldout_rows)
     base = ["--config", str(cfg), "--classifier", "job_cost"]
-    assert main(["loop", "run", *base, "--input", str(data), "--heldout", str(heldout)]) == 0
+    assert main(["loop", "run", *base, "--input", str(data), "--heldout", str(heldout), "--json"]) == 0
     first = json.loads(capsys.readouterr().out)
-    assert main(["loop", "run", *base, "--input", str(data), "--heldout", str(heldout)]) == 0
+    assert main(["loop", "run", *base, "--input", str(data), "--heldout", str(heldout), "--json"]) == 0
     second = json.loads(capsys.readouterr().out)
     assert second["incumbent_eval"] is not None
     for result in (first, second):
@@ -497,7 +494,7 @@ def test_loop_eval_reports_bucket_accuracy_and_coverage(tmp_path: Path, capsys: 
             assert 0.0 <= ev["bucket_accuracy"] <= 1.0
             assert ev["interval_coverage"] > 0.0
     # bucket accuracy matches hc eval on the same held-out rows for the promoted model.
-    assert main(["eval", *base, "--input", str(heldout), "--profile", "balanced"]) == 0
+    assert main(["eval", *base, "--input", str(heldout), "--profile", "balanced", "--json"]) == 0
     metrics = json.loads(capsys.readouterr().out)
     if second["decision"] == "promote":
         assert second["candidate_eval"]["bucket_accuracy"] == metrics["balanced"]["bucket_accuracy"]

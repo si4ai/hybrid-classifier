@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +16,7 @@ from hybrid_classifier.augmentation.hard_negatives import (
     load_gray_zone_examples,
     write_synthetic_jsonl,
 )
+from hybrid_classifier.cli.output import emit
 from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.loop.curate import load_rows_jsonl
 
@@ -86,7 +86,7 @@ def _cmd_augment(args: argparse.Namespace) -> int:
     else:
         summary["examples"] = [ex.to_record() for ex in report.examples]
 
-    print(json.dumps(summary, indent=2, sort_keys=True))
+    emit(summary, args)
     return 0
 
 

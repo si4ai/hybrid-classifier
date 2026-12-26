@@ -283,16 +283,16 @@ def test_cli_train_predict_eval_dispatch(tmp_path: Path, capsys) -> None:
     items, gold = _rows(120, 1, ambiguous=12)
     train_path = tmp_path / "train.jsonl"
     _write_jsonl(train_path, items, gold)
-    assert main(["train", "--config", str(cfg), "--classifier", "router", "--input", str(train_path), "--calibrate-bands"]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "router", "--input", str(train_path), "--calibrate-bands", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["version"].startswith("v")
-    assert main(["predict", "--config", str(cfg), "--classifier", "router", "--text", WORDS["route.billing"], "--profile", "recall", "--profile", "precision"]) == 0
+    assert main(["predict", "--config", str(cfg), "--classifier", "router", "--text", WORDS["route.billing"], "--profile", "recall", "--profile", "precision", "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
     assert rows[0]["by_profile"]["recall"]["accepted_labels"] == ["route.billing"]
     assert set(rows[0]["scores"]) == set(ROUTES)
     eval_path = tmp_path / "eval.jsonl"
     _write_jsonl(eval_path, *_rows(40, 5))
-    assert main(["eval", "--config", str(cfg), "--classifier", "router", "--input", str(eval_path)]) == 0
+    assert main(["eval", "--config", str(cfg), "--classifier", "router", "--input", str(eval_path), "--json"]) == 0
     metrics = json.loads(capsys.readouterr().out)
     assert metrics["balanced"]["top1_accuracy"] > 0.7
     assert "mrr" in metrics["balanced"] and "topk_recall" in metrics["balanced"]

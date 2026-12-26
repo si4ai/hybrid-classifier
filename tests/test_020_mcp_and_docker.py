@@ -54,7 +54,7 @@ def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture()
 def trained(workdir: Path) -> Path:
-    assert cli_main(["train", "--config", "examples/hybrid-classifier.toml", "--classifier", "rco_concepts", "--input", "examples/rco_concepts.labeled.jsonl"]) == 0
+    assert cli_main(["train", "--config", "examples/hybrid-classifier.toml", "--classifier", "rco_concepts", "--input", "examples/rco_concepts.labeled.jsonl", "--json"]) == 0
     return workdir
 
 
@@ -123,7 +123,7 @@ def test_tools_list_names_and_schemas() -> None:
 
 
 def test_hc_classify_matches_cli_output(trained: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli_main(["classify", "--config", CONFIG, "--classifier", "rco_concepts", "--text", "http api route", "--profile", "recall", "--profile", "precision"]) == 0
+    assert cli_main(["classify", "--config", CONFIG, "--classifier", "rco_concepts", "--text", "http api route", "--profile", "recall", "--profile", "precision", "--json"]) == 0
     cli_rows = json.loads(capsys.readouterr().out)
     resp = _call("hc_classify", {"config": CONFIG, "classifier": "rco_concepts", "text": "http api route", "profiles": ["recall", "precision"]})
     result = resp["result"]
@@ -169,7 +169,7 @@ def test_hc_loop_returns_decision(trained: Path) -> None:
 
 def test_hc_collate_merges_bundles_and_writes_output(trained: Path) -> None:
     for env in ("env-a", "env-b"):
-        assert cli_main(["search", "--config", CONFIG, "--classifier", "rco_concepts", "--input", LABELED, "--trials", "2", "--env-id", env, "--out-bundle", f"{env}.json"]) == 0
+        assert cli_main(["search", "--config", CONFIG, "--classifier", "rco_concepts", "--input", LABELED, "--trials", "2", "--env-id", env, "--out-bundle", f"{env}.json", "--json"]) == 0
     result = _call("hc_collate", {"inputs": ["env-a.json", "env-b.json"], "output": "merged.json"})["result"]
     assert result["isError"] is False
     merged = json.loads(Path("merged.json").read_text())
