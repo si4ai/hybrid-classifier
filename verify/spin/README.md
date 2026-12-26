@@ -6,7 +6,7 @@ and checked with the `spin` model checker.
 A test checks the cases someone wrote down. A model check tries every order
 in which the steps of the model can interleave, inside the stated bounds.
 
-These checks run locally, on demand. CI does not run them.
+CI runs these checks automatically in the `protocol_conformance` job of `.github/workflows/ci.yml` whenever protocol, concurrency, or `verify/spin/**` files change. You can also run them locally on demand with `./verify/spin/run.sh`.
 
 | File | What it models |
 | :--- | :--- |

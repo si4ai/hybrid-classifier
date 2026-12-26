@@ -10,11 +10,14 @@ from pathlib import Path
 from typing import Any, Protocol, Sequence, runtime_checkable
 
 from hybrid_classifier.calibration import (
+    BandCalibrator,
     NoopCalibrator,
     compute_calibration_metrics,
     compute_oof_scores,
     make_calibrator,
 )
+from hybrid_classifier.calibration.bands import apply_gray_controls
+from hybrid_classifier.config.presets import BUILTIN_PRESETS
 from hybrid_classifier.config.schema import ClassifierConfig
 from hybrid_classifier.encoders.finetune import (
     FineTuneConfig,
@@ -191,6 +194,53 @@ def _resolve_profiles(
     return profiles, profile_name
 
 
+def _tune_calibrated_profiles(
+    profiles: dict[str, OperatingProfile],
+    cal_scores: Sequence[dict[str, float]],
+    cal_gold: Sequence[Sequence[str]],
+    *,
+    fit_split: str,
+    skip_profile: str | None = None,
+) -> dict[str, OperatingProfile]:
+    """re-tune profile (low, high) bands on calibrated scores so posteriors stay aligned."""
+
+    source_prefix = f"calibrated:{fit_split}"
+    tuned: dict[str, OperatingProfile] = {}
+    for name, prof in profiles.items():
+        if skip_profile is not None and name == skip_profile:
+            tuned[name] = prof
+            continue
+        preset = BUILTIN_PRESETS.get(prof.preset, BUILTIN_PRESETS["balanced"])
+        band_cal = BandCalibrator(
+            precision_floor=preset.precision_floor if preset.precision_floor is not None else 0.45,
+            recall_floor=preset.recall_floor if preset.recall_floor is not None else 0.60,
+        )
+        band = band_cal.calibrate_band(cal_scores, cal_gold, prof, source_prefix=source_prefix)
+        band, class_bands = apply_gray_controls(
+            cal_scores,
+            cal_gold,
+            prof,
+            band,
+            band_cal,
+            source_prefix=source_prefix,
+        )
+        tuned[name] = replace(prof, default_band=band, class_bands=class_bands)
+    return tuned
+
+
+def _serialize_tuned_thresholds(
+    profiles: dict[str, OperatingProfile],
+) -> dict[str, dict[str, Any]]:
+    return {
+        name: {
+            "low": round(float(prof.default_band.low), 6),
+            "high": round(float(prof.default_band.high), 6),
+            "source": prof.default_band.source,
+        }
+        for name, prof in sorted(profiles.items())
+    }
+
+
 def _build_trainer_for_spec(spec: TrialSpec, default_cfg: ClassifierConfig) -> Trainer:
     head = dict(spec.head)
     hp = spec.hyperparams
@@ -226,6 +276,7 @@ class ClassifierTrialEvaluator:
         calibration_method: str | None = None,
         calibration_bins: int | None = None,
         top_misses: int = 0,
+        target_profile: str | None = None,
     ) -> None:
         self.classifier_cfg = classifier_cfg
         self.split = split
@@ -249,6 +300,11 @@ class ClassifierTrialEvaluator:
             else int(classifier_cfg.calibration.bins)
         )
         self.top_misses = max(0, int(top_misses))
+        if target_profile is not None and target_profile not in classifier_cfg.profiles:
+            raise ValueError(
+                f"unknown target profile {target_profile!r}; available: {sorted(classifier_cfg.profiles)}"
+            )
+        self.target_profile = target_profile
         self.split_mode = "train_val_test" if split.has_val else "train_heldout"
         self._encoder_cache = EncoderCache(max_batch_size=64, embedding_cache=True)
         from hybrid_classifier.runtime.catalog import _build_feature_adapter
@@ -298,6 +354,8 @@ class ClassifierTrialEvaluator:
 
         calibrator = make_calibrator(self.calibration_method)
         fit_split = "none"
+        cal_fit_raw: list[dict[str, float]] = []
+        cal_fit_gold: list[list[str]] = []
         if self.calibration_method != "none":
             if self.split.has_val:
                 val_vecs = cache.encode_items(enc_key, [r.item for r in self._adapted_val])
@@ -305,6 +363,8 @@ class ClassifierTrialEvaluator:
                 val_gold = [list(r.labels) for r in self._adapted_val]
                 calibrator.fit(val_raw, val_gold)
                 fit_split = "val"
+                cal_fit_raw = val_raw
+                cal_fit_gold = val_gold
             else:
                 trainer = _build_trainer_for_spec(spec, self.classifier_cfg)
                 oof_scores, folds_used = compute_oof_scores(
@@ -319,10 +379,27 @@ class ClassifierTrialEvaluator:
                 if oof_scores and folds_used >= 2:
                     calibrator.fit(oof_scores, train_gold)
                     fit_split = "train_oof"
+                    cal_fit_raw = oof_scores
+                    cal_fit_gold = train_gold
                 else:
                     calibrator = NoopCalibrator()
                     fit_split = "none_fallback"
-        return enc_key, head, profiles, profile_name, calibrator, fit_split
+        if calibrator.name != "none" and cal_fit_raw:
+            cal_fit_scores = calibrator.transform(cal_fit_raw)
+            explicit_band = "low" in spec.hyperparams or "high" in spec.hyperparams
+            profiles = _tune_calibrated_profiles(
+                profiles,
+                cal_fit_scores,
+                cal_fit_gold,
+                fit_split=fit_split,
+                skip_profile=profile_name if explicit_band else None,
+            )
+        operating_profile = (
+            self.target_profile
+            if (self.target_profile is not None and self.target_profile in profiles)
+            else profile_name
+        )
+        return enc_key, head, profiles, operating_profile, calibrator, fit_split
 
     def evaluate(self, spec: TrialSpec) -> TrialResult:
         eval_rows = list(self._adapted_val) if self.split.has_val else list(self._adapted_heldout)
@@ -345,24 +422,44 @@ class ClassifierTrialEvaluator:
             escalation_mode="off",
             calibrator=calibrator if calibrator.name != "none" else None,
         )
+        active_profiles = tuple(
+            p
+            for p in dict.fromkeys((profile_name, *self.classifier_cfg.active_profiles, *profiles.keys()))
+            if p in profiles
+        )
         t0 = time.perf_counter()
         preds = scorer.score_items(
             [r.item for r in eval_rows],
-            profiles=(profile_name,),
+            profiles=active_profiles,
             allow_judge=False,
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         latency_ms = elapsed_ms / max(1, len(eval_rows))
 
         gold = [list(r.labels) for r in eval_rows]
-        ev = compute_eval_metrics(
-            classifier=self.classifier_cfg.name,
-            profile=profile_name,
-            labels=self.classifier_cfg.labels,
-            predictions=preds,
-            gold_labels=gold,
-        )
-        gzr = gray_zone_rate(preds, profile_name)
+        profile_metrics: dict[str, dict[str, float]] = {}
+        ev = None
+        gzr = 0.0
+        for p_name in active_profiles:
+            p_ev = compute_eval_metrics(
+                classifier=self.classifier_cfg.name,
+                profile=p_name,
+                labels=self.classifier_cfg.labels,
+                predictions=preds,
+                gold_labels=gold,
+            )
+            p_gzr = gray_zone_rate(preds, p_name)
+            profile_metrics[p_name] = {
+                "precision": float(p_ev.precision),
+                "recall": float(p_ev.recall),
+                "micro_f1": float(p_ev.micro_f1),
+                "macro_f1": float(p_ev.macro_f1),
+                "gray_zone_rate": float(p_gzr),
+            }
+            if p_name == profile_name:
+                ev = p_ev
+                gzr = p_gzr
+        assert ev is not None
         judge_cost = gzr * self.judge_unit_cost
         outcomes = _per_item_f1(preds, gold, profile_name)
         cal_metrics = compute_calibration_metrics(
@@ -415,10 +512,12 @@ class ClassifierTrialEvaluator:
             "ece": float(cal_metrics.ece),
             "brier_score": float(cal_metrics.brier_score),
         }
+        tuned_thresholds = _serialize_tuned_thresholds(profiles)
         cal_info = {
             **cal_metrics.to_dict(),
             "fit_split": fit_split,
             "params": calibrator.to_dict(),
+            "tuned_thresholds": tuned_thresholds,
         }
         return TrialResult(
             trial_id=spec.trial_id,
@@ -436,6 +535,7 @@ class ClassifierTrialEvaluator:
             error=None,
             calibration=cal_info,
             error_signature=err_sig,
+            profile_metrics=profile_metrics,
         )
 
     def evaluate_selected(
@@ -469,9 +569,14 @@ class ClassifierTrialEvaluator:
             escalation_mode="off",
             calibrator=calibrator if calibrator.name != "none" else None,
         )
+        active_profiles = tuple(
+            p
+            for p in dict.fromkeys((profile_name, *self.classifier_cfg.active_profiles, *profiles.keys()))
+            if p in profiles
+        )
         preds = scorer.score_items(
             [r.item for r in target_rows],
-            profiles=(profile_name,),
+            profiles=active_profiles,
             allow_judge=False,
         )
         gold = [list(r.labels) for r in target_rows]
@@ -493,14 +598,29 @@ class ClassifierTrialEvaluator:
         if not self.split.has_val:
             return None, error_analysis_dict
 
-        ev = compute_eval_metrics(
-            classifier=self.classifier_cfg.name,
-            profile=profile_name,
-            labels=self.classifier_cfg.labels,
-            predictions=preds,
-            gold_labels=gold,
-        )
-        gzr = gray_zone_rate(preds, profile_name)
+        profile_metrics: dict[str, dict[str, float]] = {}
+        ev = None
+        gzr = 0.0
+        for p_name in active_profiles:
+            p_ev = compute_eval_metrics(
+                classifier=self.classifier_cfg.name,
+                profile=p_name,
+                labels=self.classifier_cfg.labels,
+                predictions=preds,
+                gold_labels=gold,
+            )
+            p_gzr = gray_zone_rate(preds, p_name)
+            profile_metrics[p_name] = {
+                "precision": round(float(p_ev.precision), 6),
+                "recall": round(float(p_ev.recall), 6),
+                "micro_f1": round(float(p_ev.micro_f1), 6),
+                "macro_f1": round(float(p_ev.macro_f1), 6),
+                "gray_zone_rate": round(float(p_gzr), 6),
+            }
+            if p_name == profile_name:
+                ev = p_ev
+                gzr = p_gzr
+        assert ev is not None
         cal_metrics = compute_calibration_metrics(
             [p.scores for p in preds],
             gold,
@@ -508,12 +628,14 @@ class ClassifierTrialEvaluator:
             raw_scores=raw_scores,
             n_bins=self.calibration_bins,
         )
+        tuned_thresholds = _serialize_tuned_thresholds(profiles)
         test_eval: dict[str, Any] = {
             "trial_id": spec.trial_id,
             "config_key": spec.config_key,
             "split": "test",
             "n_items": len(target_rows),
             "profile": profile_name,
+            "thresholds": tuned_thresholds.get(profile_name, {}),
             "metrics": {
                 "precision": round(float(ev.precision), 6),
                 "recall": round(float(ev.recall), 6),
@@ -523,10 +645,12 @@ class ClassifierTrialEvaluator:
                 "ece": round(float(cal_metrics.ece), 6),
                 "brier_score": round(float(cal_metrics.brier_score), 6),
             },
+            "profile_metrics": profile_metrics,
             "calibration": {
                 **cal_metrics.to_dict(),
                 "fit_split": fit_split,
                 "params": calibrator.to_dict(),
+                "tuned_thresholds": tuned_thresholds,
             },
         }
         return test_eval, error_analysis_dict
@@ -693,6 +817,11 @@ class ParallelSearchRunner:
 
         split_mode = str(getattr(self.evaluator, "split_mode", "train_heldout"))
         cal_method = str(getattr(self.evaluator, "calibration_method", "none"))
+        split_obj = getattr(self.evaluator, "split", None)
+        n_train = len(split_obj.train) if split_obj is not None else None
+        n_val = len(split_obj.val) if split_obj is not None else None
+        n_test = len(split_obj.heldout) if split_obj is not None else None
+        n_deduped = int(split_obj.dropped_duplicates) if split_obj is not None else None
 
         run_snap = asdict(
             self.monitor.snapshot(stage="search_complete", classifier=space.classifier)
@@ -714,6 +843,10 @@ class ParallelSearchRunner:
             calibration_method=cal_method,
             test_evaluation=test_evaluation,
             error_analysis=error_analysis,
+            n_train=n_train,
+            n_val=n_val,
+            n_test=n_test,
+            n_deduped=n_deduped,
         )
 
         if out_bundle is not None:
@@ -741,6 +874,14 @@ class ParallelSearchRunner:
                 "resource_snapshot": run_snap,
                 "protocol_violations": {},
             }
+            if n_train is not None:
+                summary["n_train"] = n_train
+            if n_val is not None:
+                summary["n_val"] = n_val
+            if n_test is not None:
+                summary["n_test"] = n_test
+            if n_deduped is not None:
+                summary["n_deduped"] = n_deduped
             if test_evaluation is not None:
                 summary["test_evaluation"] = dict(test_evaluation)
             if error_analysis is not None:

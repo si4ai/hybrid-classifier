@@ -205,7 +205,14 @@ class BandCalibrator:
         the side constraints keep recall <= balanced <= precision for every score set,
         while leaving each floor in force whenever it is feasible on the profile side.
         """
-        grid = [i / 20.0 for i in range(1, 20)]
+        grid_set = {0.01, 0.02, 0.03, 0.04} | {i / 20.0 for i in range(1, 20)}
+        max_prob = max((prob for row in scores for prob in row.values()), default=0.0)
+        if 0.0 < max_prob < 0.05:
+            for frac in (0.25, 0.5, 0.75, 0.9):
+                cand = round(max_prob * frac, 6)
+                if cand > 0.0:
+                    grid_set.add(cand)
+        grid = sorted(grid_set)
         metrics = {thr: _score_threshold(scores, gold_labels, thr) for thr in grid}
         balanced = self._best_threshold("balanced", grid, metrics)
         if preset == "recall":
@@ -233,18 +240,19 @@ class BandCalibrator:
         # - gray_fallback == "accept" (recall): local accepts >= low, so anchor low = best_thr.
         # - gray_fallback == "reject" (precision): local accepts >= high, so anchor high = best_thr.
         # - gray_fallback == "undecided" (balanced): local accepts >= high, so anchor high = best_thr.
+        floor_bound = 0.05 if best_thr >= 0.05 else max(0.001, round(best_thr, 4))
         width = 2.0 * self.half_band_width
         if profile.gray_fallback == "accept":
-            low = max(0.05, min(0.95, round(best_thr, 4)))
+            low = max(floor_bound, min(0.95, round(best_thr, 4)))
             high = min(0.95, round(low + width, 4))
         elif profile.gray_fallback == "reject":
-            high = max(0.05, min(0.95, round(best_thr, 4)))
-            low = max(0.05, round(high - width, 4))
+            high = max(floor_bound, min(0.95, round(best_thr, 4)))
+            low = max(floor_bound, round(high - width, 4))
         else:
-            high = max(0.05, min(0.95, round(best_thr, 4)))
-            low = max(0.05, round(high - self.half_band_width, 4))
+            high = max(floor_bound, min(0.95, round(best_thr, 4)))
+            low = max(floor_bound, round(high - self.half_band_width, 4))
         if low > high:
-            low = high = best_thr
+            low = high = round(best_thr, 4)
         return ThresholdBand(low=low, high=high, source=f"{source_prefix}:{profile.preset}")
 
 

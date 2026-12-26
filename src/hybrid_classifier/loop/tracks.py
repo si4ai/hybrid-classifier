@@ -127,6 +127,11 @@ def build_dataset_snapshot(
 ) -> DatasetSnapshot:
     """build an immutable dataset_vN manifest from disjoint split rows."""
 
+    from hybrid_classifier.augmentation.hard_negatives import assert_no_synthetic_in_eval
+
+    if val_rows:
+        assert_no_synthetic_in_eval(val_rows, split_name="val")
+    assert_no_synthetic_in_eval(eval_rows, split_name="eval")
     class_counts: dict[str, int] = {}
     for row in (*train_rows, *val_rows, *eval_rows):
         labels = row.labels if isinstance(row, LabeledRow) else row.get("labels", ())

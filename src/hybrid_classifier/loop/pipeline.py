@@ -349,13 +349,23 @@ class LoopPipeline:
             )
             error_analysis_dict = ea.to_dict()
         inc_version, inc_head, inc_profiles = self._incumbent()
+        inc_calibrator = (
+            self.store.load_calibrator(inc_version)
+            if inc_version is not None
+            else None
+        )
         incumbent_eval: HeldoutEvaluation | None = None
         if inc_head is not None and inc_profiles is not None:
             inc_names = tuple(p for p in profile_names if p in inc_profiles) or tuple(
                 inc_profiles
             )
             incumbent_eval = evaluator.evaluate(
-                inc_head, inc_profiles, heldout_rows_raw, inc_names, model="incumbent"
+                inc_head,
+                inc_profiles,
+                heldout_rows_raw,
+                inc_names,
+                model="incumbent",
+                calibrator=inc_calibrator,
             )
         self._record("evaluate", t0)
 
@@ -371,6 +381,7 @@ class LoopPipeline:
         candidate_version = self.promotions.save_candidate(
             head,
             tuned,
+            calibrator=prob_calibrator,
             manifest_extra={
                 "trainer": self.trainer.name,
                 "loop_run_id": run_id,
