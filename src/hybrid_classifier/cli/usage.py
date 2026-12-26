@@ -223,7 +223,7 @@ GUIDES: dict[str, CommandGuide] = {
             "--strategy halving --space space.toml",
         ),
         defaults=(
-            "--strategy defaults to monte_carlo (choices: monte_carlo, halving).",
+            "--strategy defaults to monte_carlo (choices: monte_carlo, halving, grid, hyperband, bayesian, evolutionary, bandit, local_search).",
             "--trials defaults to 8.",
             "--workers defaults to 2.",
             "--seed defaults to 0.",

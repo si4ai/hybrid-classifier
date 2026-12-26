@@ -20,6 +20,16 @@ from hybrid_classifier.telemetry.bundles import default_env_id
 
 
 SEARCH_UNSUPPORTED_TASKS = ("estimator", "anomaly")
+SEARCH_STRATEGIES = (
+    "monte_carlo",
+    "halving",
+    "grid",
+    "hyperband",
+    "bayesian",
+    "evolutionary",
+    "bandit",
+    "local_search",
+)
 
 
 def _reject_unsupported_search_task(cls_cfg: Any) -> None:
@@ -151,7 +161,7 @@ def register_search_subcommand(subparsers: Any) -> None:
 
     p_search = subparsers.add_parser(
         "search",
-        help="run parallel recipe search (monte carlo or successive halving) with bootstrap CIs.",
+        help="run parallel recipe search (8 strategies: monte_carlo, halving, grid, hyperband, bayesian, evolutionary, bandit, local_search) with bootstrap CIs.",
     )
     p_search.add_argument("--config", required=True, help="path to classifier TOML config.")
     p_search.add_argument("--classifier", required=True, help="named classifier.")
@@ -169,8 +179,18 @@ def register_search_subcommand(subparsers: Any) -> None:
     p_search.add_argument(
         "--strategy",
         default="monte_carlo",
-        choices=["monte_carlo", "halving"],
-        help="search strategy (default monte_carlo).",
+        choices=list(SEARCH_STRATEGIES),
+        help=(
+            "search strategy (default monte_carlo): "
+            "monte_carlo = seeded random recipes; "
+            "halving = successive halving, prune weak recipes on small data fractions; "
+            "grid = deterministic cartesian sweep, strided to --trials; "
+            "hyperband = multi-bracket halving balancing breadth and budget; "
+            "bayesian = TPE density-ratio model proposing promising recipes; "
+            "evolutionary = tournament selection, crossover, and mutation; "
+            "bandit = UCB1 allocation across encoder+head+profile families; "
+            "local_search = simulated annealing around the current recipe."
+        ),
     )
     p_search.add_argument("--trials", type=int, default=8, help="number of initial trials.")
     p_search.add_argument(

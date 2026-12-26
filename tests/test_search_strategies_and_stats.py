@@ -48,7 +48,16 @@ def _sample_space() -> SearchSpace:
 
 def test_registry_and_protocol_conformance() -> None:
     reg = default_search_registry()
-    assert reg.names() == ("halving", "monte_carlo")
+    assert reg.names() == (
+        "bandit",
+        "bayesian",
+        "evolutionary",
+        "grid",
+        "halving",
+        "hyperband",
+        "local_search",
+        "monte_carlo",
+    )
     for name in reg.names():
         strat = get_search_strategy(name)
         assert isinstance(strat, SearchStrategy)
