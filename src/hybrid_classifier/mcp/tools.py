@@ -1,10 +1,11 @@
 """MCP tools exposed by hc mcp, each an adapter over one existing hc CLI command.
 
 Every tool builds the argv of the matching hc command (hc classify, hc search,
-hc loop run, hc collate, hc list plus hc monitor) and runs it in-process, so the
-tool result is exactly the JSON the CLI prints and the same validation, journal,
-and error messages apply. strategy: the tool table maps a tool name to its argv
-builder and argument schema.
+hc loop run, hc collate, hc list plus hc monitor, hc loop derivatives, hc loop
+gate, hc loop profiles) and runs it in-process, so the tool result is exactly
+the output the CLI prints and the same validation, journal, and error messages
+apply. strategy: the tool table maps a tool name to its argv builder and
+argument schema.
 """
 
 from __future__ import annotations
@@ -16,8 +17,13 @@ import json
 import sys
 from typing import Any, Callable, Mapping
 
+from hybrid_classifier.actions.webhook import WEBHOOK_AUTH_MODES
+from hybrid_classifier.calibration import CALIBRATION_METHODS
+from hybrid_classifier.loop.derivatives import PROFILE_ORDER
+
 CONFIG_DESC = "path to the hc TOML config (same as CLI --config)."
 CLASSIFIER_DESC = "named classifier from the config (same as CLI --classifier)."
+COLLATE_FORMATS = ("json", "markdown")
 
 
 class ToolArgumentError(ValueError):
@@ -65,6 +71,15 @@ def _require_str(args: Mapping[str, Any], key: str, spec: ToolSpec | None = None
     return value
 
 
+def _require_number(args: Mapping[str, Any], key: str, kind: type) -> Any:
+    value = args.get(key)
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ToolArgumentError(f"missing or invalid numeric argument {key!r}")
+    if kind is int and not float(value).is_integer():
+        raise ToolArgumentError(f"argument {key!r} must be an integer")
+    return kind(value)
+
+
 def _optional_str(args: Mapping[str, Any], key: str) -> str | None:
     value = args.get(key)
     if value is None:
@@ -83,6 +98,38 @@ def _optional_number(args: Mapping[str, Any], key: str, kind: type) -> Any:
     if kind is int and not float(value).is_integer():
         raise ToolArgumentError(f"argument {key!r} must be an integer")
     return kind(value)
+
+
+def _optional_bool(args: Mapping[str, Any], key: str) -> bool:
+    value = args.get(key)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise ToolArgumentError(f"argument {key!r} must be a boolean")
+    return value
+
+
+def _optional_choice(args: Mapping[str, Any], key: str, choices: tuple[str, ...]) -> str | None:
+    value = _optional_str(args, key)
+    if value is None:
+        return None
+    if value not in choices:
+        raise ToolArgumentError(
+            f"argument {key!r} must be one of {list(choices)}, got {value!r}"
+        )
+    return value
+
+
+def _append_webhook_argv(argv: list[str], args: Mapping[str, Any]) -> None:
+    webhook_url = _optional_str(args, "webhook_url")
+    if webhook_url is not None:
+        argv += ["--webhook-url", webhook_url]
+    webhook_secret_env = _optional_str(args, "webhook_secret_env")
+    if webhook_secret_env is not None:
+        argv += ["--webhook-secret-env", webhook_secret_env]
+    webhook_auth_mode = _optional_choice(args, "webhook_auth_mode", WEBHOOK_AUTH_MODES)
+    if webhook_auth_mode is not None:
+        argv += ["--webhook-auth-mode", webhook_auth_mode]
 
 
 def _profiles(args: Mapping[str, Any]) -> list[str]:
@@ -154,17 +201,24 @@ def _search_argv(args: Mapping[str, Any]) -> list[list[str]]:
                 f"argument 'strategy' must be one of {list(SEARCH_STRATEGIES)}, got {strategy!r}"
             )
         argv += ["--strategy", strategy]
+    calibration = _optional_choice(args, "calibration", CALIBRATION_METHODS)
+    if calibration is not None:
+        argv += ["--calibration", calibration]
     for key, flag, kind in (
         ("trials", "--trials", int),
         ("workers", "--workers", int),
         ("seed", "--seed", int),
         ("heldout_fraction", "--heldout-fraction", float),
+        ("val_fraction", "--val-fraction", float),
+        ("top_misses", "--top-misses", int),
     ):
         value = _optional_number(args, key, kind)
         if value is not None:
             argv += [flag, str(value)]
     for key, flag in (
+        ("val", "--val"),
         ("heldout", "--heldout"),
+        ("profile", "--profile"),
         ("space", "--space"),
         ("env_id", "--env-id"),
         ("host_class", "--host-class"),
@@ -173,6 +227,7 @@ def _search_argv(args: Mapping[str, Any]) -> list[list[str]]:
         value = _optional_str(args, key)
         if value is not None:
             argv += [flag, value]
+    _append_webhook_argv(argv, args)
     return [argv]
 
 
@@ -194,19 +249,29 @@ def _loop_argv(args: Mapping[str, Any]) -> list[list[str]]:
                 f"argument 'trainer' must be 'linear_logistic' or 'prototype', got {trainer!r}"
             )
         argv += ["--trainer", trainer]
-    for key, flag, kind in (("heldout_fraction", "--heldout-fraction", float), ("seed", "--seed", int)):
+    calibration = _optional_choice(args, "calibration", CALIBRATION_METHODS)
+    if calibration is not None:
+        argv += ["--calibration", calibration]
+    for key, flag, kind in (
+        ("heldout_fraction", "--heldout-fraction", float),
+        ("val_fraction", "--val-fraction", float),
+        ("seed", "--seed", int),
+        ("top_misses", "--top-misses", int),
+    ):
         value = _optional_number(args, key, kind)
         if value is not None:
             argv += [flag, str(value)]
-    heldout = _optional_str(args, "heldout")
-    if heldout is not None:
-        argv += ["--heldout", heldout]
+    for key, flag in (("val", "--val"), ("heldout", "--heldout")):
+        value = _optional_str(args, key)
+        if value is not None:
+            argv += [flag, value]
     logs = args.get("miner_logs")
     if logs is not None:
         if not isinstance(logs, list) or not all(isinstance(p, str) and p for p in logs):
             raise ToolArgumentError("argument 'miner_logs' must be a list of JSONL paths")
         for path in logs:
             argv += ["--miner-log", path]
+    _append_webhook_argv(argv, args)
     return [argv]
 
 
@@ -224,6 +289,9 @@ def _collate_argv(args: Mapping[str, Any]) -> list[list[str]]:
     output = _optional_str(args, "output")
     if output is not None:
         argv += ["--output", output]
+    fmt = _optional_choice(args, "format", COLLATE_FORMATS)
+    if fmt is not None:
+        argv += ["--format", fmt]
     return [argv]
 
 
@@ -237,6 +305,90 @@ def _status_argv(args: Mapping[str, Any]) -> list[list[str]]:
         monitor.append("--no-gpu")
     calls.append(monitor)
     return calls
+
+
+def _loop_derivatives_argv(args: Mapping[str, Any]) -> list[list[str]]:
+    argv = ["loop", "derivatives", "--input", _require_str(args, "input")]
+    eps_hours = _optional_number(args, "eps_hours", float)
+    if eps_hours is not None:
+        argv += ["--eps-hours", str(eps_hours)]
+    if _optional_bool(args, "allow_split_drift"):
+        argv.append("--allow-split-drift")
+    if _optional_bool(args, "no_sort"):
+        argv.append("--no-sort")
+    return [argv]
+
+
+def _loop_gate_argv(args: Mapping[str, Any]) -> list[list[str]]:
+    argv = [
+        "loop",
+        "gate",
+        "--input",
+        _require_str(args, "input"),
+        "--target-metric",
+        str(_require_number(args, "target_metric", float)),
+    ]
+    for key, flag, kind in (
+        ("min_delta", "--min-delta", float),
+        ("min_class_support", "--min-class-support", int),
+        ("max_flat_cycles", "--max-flat-cycles", int),
+        ("max_gray_zone_rate", "--max-gray-zone-rate", float),
+        ("eps_hours", "--eps-hours", float),
+    ):
+        value = _optional_number(args, key, kind)
+        if value is not None:
+            argv += [flag, str(value)]
+    for key, flag in (
+        ("shadow_verified", "--shadow-verified"),
+        ("exploration_active", "--exploration-active"),
+        ("allow_split_drift", "--allow-split-drift"),
+        ("no_sort", "--no-sort"),
+    ):
+        if _optional_bool(args, key):
+            argv.append(flag)
+    for key, flag in (("classifier", "--classifier"), ("artifact_path", "--artifact-path")):
+        value = _optional_str(args, key)
+        if value is not None:
+            argv += [flag, value]
+    _append_webhook_argv(argv, args)
+    return [argv]
+
+
+def _loop_profiles_argv(args: Mapping[str, Any]) -> list[list[str]]:
+    argv = ["loop", "profiles", "--input", _require_str(args, "input")]
+    cfg_profile = _optional_choice(args, "config_profile", PROFILE_ORDER)
+    if cfg_profile is not None:
+        argv += ["--config-profile", cfg_profile]
+    profile = _optional_choice(args, "profile", PROFILE_ORDER)
+    if profile is not None:
+        argv += ["--profile", profile]
+    labels = args.get("labels")
+    if labels is not None:
+        if isinstance(labels, str) and labels.strip():
+            argv += ["--labels", labels.strip()]
+        elif isinstance(labels, list) and all(isinstance(x, str) and x.strip() for x in labels):
+            argv += ["--labels", ",".join(x.strip() for x in labels)]
+        else:
+            raise ToolArgumentError("argument 'labels' must be a list of strings or comma-separated string")
+    return [argv]
+
+
+_WEBHOOK_SCHEMA_PROPS: dict[str, Any] = {
+    "webhook_url": {
+        "type": "string",
+        "description": "optional HTTP webhook endpoint for loop lifecycle notifications (CLI --webhook-url).",
+    },
+    "webhook_secret_env": {
+        "type": "string",
+        "description": "environment variable name holding webhook auth secret (CLI --webhook-secret-env).",
+    },
+    "webhook_auth_mode": {
+        "type": "string",
+        "enum": list(WEBHOOK_AUTH_MODES),
+        "default": "bearer",
+        "description": "webhook auth header format (CLI --webhook-auth-mode).",
+    },
+}
 
 
 _CLASSIFY = ToolSpec(
@@ -281,9 +433,42 @@ _SEARCH = ToolSpec(
             "config": {"type": "string", "description": CONFIG_DESC},
             "classifier": {"type": "string", "description": CLASSIFIER_DESC},
             "input": {"type": "string", "description": "labeled JSONL dataset."},
+            "val": {"type": "string", "description": "optional explicit validation JSONL (CLI --val)."},
+            "val_fraction": {
+                "type": "number",
+                "default": 0.0,
+                "description": "optional validation fraction carved from train (CLI --val-fraction).",
+            },
             "heldout": {"type": "string", "description": "optional disjoint held-out JSONL."},
+            "calibration": {
+                "type": "string",
+                "enum": list(CALIBRATION_METHODS),
+                "description": "probability calibration method fitted on val (CLI --calibration).",
+            },
+            "profile": {
+                "type": "string",
+                "description": "optional operating profile for ranking and test evaluation (CLI --profile).",
+            },
+            "top_misses": {
+                "type": "integer",
+                "default": 0,
+                "description": "optional top-k worst misses to dump for the winning recipe (CLI --top-misses).",
+            },
             "space": {"type": "string", "description": "optional search space TOML file."},
-            "strategy": {"type": "string", "enum": ["monte_carlo", "halving", "grid", "hyperband", "bayesian", "evolutionary", "bandit", "local_search"], "default": "monte_carlo"},
+            "strategy": {
+                "type": "string",
+                "enum": [
+                    "monte_carlo",
+                    "halving",
+                    "grid",
+                    "hyperband",
+                    "bayesian",
+                    "evolutionary",
+                    "bandit",
+                    "local_search",
+                ],
+                "default": "monte_carlo",
+            },
             "trials": {"type": "integer", "default": 8},
             "workers": {"type": "integer", "default": 2, "description": "capped by runtime.max_workers."},
             "seed": {"type": "integer", "default": 0},
@@ -291,6 +476,7 @@ _SEARCH = ToolSpec(
             "env_id": {"type": "string", "description": "non-identifying environment label."},
             "host_class": {"type": "string", "default": "workstation"},
             "out_bundle": {"type": "string", "description": "write an env-stamped trial bundle for hc_collate."},
+            **_WEBHOOK_SCHEMA_PROPS,
         },
         ["config", "classifier", "input"],
     ),
@@ -314,7 +500,23 @@ _LOOP = ToolSpec(
             "config": {"type": "string", "description": CONFIG_DESC},
             "classifier": {"type": "string", "description": CLASSIFIER_DESC},
             "input": {"type": "string", "description": "labeled JSONL (train pool, or all rows)."},
+            "val": {"type": "string", "description": "optional explicit validation JSONL (CLI --val)."},
+            "val_fraction": {
+                "type": "number",
+                "default": 0.0,
+                "description": "optional validation fraction carved from train (CLI --val-fraction).",
+            },
             "heldout": {"type": "string", "description": "optional disjoint held-out JSONL."},
+            "calibration": {
+                "type": "string",
+                "enum": list(CALIBRATION_METHODS),
+                "description": "probability calibration method fitted on val (CLI --calibration).",
+            },
+            "top_misses": {
+                "type": "integer",
+                "default": 0,
+                "description": "optional top-k worst misses to dump on held-out/test (CLI --top-misses).",
+            },
             "trainer": {
                 "type": "string",
                 "enum": ["linear_logistic", "prototype"],
@@ -327,6 +529,7 @@ _LOOP = ToolSpec(
                 "items": {"type": "string"},
                 "description": "escalation JSONL logs mined into stage 1 (CLI --miner-log).",
             },
+            **_WEBHOOK_SCHEMA_PROPS,
         },
         ["config", "classifier", "input"],
     ),
@@ -342,8 +545,8 @@ _COLLATE = ToolSpec(
     name="hc_collate",
     description=(
         "Merge multi-environment run bundles and audit JSONL files (same as hc collate), "
-        "for example search trial bundles written on cloud GPU hosts. Returns the merged JSON, "
-        "including search_summary (leaderboard and pareto_frontier) when search trials are present."
+        "for example search trial bundles written on cloud GPU hosts. Returns the merged JSON "
+        "or Markdown report, including search_summary when search trials are present."
     ),
     input_schema=_schema(
         {
@@ -352,7 +555,13 @@ _COLLATE = ToolSpec(
                 "items": {"type": "string"},
                 "description": "bundle JSON, audit JSONL, or directory paths.",
             },
-            "output": {"type": "string", "description": "optional path to write the merged JSON."},
+            "output": {"type": "string", "description": "optional path to write the merged output."},
+            "format": {
+                "type": "string",
+                "enum": list(COLLATE_FORMATS),
+                "default": "json",
+                "description": "output format: json or markdown (CLI --format).",
+            },
         },
         ["inputs"],
     ),
@@ -378,7 +587,87 @@ _STATUS = ToolSpec(
     example={"config": "examples/hybrid-classifier.toml"},
 )
 
-TOOLS: tuple[ToolSpec, ...] = (_CLASSIFY, _SEARCH, _LOOP, _COLLATE, _STATUS)
+_LOOP_DERIVATIVES = ToolSpec(
+    name="hc_loop_derivatives",
+    description=(
+        "compute 1st/2nd cycle derivatives, rate per compute-hour, train-eval gap, and "
+        "gray-zone trends from a cycle history JSON or JSONL file (same as hc loop derivatives)."
+    ),
+    input_schema=_schema(
+        {
+            "input": {"type": "string", "description": "path to cycle history JSON or JSONL file."},
+            "eps_hours": {"type": "number", "default": 1e-6},
+            "allow_split_drift": {"type": "boolean", "default": False},
+            "no_sort": {"type": "boolean", "default": False},
+        },
+        ["input"],
+    ),
+    build_argv=_loop_derivatives_argv,
+    example={"input": "cycle-history.json"},
+)
+
+_LOOP_GATE = ToolSpec(
+    name="hc_loop_gate",
+    description=(
+        "Evaluate loop readiness and stop-and-debug gate decisions over cycle history "
+        "(same as hc loop gate)."
+    ),
+    input_schema=_schema(
+        {
+            "input": {"type": "string", "description": "path to cycle history JSON or JSONL file."},
+            "target_metric": {"type": "number", "description": "target metric threshold for promotion."},
+            "min_delta": {"type": "number", "default": 0.0},
+            "min_class_support": {"type": "integer", "default": 5},
+            "max_flat_cycles": {"type": "integer", "default": 1},
+            "max_gray_zone_rate": {"type": "number"},
+            "shadow_verified": {"type": "boolean", "default": False},
+            "exploration_active": {"type": "boolean", "default": False},
+            "eps_hours": {"type": "number", "default": 1e-6},
+            "allow_split_drift": {"type": "boolean", "default": False},
+            "no_sort": {"type": "boolean", "default": False},
+            "classifier": {"type": "string"},
+            "artifact_path": {"type": "string"},
+            **_WEBHOOK_SCHEMA_PROPS,
+        },
+        ["input", "target_metric"],
+    ),
+    build_argv=_loop_gate_argv,
+    example={"input": "cycle-history.json", "target_metric": 0.85},
+)
+
+_LOOP_PROFILES = ToolSpec(
+    name="hc_loop_profiles",
+    description=(
+        "Evaluate recall, balanced, and precision profiles simultaneously from one calibrated "
+        "score file (same as hc loop profiles)."
+    ),
+    input_schema=_schema(
+        {
+            "input": {"type": "string", "description": "path to calibrated score + gold JSON/JSONL file."},
+            "config_profile": {"type": "string", "enum": list(PROFILE_ORDER), "default": "balanced"},
+            "profile": {"type": "string", "enum": list(PROFILE_ORDER)},
+            "labels": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "optional label list for multi-label score maps.",
+            },
+        },
+        ["input"],
+    ),
+    build_argv=_loop_profiles_argv,
+    example={"input": "calibrated-scores.jsonl"},
+)
+
+TOOLS: tuple[ToolSpec, ...] = (
+    _CLASSIFY,
+    _SEARCH,
+    _LOOP,
+    _COLLATE,
+    _STATUS,
+    _LOOP_DERIVATIVES,
+    _LOOP_GATE,
+    _LOOP_PROFILES,
+)
 
 
 def _run_cli(argv: list[str]) -> tuple[int, str, str]:

@@ -23,6 +23,9 @@ COMMANDS = [
     ["loop"],
     ["loop", "run"],
     ["loop", "rollback"],
+    ["loop", "derivatives"],
+    ["loop", "gate"],
+    ["loop", "profiles"],
     ["budget"],
     ["budget", "status"],
     ["collate"],
@@ -136,7 +139,7 @@ def test_missing_loop_subcommand_lists_subcommands(capsys: pytest.CaptureFixture
     with pytest.raises(SystemExit) as exc:
         cli_main(["loop"])
     assert exc.value.code == 2
-    assert _err(capsys)["valid_options"] == ["run", "rollback"]
+    assert _err(capsys)["valid_options"] == ["run", "rollback", "derivatives", "gate", "profiles"]
 
 
 def test_unknown_classifier_lists_configured_names(capsys: pytest.CaptureFixture[str]) -> None:

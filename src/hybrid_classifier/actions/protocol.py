@@ -12,19 +12,28 @@ precision-vs-recall tradeoff and threshold rationale:
     - unresolved gray-zone items never trigger actions unless allow_gray=True
     - accepted labels (local or judge-resolved) must meet min_confidence
       (default 0.80), which filters out borderline accepts near a threshold
+
+    for continuous-loop and batch-triage wakes, GrayZoneBatchGate aggregates
+    uncertain items and fires one batched webhook only when accumulated
+    gray-zone volume or rate crosses an explicit threshold, avoiding one-alert
+    per-item noise while still surfacing drift or backlog buildup.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
-from typing import Any, Callable, Literal, Protocol, Sequence, runtime_checkable
+import json
+from pathlib import Path
+from typing import Any, Callable, Literal, Mapping, Protocol, Sequence, Union, runtime_checkable
 
 from hybrid_classifier.models import Prediction, PresetKind, ProfileDecision
 from hybrid_classifier.telemetry.violations import is_strict_protocol
 
 ActionSource = Literal["local", "judge", "gray_override"]
 ActionStatus = Literal["delivered", "skipped", "failed"]
+LoopLifecycleEventType = Literal["wave_finished", "paused_for_debug", "candidate_ready"]
+BatchTriggerEventType = Literal["gray_zone_batch", "drift_alert"]
 
 
 @dataclass(frozen=True)
@@ -72,6 +81,113 @@ class ActionEvent:
 
 
 @dataclass(frozen=True)
+class LoopLifecycleEvent:
+    """immutable outbound payload for continuous-loop lifecycle wakes."""
+
+    event_type: LoopLifecycleEventType
+    classifier: str
+    event_id: str = ""
+    cycle: int | None = None
+    test_micro_f1: float | None = None
+    delta: float | None = None
+    split_hash: str = ""
+    artifact_path: str = ""
+    reasons: tuple[str, ...] = ()
+    metrics: dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        valid = ("wave_finished", "paused_for_debug", "candidate_ready")
+        if self.event_type not in valid:
+            raise ValueError(
+                f"LoopLifecycleEvent.event_type must be one of {valid}, got {self.event_type!r}"
+            )
+        if not self.classifier or not self.classifier.strip():
+            raise ValueError("LoopLifecycleEvent.classifier must be non-empty")
+        if not self.event_id:
+            raw = (
+                f"loop:{self.event_type}:{self.classifier}:{self.cycle}:"
+                f"{self.split_hash}:{self.test_micro_f1}:{self.artifact_path}"
+            )
+            digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+            object.__setattr__(self, "event_id", f"loop-{digest}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_kind": "loop_lifecycle",
+            "event_id": self.event_id,
+            "event_type": self.event_type,
+            "classifier": self.classifier,
+            "cycle": self.cycle,
+            "test_micro_f1": self.test_micro_f1,
+            "delta": self.delta,
+            "split_hash": self.split_hash,
+            "artifact_path": self.artifact_path,
+            "reasons": list(self.reasons),
+            "metrics": dict(self.metrics),
+            "metadata": dict(self.metadata),
+        }
+
+
+@dataclass(frozen=True)
+class BatchTriggerEvent:
+    """immutable outbound payload fired once when batched gray-zone or drift thresholds trip."""
+
+    event_type: BatchTriggerEventType
+    classifier: str
+    gray_zone_count: int
+    total_count: int
+    gray_zone_rate: float
+    event_id: str = ""
+    threshold_count: int | None = None
+    threshold_rate: float | None = None
+    sample_item_ids: tuple[str, ...] = ()
+    source_path: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        valid = ("gray_zone_batch", "drift_alert")
+        if self.event_type not in valid:
+            raise ValueError(
+                f"BatchTriggerEvent.event_type must be one of {valid}, got {self.event_type!r}"
+            )
+        if not self.classifier or not self.classifier.strip():
+            raise ValueError("BatchTriggerEvent.classifier must be non-empty")
+        if self.gray_zone_count < 0 or self.total_count < 0:
+            raise ValueError("gray_zone_count and total_count must be >= 0")
+        if not (0.0 <= self.gray_zone_rate <= 1.0):
+            raise ValueError(
+                f"gray_zone_rate must be in [0.0, 1.0], got {self.gray_zone_rate}"
+            )
+        if not self.event_id:
+            raw = (
+                f"batch:{self.event_type}:{self.classifier}:{self.gray_zone_count}:"
+                f"{self.total_count}:{self.source_path}:{','.join(self.sample_item_ids[:5])}"
+            )
+            digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+            object.__setattr__(self, "event_id", f"batch-{digest}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_kind": "batch_trigger",
+            "event_id": self.event_id,
+            "event_type": self.event_type,
+            "classifier": self.classifier,
+            "gray_zone_count": self.gray_zone_count,
+            "total_count": self.total_count,
+            "gray_zone_rate": self.gray_zone_rate,
+            "threshold_count": self.threshold_count,
+            "threshold_rate": self.threshold_rate,
+            "sample_item_ids": list(self.sample_item_ids),
+            "source_path": self.source_path,
+            "metadata": dict(self.metadata),
+        }
+
+
+OutboundEvent = Union[ActionEvent, LoopLifecycleEvent, BatchTriggerEvent]
+
+
+@dataclass(frozen=True)
 class ActionReceipt:
     """structured outcome returned by an ActionAdapter or ActionGate."""
 
@@ -84,14 +200,26 @@ class ActionReceipt:
     reason: str = ""
     error: str = ""
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "adapter_id": self.adapter_id,
+            "dispatched": self.dispatched,
+            "status": self.status,
+            "http_status": self.http_status,
+            "attempts": self.attempts,
+            "reason": self.reason,
+            "error": self.error,
+        }
+
 
 @runtime_checkable
 class ActionAdapter(Protocol):
-    """outbound action adapter delivering gated ActionEvent payloads."""
+    """outbound action adapter delivering gated outbound event payloads."""
 
     adapter_id: str
 
-    def dispatch(self, event: ActionEvent) -> ActionReceipt: ...
+    def dispatch(self, event: OutboundEvent) -> ActionReceipt: ...
 
 
 @dataclass(frozen=True)
@@ -240,6 +368,175 @@ class ActionGate:
         """evaluate and dispatch a sequence of predictions through adapter."""
 
         return [self.dispatch(pred, adapter, profile=profile) for pred in predictions]
+
+
+def _record_is_gray(record: Mapping[str, Any]) -> bool:
+    """detect whether one escalation or prediction JSONL row represents a gray-zone item."""
+    if bool(record.get("escalated")):
+        return True
+    gray_labels = record.get("gray_labels")
+    if isinstance(gray_labels, (list, tuple)) and len(gray_labels) > 0:
+        return True
+    by_profile = record.get("by_profile")
+    if isinstance(by_profile, Mapping):
+        for prof in by_profile.values():
+            if isinstance(prof, Mapping):
+                p_gray = prof.get("gray_labels")
+                if isinstance(p_gray, (list, tuple)) and len(p_gray) > 0:
+                    return True
+                if bool(prof.get("escalated")):
+                    return True
+    return False
+
+
+@dataclass(frozen=True)
+class GrayZoneBatchGate:
+    """batched gray-zone and drift trigger firing once per threshold crossing.
+
+    tradeoff summary:
+        - avoids noisy 1-webhook-per-item storms on uncertain predictions
+        - fires one BatchTriggerEvent when accumulated gray-zone items reach
+          min_gray_count OR when gray_zone_rate >= max_gray_zone_rate (once at
+          least min_total_items have been observed)
+    """
+
+    min_gray_count: int | None = 10
+    max_gray_zone_rate: float | None = None
+    min_total_items: int = 1
+    max_sample_ids: int = 10
+
+    def __post_init__(self) -> None:
+        if self.min_gray_count is None and self.max_gray_zone_rate is None:
+            raise ValueError(
+                "GrayZoneBatchGate requires min_gray_count and/or max_gray_zone_rate"
+            )
+        if self.min_gray_count is not None and self.min_gray_count < 1:
+            raise ValueError("min_gray_count must be >= 1")
+        if self.max_gray_zone_rate is not None and not (0.0 <= self.max_gray_zone_rate <= 1.0):
+            raise ValueError(
+                f"max_gray_zone_rate must be in [0.0, 1.0], got {self.max_gray_zone_rate}"
+            )
+        if self.min_total_items < 1:
+            raise ValueError("min_total_items must be >= 1")
+
+    def evaluate_records(
+        self,
+        classifier: str,
+        records: Sequence[Mapping[str, Any]],
+        *,
+        source_path: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[BatchTriggerEvent | None, str]:
+        """evaluate a batch of escalation/prediction records and return at most one event."""
+        total = len(records)
+        if total == 0:
+            return None, "empty_batch"
+        gray_ids: list[str] = []
+        gray_count = 0
+        for idx, rec in enumerate(records):
+            if _record_is_gray(rec):
+                gray_count += 1
+                if len(gray_ids) < self.max_sample_ids:
+                    item_id = rec.get("item_id", rec.get("id", f"row-{idx}"))
+                    gray_ids.append(str(item_id))
+
+        rate = round(gray_count / total, 6)
+        count_tripped = (
+            self.min_gray_count is not None and gray_count >= self.min_gray_count
+        )
+        rate_tripped = (
+            self.max_gray_zone_rate is not None
+            and total >= self.min_total_items
+            and rate >= self.max_gray_zone_rate
+        )
+        if not count_tripped and not rate_tripped:
+            return None, "below_threshold"
+
+        event_type: BatchTriggerEventType = (
+            "drift_alert" if rate_tripped and not count_tripped else "gray_zone_batch"
+        )
+        event = BatchTriggerEvent(
+            event_type=event_type,
+            classifier=classifier,
+            gray_zone_count=gray_count,
+            total_count=total,
+            gray_zone_rate=rate,
+            threshold_count=self.min_gray_count,
+            threshold_rate=self.max_gray_zone_rate,
+            sample_item_ids=tuple(gray_ids),
+            source_path=source_path,
+            metadata=dict(metadata) if metadata else {},
+        )
+        return event, "ok"
+
+    def evaluate_escalation_jsonl(
+        self,
+        classifier: str,
+        jsonl_path: str | Path,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[BatchTriggerEvent | None, str]:
+        """read an escalation JSONL file and evaluate batched gray-zone/drift thresholds."""
+        path = Path(jsonl_path)
+        if not path.exists():
+            raise FileNotFoundError(f"escalation log not found: {path}")
+        records: list[Mapping[str, Any]] = []
+        with path.open("r", encoding="utf-8") as fh:
+            for line_no, raw_line in enumerate(fh, start=1):
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                try:
+                    obj = json.loads(stripped)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"corrupt JSON in escalation log {path} at line {line_no}: {exc}"
+                    ) from exc
+                if not isinstance(obj, Mapping):
+                    raise ValueError(
+                        f"expected JSON object in escalation log {path} at line {line_no}"
+                    )
+                records.append(obj)
+        return self.evaluate_records(
+            classifier,
+            records,
+            source_path=str(path),
+            metadata=metadata,
+        )
+
+    def dispatch_escalation_jsonl(
+        self,
+        classifier: str,
+        jsonl_path: str | Path,
+        adapter: ActionAdapter,
+        *,
+        metadata: dict[str, Any] | None = None,
+    ) -> ActionReceipt:
+        """evaluate an escalation JSONL file and dispatch a single webhook when tripped."""
+        if is_strict_protocol() and not isinstance(adapter, ActionAdapter):
+            raise TypeError(
+                f"adapter {adapter!r} does not satisfy ActionAdapter protocol"
+            )
+        event, reason = self.evaluate_escalation_jsonl(
+            classifier,
+            jsonl_path,
+            metadata=metadata,
+        )
+        if event is None:
+            return ActionReceipt(
+                event_id=f"skip-batch-{classifier}",
+                adapter_id=getattr(adapter, "adapter_id", "unknown"),
+                dispatched=False,
+                status="skipped",
+                attempts=0,
+                reason=reason,
+            )
+        receipt = adapter.dispatch(event)
+        if is_strict_protocol() and not isinstance(receipt, ActionReceipt):
+            raise TypeError(
+                f"adapter {adapter.adapter_id!r} returned {type(receipt).__name__}, expected ActionReceipt"
+            )
+        return receipt
 
 
 ActionAdapterFactory = Callable[..., ActionAdapter]
