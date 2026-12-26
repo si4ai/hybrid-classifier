@@ -12,6 +12,7 @@ from hybrid_classifier.actions.webhook import (
     add_webhook_cli_args,
     build_webhook_adapter_from_args,
 )
+from hybrid_classifier.cli.output import emit
 from hybrid_classifier.loop.derivatives import (
     PROFILE_ORDER,
     compute_cycle_progress,
@@ -116,7 +117,7 @@ def _cmd_loop_derivatives(args: argparse.Namespace) -> int:
         "series": [item.to_dict() for item in series],
         "latest": series[-1].to_dict() if series else None,
     }
-    print(json.dumps(payload, indent=2, sort_keys=True))
+    emit(payload, args)
     return 0
 
 
@@ -170,7 +171,7 @@ def _cmd_loop_gate(args: argparse.Namespace) -> int:
         )
         receipt = adapter.dispatch(event)
         payload["webhook_receipt"] = receipt.to_dict()
-    print(json.dumps(payload, indent=2, sort_keys=True))
+    emit(payload, args)
     return 0
 
 
@@ -196,7 +197,7 @@ def _cmd_loop_profiles(args: argparse.Namespace) -> int:
         emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
 
-    print(json.dumps(summary.to_dict(), indent=2, sort_keys=True))
+    emit(summary.to_dict(), args)
     return 0
 
 

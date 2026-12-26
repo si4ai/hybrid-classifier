@@ -166,12 +166,12 @@ def test_derivatives_gate_and_profiles_cli_and_mcp(
         encoding="utf-8",
     )
 
-    assert cli_main(["loop", "derivatives", "--input", str(hist_path)]) == 0
+    assert cli_main(["loop", "derivatives", "--input", str(hist_path), "--json"]) == 0
     deriv_out = json.loads(capsys.readouterr().out)
     assert deriv_out["count"] == 2
     assert deriv_out["latest"]["delta_gray_zone_rate"] == pytest.approx(-0.04)
 
-    assert cli_main(["loop", "gate", "--input", str(hist_path), "--target-metric", "0.85"]) == 0
+    assert cli_main(["loop", "gate", "--input", str(hist_path), "--target-metric", "0.85", "--json"]) == 0
     gate_out = json.loads(capsys.readouterr().out)
     assert gate_out["action"] == "paused_for_debug"
 
@@ -184,7 +184,7 @@ def test_derivatives_gate_and_profiles_cli_and_mcp(
         + "\n",
         encoding="utf-8",
     )
-    assert cli_main(["loop", "profiles", "--input", str(scores_path), "--profile", "recall"]) == 0
+    assert cli_main(["loop", "profiles", "--input", str(scores_path), "--profile", "recall", "--json"]) == 0
     prof_out = json.loads(capsys.readouterr().out)
     assert prof_out["active_profile"] == "recall"
     assert set(prof_out["profiles"]) == {"recall", "balanced", "precision"}
@@ -426,6 +426,7 @@ def test_cli_search_and_loop_webhook_wiring_end_to_end(
                 "HC_CLI_WEBHOOK_TOKEN",
                 "--webhook-auth-mode",
                 "bearer",
+                "--json",
             ]
         )
         assert code_search == 0
@@ -448,6 +449,7 @@ def test_cli_search_and_loop_webhook_wiring_end_to_end(
                 "HC_CLI_WEBHOOK_TOKEN",
                 "--webhook-auth-mode",
                 "stripe_v1",
+                "--json",
             ]
         )
         assert code_loop == 0

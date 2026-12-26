@@ -258,8 +258,7 @@ preset = "balanced"
             "2",
             "--output",
             str(out_jsonl),
-            "--dry-run",
-        ]
+            "--dry-run", "--json"]
     )
     assert rc == 0
     summary = json.loads(capsys.readouterr().out)
@@ -284,8 +283,7 @@ preset = "balanced"
             "benign",
             "--eval",
             str(out_jsonl),
-            "--dry-run",
-        ]
+            "--dry-run", "--json"]
     )
     assert rc_bad == 2
     err = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
@@ -308,8 +306,7 @@ preset = "balanced"
                 "benign",
                 "--kind",
                 "bogus",
-                "--dry-run",
-            ]
+                "--dry-run", "--json"]
         )
     assert exc.value.code == 2
     err2 = json.loads(capsys.readouterr().err.strip().splitlines()[-1])

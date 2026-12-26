@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from typing import Any
 
@@ -13,6 +12,7 @@ from hybrid_classifier.actions.webhook import (
     build_webhook_adapter_from_args,
 )
 from hybrid_classifier.calibration import CALIBRATION_METHODS
+from hybrid_classifier.cli.output import emit
 from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.loop.curate import CurateStage, load_rows_jsonl
 from hybrid_classifier.search.protocol import default_search_registry
@@ -193,7 +193,7 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
         )
         receipt = webhook_adapter.dispatch(ev)
         report_dict["webhook_receipt"] = receipt.to_dict()
-    print(json.dumps(report_dict, indent=2, sort_keys=True))
+    emit(report_dict, args)
     if report.total_trials > 0 and report.completed_trials == 0:
         errors = sorted({str(t.error) for t in report.trials if t.error})
         from hybrid_classifier.cli import usage as cli_usage

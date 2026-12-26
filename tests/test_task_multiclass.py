@@ -334,7 +334,7 @@ def _hc(*args: str) -> subprocess.CompletedProcess:
     src = str(Path(__file__).resolve().parents[1] / "src")
     env["PYTHONPATH"] = src
     return subprocess.run(
-        [sys.executable, "-m", "hybrid_classifier.cli.main", *args],
+        [sys.executable, "-m", "hybrid_classifier.cli.main", *args, "--json"],
         capture_output=True,
         text=True,
         env=env,

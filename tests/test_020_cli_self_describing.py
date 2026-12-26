@@ -78,7 +78,7 @@ def _err(capsys: pytest.CaptureFixture[str]) -> dict[str, object]:
 
 def test_missing_required_arguments_list_them(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
-        cli_main(["train", "--config", "examples/hybrid-classifier.toml"])
+        cli_main(["train", "--config", "examples/hybrid-classifier.toml", "--json"])
     assert exc.value.code == 2
     err = _err(capsys)
     assert err["missing"] == ["--classifier", "--input"]
@@ -97,7 +97,7 @@ def test_unknown_command_lists_commands(capsys: pytest.CaptureFixture[str]) -> N
 
 def test_invalid_choice_lists_choices(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
-        cli_main(["search", "--strategy", "nope"])
+        cli_main(["search", "--strategy", "nope", "--json"])
     assert exc.value.code == 2
     err = _err(capsys)
     assert err["valid_options"] == [
@@ -125,8 +125,7 @@ def test_unrecognized_subcommand_option_suggests_flag(capsys: pytest.CaptureFixt
                 "--input",
                 "x.jsonl",
                 "--clasifier",
-                "x",
-            ]
+                "x", "--json"]
         )
     assert exc.value.code == 2
     err = _err(capsys)
@@ -137,14 +136,14 @@ def test_unrecognized_subcommand_option_suggests_flag(capsys: pytest.CaptureFixt
 
 def test_missing_loop_subcommand_lists_subcommands(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
-        cli_main(["loop"])
+        cli_main(["loop", "--json"])
     assert exc.value.code == 2
     assert _err(capsys)["valid_options"] == ["run", "rollback", "derivatives", "gate", "profiles"]
 
 
 def test_unknown_classifier_lists_configured_names(capsys: pytest.CaptureFixture[str]) -> None:
     rc = cli_main(
-        ["predict", "--config", "examples/hybrid-classifier.toml", "--classifier", "rco_concept", "--text", "hi"]
+        ["predict", "--config", "examples/hybrid-classifier.toml", "--classifier", "rco_concept", "--text", "hi", "--json"]
     )
     assert rc == 2
     err = _err(capsys)
@@ -164,8 +163,7 @@ def test_unknown_profile_lists_profiles(capsys: pytest.CaptureFixture[str]) -> N
             "--profile",
             "nope",
             "--text",
-            "hi",
-        ]
+            "hi", "--json"]
     )
     assert rc == 2
     err = _err(capsys)
@@ -173,14 +171,14 @@ def test_unknown_profile_lists_profiles(capsys: pytest.CaptureFixture[str]) -> N
 
 
 def test_missing_input_source_is_json_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
-    rc = cli_main(["predict", "--config", "examples/hybrid-classifier.toml", "--classifier", "rco_concepts"])
+    rc = cli_main(["predict", "--config", "examples/hybrid-classifier.toml", "--classifier", "rco_concepts", "--json"])
     assert rc == 2
     err = _err(capsys)
     assert err["valid_options"] == ["--text", "--left and --right", "--input"]
 
 
 def test_missing_config_file_names_example(capsys: pytest.CaptureFixture[str]) -> None:
-    rc = cli_main(["predict", "--config", "missing.toml", "--classifier", "a", "--text", "b"])
+    rc = cli_main(["predict", "--config", "missing.toml", "--classifier", "a", "--text", "b", "--json"])
     assert rc == 2
     err = _err(capsys)
     assert err["kind"] == "missing_file"
@@ -191,7 +189,7 @@ def test_missing_config_file_names_example(capsys: pytest.CaptureFixture[str]) -
 def test_bad_toml_points_at_validate_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     bad = tmp_path / "bad.toml"
     bad.write_text("x = [\n", encoding="utf-8")
-    rc = cli_main(["list", "--config", str(bad)])
+    rc = cli_main(["list", "--config", str(bad), "--json"])
     assert rc == 2
     err = _err(capsys)
     assert err["kind"] == "config"
@@ -215,8 +213,7 @@ def test_search_unknown_classifier_is_enriched(capsys: pytest.CaptureFixture[str
             "--classifier",
             "nope",
             "--input",
-            "examples/rco_concepts.labeled.jsonl",
-        ]
+            "examples/rco_concepts.labeled.jsonl", "--json"]
     )
     assert rc == 2
     err = _err(capsys)

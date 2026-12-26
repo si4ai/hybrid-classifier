@@ -191,7 +191,7 @@ def test_cli_classify_via_daemon_matches_in_process(
 ) -> None:
     cfg_path, _, runner = daemon
     args = ["--config", str(cfg_path), "--classifier", "demo", "--text", "http api endpoint"]
-    assert main(["classify", *args, "--profile", "recall", "--profile", "precision"]) == 0
+    assert main(["classify", *args, "--profile", "recall", "--profile", "precision", "--json"]) == 0
     local = json.loads(capsys.readouterr().out)
     assert (
         main(
@@ -203,8 +203,7 @@ def test_cli_classify_via_daemon_matches_in_process(
                 "--profile",
                 "precision",
                 "--daemon-url",
-                runner.url,
-            ]
+                runner.url, "--json"]
         )
         == 0
     )

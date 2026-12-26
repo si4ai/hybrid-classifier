@@ -155,7 +155,7 @@ def test_train_records_learning_curve_served_by_dashboard(tmp_path: Path, capsys
 
     cfg = _write_cfg(tmp_path)
     train = _rows(tmp_path / "train.jsonl", TRAIN)
-    assert cli_main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--calibrate-bands"]) == 0
+    assert cli_main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--calibrate-bands", "--json"]) == 0
     capsys.readouterr()
     path = learning_dir(tmp_path / "state") / "demo.json"
     assert path.is_file()
@@ -184,7 +184,7 @@ def test_loop_records_learning_curve_point(tmp_path: Path, capsys) -> None:
         {"id": "h3", "text": "rest route handler", "labels": ["layer.api"]},
         {"id": "h4", "text": "button dom modal", "labels": ["layer.ui"]},
     ])
-    rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--heldout", str(held)])
+    rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--heldout", str(held), "--json"])
     capsys.readouterr()
     assert rc == 0
     rec = read_learning_curves(tmp_path / "state")["demo"]
@@ -196,7 +196,7 @@ def test_loop_records_learning_curve_point(tmp_path: Path, capsys) -> None:
 def test_search_records_learning_curve_points(tmp_path: Path, capsys) -> None:
     cfg = _write_cfg(tmp_path)
     train = _rows(tmp_path / "train.jsonl", TRAIN)
-    rc = cli_main(["search", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--trials", "2"])
+    rc = cli_main(["search", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--trials", "2", "--json"])
     capsys.readouterr()
     assert rc == 0
     rec = read_learning_curves(tmp_path / "state")["demo"]
@@ -238,7 +238,7 @@ def test_missing_configured_miner_mines_zero_rows(tmp_path: Path, capsys) -> Non
         {"id": "h2", "text": "css widget view", "labels": ["layer.ui"]},
     ])
     with pytest.warns(UserWarning, match="mining 0 rows"):
-        rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--heldout", str(held)])
+        rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--heldout", str(held), "--json"])
     out = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert out["split"]["mined_items"] == 0
@@ -252,7 +252,7 @@ mode = "off"
 """
     cfg = _write_cfg(tmp_path, judge=judge)
     train = _rows(tmp_path / "train.jsonl", TRAIN)
-    assert cli_main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(train)]) == 0
+    assert cli_main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--json"]) == 0
     capsys.readouterr()
     pool = _rows(tmp_path / "pool.jsonl", [
         {"id": "p1", "text": "api widget json button", "labels": ["layer.api"]},
@@ -263,8 +263,7 @@ mode = "off"
     rc = cli_main([
         "predict", "--config", str(cfg), "--classifier", "demo", "--input", str(pool),
         "--threshold-low", "0.0", "--threshold-high", "0.99",
-        "--escalation-log", str(log),
-    ])
+        "--escalation-log", str(log), "--json"])
     capsys.readouterr()
     assert rc == 0
     assert log.is_file()
