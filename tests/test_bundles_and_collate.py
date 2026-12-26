@@ -85,8 +85,10 @@ def test_collate_fails_loudly_on_torn_jsonl_line(tmp_path: Path) -> None:
         capture_output=True,
     )
     assert proc.returncode == 2
-    assert str(torn) in proc.stderr
-    assert ":2:" in proc.stderr
+    err_lines = [line for line in proc.stderr.splitlines() if line.strip().startswith("{")]
+    err_text = json.loads(err_lines[-1])["error"] if err_lines else proc.stderr
+    assert str(torn) in err_text
+    assert ":2:" in err_text
 
 
 def test_cli_collate_merges_and_writes_output(tmp_path: Path) -> None:

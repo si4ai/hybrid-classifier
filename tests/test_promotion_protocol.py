@@ -53,7 +53,10 @@ def _sigkill_during_rollback_worker(
 
     def kill_self() -> None:
         Path(ready_file).write_text("swapped", encoding="utf-8")
-        os.kill(os.getpid(), signal.SIGKILL)
+        if hasattr(signal, "SIGKILL"):
+            os.kill(os.getpid(), signal.SIGKILL)
+        else:
+            os._exit(137)
 
     prom.rollback(_after_swap_hook=kill_self)
 
@@ -155,7 +158,10 @@ def test_sigkill_during_rollback_w7_reconcile_no_duplicate_no_resurrection(
     p.start()
     p.join(timeout=15)
     assert ready.exists()
-    assert p.exitcode == -signal.SIGKILL
+    if hasattr(signal, "SIGKILL"):
+        assert p.exitcode == -signal.SIGKILL
+    else:
+        assert p.exitcode == 137
 
     # Disk now has current=v2 while promotions.json still lags at [v1, v2, v3].
     assert store.read_current_target() == v2

@@ -248,8 +248,8 @@ def test_sigkill_reserved_vs_dispatched_and_late_settle(tmp_path: Path) -> None:
         assert p_d.is_alive(), f"dispatched worker exited early with code {p_d.exitcode}"
         assert time.monotonic() < deadline, "timed out waiting for SIGKILL test workers"
         time.sleep(0.02)
-    os.kill(p_r.pid, signal.SIGKILL)
-    os.kill(p_d.pid, signal.SIGKILL)
+    p_r.kill()
+    p_d.kill()
     p_r.join(timeout=5)
     p_d.join(timeout=5)
 
@@ -394,8 +394,8 @@ def test_unescalated_budget_honest_accounting_and_cli_budget_status(
     cfg_path.write_text(
         f"""
 [runtime]
-artifact_dir = "{tmp_path / 'artifacts'}"
-state_dir = "{tmp_path / 'state'}"
+artifact_dir = "{(tmp_path / 'artifacts').as_posix()}"
+state_dir = "{(tmp_path / 'state').as_posix()}"
 
 [classifiers.demo]
 labels = ["a"]

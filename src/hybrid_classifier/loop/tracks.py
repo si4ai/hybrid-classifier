@@ -6,7 +6,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
+import threading
+import time
 from typing import Any, Literal, Mapping, Sequence
 
 from hybrid_classifier.loop.curate import LabeledRow
@@ -225,6 +228,21 @@ class ServingPointers:
     pointer_generation: int
 
 
+
+_WIN_IO_LOCKS_GUARD = threading.Lock()
+_WIN_IO_LOCKS: dict[Path, threading.RLock] = {}
+
+
+def _win_io_lock(path: Path) -> threading.RLock:
+    resolved = path.resolve()
+    with _WIN_IO_LOCKS_GUARD:
+        lock = _WIN_IO_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.RLock()
+            _WIN_IO_LOCKS[resolved] = lock
+        return lock
+
+
 class AtomicPointerStore:
     """atomic JSON pointer store and immutable dataset_vN manifest store for one classifier.
 
@@ -247,14 +265,32 @@ class AtomicPointerStore:
         return self.snapshots_dir / f"dataset_v{int(dataset_version)}.json"
 
     def _read_unlocked(self) -> PointerState:
-        if not self.pointers_path.exists():
-            return PointerState(classifier=self.classifier)
-        raw = json.loads(self.pointers_path.read_text(encoding="utf-8"))
-        return PointerState.from_dict(raw)
+        if os.name != "nt":
+            if not self.pointers_path.exists():
+                return PointerState(classifier=self.classifier)
+            raw = json.loads(self.pointers_path.read_text(encoding="utf-8"))
+            return PointerState.from_dict(raw)
+        with _win_io_lock(self.pointers_path):
+            if not self.pointers_path.exists():
+                return PointerState(classifier=self.classifier)
+            attempts = 40
+            for attempt in range(attempts):
+                try:
+                    raw = json.loads(self.pointers_path.read_text(encoding="utf-8"))
+                    return PointerState.from_dict(raw)
+                except PermissionError:
+                    if attempt + 1 >= attempts:
+                        raise
+                    time.sleep(min(0.05, 0.002 * (1.25 ** attempt)))
+            raise RuntimeError("unreachable")
 
     def _write_unlocked(self, state: PointerState) -> PointerState:
         payload = json.dumps(state.to_dict(), indent=2, sort_keys=True) + "\n"
-        atomic_write_text(self.pointers_path, payload)
+        if os.name != "nt":
+            atomic_write_text(self.pointers_path, payload)
+            return state
+        with _win_io_lock(self.pointers_path):
+            atomic_write_text(self.pointers_path, payload)
         return state
 
     def _check_cas(self, current: PointerState, expected_generation: int | None) -> None:

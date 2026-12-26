@@ -222,7 +222,7 @@ def _write_cli_files(tmp_path: Path) -> tuple[Path, Path]:
     cfg = _config(tmp_path)
     lines = ["[runtime]"]
     for k, v in cfg["runtime"].items():
-        lines.append(f'{k} = "{v}"')
+        lines.append(f'{k} = "{Path(v).as_posix()}"')
     det = cfg["classifiers"]["det"]
     lines += ['[classifiers.det]', 'task = "anomaly"', 'default_profile = "balanced"',
               'active_profiles = ["recall", "balanced", "precision"]',
