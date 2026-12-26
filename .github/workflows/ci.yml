@@ -58,6 +58,9 @@ jobs:
       python_versions: '["3.10", "3.13"]'
       install_cmd: 'pip install -e ".[dev]"'
       pytest_args: "-n 1"
+      # macos runs once a day off-peak and on manual dispatch in the
+      # non-blocking macos-check.yml workflow, outside ci_gate.
+      run_macos: false
 
   package:
     name: package

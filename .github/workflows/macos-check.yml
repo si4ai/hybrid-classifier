@@ -1,0 +1,68 @@
+# daily and manual macos check, outside the blocking pipeline.
+# not required by ci_gate or by any ruleset, so a red or cancelled macos
+# run never blocks a merge, a fold or a publish.
+name: macos-check
+
+on:
+  schedule:
+    - cron: "20 11 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: macos-check
+  cancel-in-progress: false
+
+jobs:
+  # decide whether the macos job is needed. a manual run always runs it.
+  check_needed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs: {run: "${{ steps.decide.outputs.run }}", reason: "${{ steps.decide.outputs.reason }}"}
+    steps:
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          decide() {
+            echo "run=$1" >> "$GITHUB_OUTPUT"
+            echo "reason=$2" >> "$GITHUB_OUTPUT"
+            echo "run=$1 reason=$2"
+          }
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            decide true workflow_dispatch
+            exit 0
+          fi
+          runs="$(gh api "/repos/${GITHUB_REPOSITORY}/actions/workflows/macos-check.yml/runs?branch=main&per_page=50")"
+          passed="$(jq --arg sha "$HEAD_SHA" --arg rid "$RUN_ID" '[.workflow_runs[] | select(.head_sha == $sha and .status == "completed" and (.id | tostring) != $rid)] | [.[] | select(.conclusion == "success")] | length' <<<"$runs")"
+          failed="$(jq --arg sha "$HEAD_SHA" --arg rid "$RUN_ID" '[.workflow_runs[] | select(.head_sha == $sha and .status == "completed" and (.id | tostring) != $rid)] | [.[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")] | length' <<<"$runs")"
+          if [ "$passed" -gt 0 ]; then
+            decide false already_passed
+          elif [ "$failed" -ge 3 ]; then
+            decide false retry_cap_reached
+          else
+            decide true needed
+          fi
+
+  # the shared pytest_os workflow, macos only, full os-applicable suite.
+  pytest_macos:
+    needs: check_needed
+    if: needs.check_needed.outputs.run == 'true'
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@86c8d0199e066e45e4a4dea4524d9508fc7305a2
+    with:
+      python_versions: '["3.10", "3.13"]'
+      install_cmd: 'pip install -e ".[dev]"'
+      pytest_args: "-n 1"
+      force_full: true
+      run_windows: false
+      run_macos: true
+      run_linux_arm64: false
