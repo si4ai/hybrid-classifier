@@ -986,6 +986,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_search_subcommand(sub)
 
+    from hybrid_classifier.augmentation.cli import register_augment_subcommand
+
+    register_augment_subcommand(sub)
+
     p_mcp = sub.add_parser(
         "mcp",
         help="Run the MCP stdio server (JSON-RPC 2.0) exposing hc tools to agents.",

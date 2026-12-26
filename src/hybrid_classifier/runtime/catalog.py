@@ -15,6 +15,11 @@ from hybrid_classifier.config.schema import (
     FeatureAdapterConfig,
     JudgeConfig,
 )
+from hybrid_classifier.encoders.finetune import (
+    FineTuneConfig,
+    FineTunedEncoder,
+    VALID_FINETUNE_STRATEGIES,
+)
 from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
 from hybrid_classifier.encoders.sentence_transformer import SentenceTransformerEncoder
 from hybrid_classifier.features.adapter import (
@@ -62,6 +67,32 @@ def _build_encoder(cfg: EncoderConfig) -> EncoderAdapter:
             dtype=cfg.dtype,
             dims=cfg.dims,
         )
+    if cfg.type == "finetuned" or cfg.type in VALID_FINETUNE_STRATEGIES:
+        strategy = cfg.strategy if cfg.type == "finetuned" else cfg.type
+        ft_cfg = FineTuneConfig(
+            strategy=strategy,
+            base_encoder=cfg.base_encoder,
+            model_name=cfg.model_name,
+            encoder_id=cfg.encoder_id,
+            revision=cfg.revision,
+            device=cfg.device,
+            dtype=cfg.dtype,
+            dims=cfg.dims,
+            input_dims=cfg.input_dims,
+            epochs=cfg.epochs,
+            learning_rate=cfg.learning_rate,
+            l2=cfg.l2,
+            margin=cfg.margin,
+            pairs_per_example=cfg.pairs_per_example,
+            lora_r=cfg.lora_r,
+            lora_alpha=cfg.lora_alpha,
+            lora_dropout=cfg.lora_dropout,
+            lora_target_modules=cfg.lora_target_modules,
+            batch_size=cfg.batch_size,
+            seed=cfg.seed,
+            checkpoint_dir=cfg.checkpoint_dir,
+        )
+        return FineTunedEncoder(ft_cfg)
     raise ValueError(f"Unsupported encoder type: {cfg.type!r}")
 
 
@@ -553,6 +584,15 @@ class ClassifierCatalog:
 
         adapted_items = handle.feature_adapter.adapt_items(items)
         with handle.lock.acquire():
+            encoder = self.encoder_cache.get_encoder(handle.encoder_key)
+            if isinstance(encoder, FineTunedEncoder):
+                report_progress(stage="finetune", progress_pct=20, stage_detail=f"fine-tuning encoder ({encoder.config.strategy})")
+                encoder.fit(
+                    [it.text for it in adapted_items],
+                    gold_labels,
+                    handle.config.labels,
+                )
+                self.encoder_cache.invalidate_embeddings(handle.encoder_key)
             report_progress(stage="encode", progress_pct=35, stage_detail=f"encoding {len(items)} items")
             vectors = self.encoder_cache.encode_items(handle.encoder_key, adapted_items)
             report_progress(stage="train", progress_pct=50, stage_detail="fitting head")

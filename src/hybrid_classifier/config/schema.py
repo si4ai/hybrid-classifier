@@ -49,6 +49,21 @@ class EncoderConfig:
     dtype: str = "float32"
     dims: int = 128
     model_name: str = ""
+    strategy: str = "projection_finetune"
+    base_encoder: str = "hash_projection"
+    input_dims: int = 256
+    epochs: int = 15
+    learning_rate: float = 0.05
+    l2: float = 0.001
+    margin: float = 0.25
+    pairs_per_example: int = 4
+    lora_r: int = 8
+    lora_alpha: int = 16
+    lora_dropout: float = 0.05
+    lora_target_modules: tuple[str, ...] = ("query", "value")
+    batch_size: int = 16
+    seed: int = 0
+    checkpoint_dir: str = ""
 
 
 @dataclass(frozen=True)

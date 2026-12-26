@@ -74,6 +74,22 @@ class EncoderCache:
             entry = self._entries.get(key)
             return entry.refcount if entry is not None else 0
 
+    def get_encoder(self, key: EncoderKey) -> EncoderAdapter | None:
+        with self._registry_lock:
+            entry = self._entries.get(key)
+            return entry.encoder if entry is not None else None
+
+    def invalidate_embeddings(self, key: EncoderKey) -> int:
+        encoder_id, revision, _, _ = key
+        with self._emb_lock:
+            stale = [
+                k for k in self._embeddings
+                if k[0] == encoder_id and k[1] == revision
+            ]
+            for k in stale:
+                del self._embeddings[k]
+            return len(stale)
+
     def encode_items(self, key: EncoderKey, items: Sequence[Item]) -> list[list[float]]:
         if not items:
             return []
