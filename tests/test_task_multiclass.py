@@ -294,8 +294,8 @@ def _write_files(tmp_path: Path) -> tuple[Path, Path, Path]:
     cfg_path = tmp_path / "hc.toml"
     lines = [
         "[runtime]",
-        f'artifact_dir = "{tmp_path / "artifacts"}"',
-        f'state_dir = "{tmp_path / "state"}"',
+        f'artifact_dir = "{(tmp_path / "artifacts").as_posix()}"',
+        f'state_dir = "{(tmp_path / "state").as_posix()}"',
         "",
         "[classifiers.triage]",
         'task = "multiclass"',

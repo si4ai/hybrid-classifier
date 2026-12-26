@@ -55,8 +55,8 @@ def _config(tmp_path: Path, *, judge_mode: str = "off", extra: str = "") -> Path
     cfg.write_text(
         f"""
 [runtime]
-artifact_dir = "{tmp_path / 'artifacts'}"
-state_dir = "{tmp_path / 'state'}"
+artifact_dir = "{(tmp_path / 'artifacts').as_posix()}"
+state_dir = "{(tmp_path / 'state').as_posix()}"
 
 [classifiers.job_cost]
 task = "estimator"
@@ -340,8 +340,8 @@ def _classifier_setup(tmp_path: Path) -> tuple[Path, Path]:
     cfg.write_text(
         f"""
 [runtime]
-artifact_dir = "{tmp_path / 'artifacts'}"
-state_dir = "{tmp_path / 'state'}"
+artifact_dir = "{(tmp_path / 'artifacts').as_posix()}"
+state_dir = "{(tmp_path / 'state').as_posix()}"
 
 [classifiers.demo]
 labels = ["a", "b"]

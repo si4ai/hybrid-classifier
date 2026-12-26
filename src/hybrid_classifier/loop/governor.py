@@ -290,7 +290,18 @@ class ResourceGovernor:
     def release_lease(self, lease: HostLease) -> None:
         """release a previously acquired host lease file."""
 
-        lease.lease_path.unlink(missing_ok=True)
+        if os.name != "nt":
+            lease.lease_path.unlink(missing_ok=True)
+            return
+        attempts = 40
+        for attempt in range(attempts):
+            try:
+                lease.lease_path.unlink(missing_ok=True)
+                return
+            except PermissionError:
+                if attempt + 1 >= attempts:
+                    raise
+                time.sleep(min(0.05, 0.002 * (1.25 ** attempt)))
 
     @contextmanager
     def lease(
