@@ -25,7 +25,7 @@ flowchart TB
         CLI["CLI<br/>hc classify / predict"]:::live
         HTTP["local HTTP daemon<br/>hc serve: POST /classify"]:::live
         WH_IN["webhooks and queues<br/>HTTP / SQS / PubSub / EventBridge"]:::planned
-        MCP["MCP server and Docker<br/>containerized / agent tool"]:::planned
+        MCP["MCP server and Docker<br/>hc mcp, cpu and cuda images"]:::live
     end
 
     subgraph FEAT["2. encoders and domain signal adapters"]
@@ -43,7 +43,7 @@ flowchart TB
             R_TASKS["task recipes<br/>binary | multiclass | ranker / router<br/>anomaly / outlier | cascade / hierarchical"]:::live
             R_PAIR["pairwise similarity<br/>task = pairwise"]:::live
             R_SEARCH["parallel search engine<br/>hc search"]:::live
-            R_DASH["dashboard"]:::planned
+            R_DASH["dashboard<br/>hc serve /dashboard"]:::live
         end
         PROF["multi-profile gate (1 pass)<br/>recall | balanced | precision<br/>explicit FP/FN tradeoff"]:::live
     end
@@ -75,7 +75,8 @@ flowchart TB
     end
 
     PY & CLI & HTTP --> ENC
-    WH_IN & MCP -.-> HTTP
+    WH_IN -.-> HTTP
+    MCP --> CLI
     DOM --> FA
     ENC & FA --> R_CLS & R_EST & R_TASKS & R_PAIR & R_SEARCH
     ENC & FA -.-> R_DASH
@@ -114,8 +115,8 @@ flowchart TB
 | hierarchical / cascade head | `task = "cascade"` (alias `hierarchical`), coarse-to-fine stages | `labels = ["sports/soccer", "sports/tennis", "tech/phones"]` (coarse/fine paths) | live | selective hybrid fit: escalate mainly at the top routing gate |
 | anomaly / outlier detector | `task = "anomaly"` (aliases `outlier`, `novelty`), centroid anomaly score | train on normal rows (`labels = []`); flag rows far from the normal centroid | live | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
 | pairwise similarity | `task = "pairwise"` (aliases `similarity`, `pair`), one positive label | `left` and `right` fields, or `left || right` text | live | strong hybrid fit: borderline pair scores benefit from LLM judgment |
-| parallel search engine | `hc search` (monte carlo or successive halving) and cross-env `hc collate` | `--out-bundle` trial telemetry, then `hc collate` | live | not a task recipe: ranks recipe trials; the dashboard stays planned for 0.2.0 |
-| dashboard | planned for 0.2.0 | - | planned | - |
+| parallel search engine | `hc search` (monte carlo or successive halving) and cross-env `hc collate` | `--out-bundle` trial telemetry, then `hc collate` | live | not a task recipe: ranks recipe trials |
+| dashboard | `hc serve` live operations dashboard | `GET /dashboard`, `GET /api/dashboard/summary`, `GET /api/dashboard/runs`, `GET /api/dashboard/resources` | live (0.2.0) | read-only view of runs, presets, predictions, and resources |
 
 ## Key capabilities (Phase 1)
 
@@ -148,6 +149,107 @@ pytest -n 1
 ```
 
 See `docs/ARCHITECTURE.md` and `docs/building-a-classifier.md` for the full design and roadmap.
+
+## Self-describing CLI and dashboard (0.2.0)
+
+- **Self-describing `--help`:** every `hc` command and subcommand `--help` ends with
+  copy-pasteable examples, the defaults of its optional flags, and the `.toml` versus CLI
+  precedence that applies (for example `--threshold-low`/`--threshold-high` override the
+  `.toml` band of the first `--profile`; `hc search --space` wins over a `[search]` table,
+  which wins over built-in defaults). An agent can use `hc` without loading a skill.
+- **Self-correcting errors:** usage, config, and input errors exit 2 with one JSON object on
+  stderr. It keeps the original `error` text and adds `kind`, `command`, the exact
+  `valid_options` (commands, flags, choices, configured classifiers or profiles), a concrete
+  `example` fix command, and a `help` pointer, so one retry is enough.
+- **Live operations dashboard (`hc serve`):** `GET /dashboard` serves a zero-dependency HTML
+  page (inline CSS and JS, refreshed every 3 seconds). Read-only JSON endpoints:
+  `GET /api/dashboard/summary` (classifiers with profile presets, bands, gray fallback and
+  preferred error; prediction counts with gray-zone and escalation rates per profile since
+  daemon start; active and recent runs; resource snapshot and bottleneck),
+  `GET /api/dashboard/runs` (active and recent `hc train`, `hc loop run`, and `hc search`
+  runs with metrics, best recipe, and the `ResourceMonitor` bottleneck), and
+  `GET /api/dashboard/resources`. Runs are journaled under `<state_dir>/dashboard/`; loop
+  runs from the existing `state/<classifier>/audit` files are listed too. The dashboard
+  never changes classifier state.
+
+```bash
+hc serve --config examples/hybrid-classifier.toml --port 8765
+curl http://127.0.0.1:8765/api/dashboard/summary
+# open http://127.0.0.1:8765/dashboard in a browser
+```
+
+## Docker images and MCP server (0.2.0)
+
+### Docker images
+
+The multi-stage `Dockerfile` has two targets. `.dockerignore` keeps caches, build
+output, local `artifacts/` and `state/`, tests, and secret-like files (`.env`,
+`*.pem`, `*.key`, credential and token files) out of the build context. Both images
+run as an unprivileged user with `hc` as the entrypoint and `/work` as the working
+directory.
+
+```bash
+# CPU image: any host or cloud CPU VM (AWS, GCP, Azure)
+docker build --target cpu -t hc:cpu .
+
+# CUDA image: NVIDIA GPU host or cloud GPU VM (needs the NVIDIA container toolkit)
+docker build --target cuda -t hc:cuda .
+
+# optional extras, for example sentence-transformers for GPU embedding
+docker build --target cuda --build-arg HC_EXTRAS=sentence-transformers -t hc:cuda-st .
+
+# run a command; mount a working directory that holds the config, data, artifacts, and state
+docker run --rm -v "$PWD:/work" hc:cpu list --config examples/hybrid-classifier.toml
+docker run --rm --gpus all -v "$PWD:/work" hc:cuda monitor
+
+# serve the daemon and dashboard from a container
+docker run --rm -p 8765:8765 -v "$PWD:/work" hc:cpu serve   --config examples/hybrid-classifier.toml --host 0.0.0.0 --port 8765
+
+# MCP server over stdio
+docker run --rm -i -v "$PWD:/work" hc:cpu mcp
+```
+
+Distributed runs: give each container a non-identifying environment label and write a
+trial bundle, copy the bundles to one place, and merge them with `hc collate`. The
+merged JSON includes `search_summary` with the cross-environment `leaderboard` and
+`pareto_frontier` when the inputs hold search trials.
+
+```bash
+docker run --rm --gpus all -v "$PWD:/work" hc:cuda search   --config examples/hybrid-classifier.toml --classifier rco_concepts   --input examples/rco_concepts.labeled.jsonl --env-id cloud-gpu --host-class gcp   --out-bundle runs/cloud-gpu.json
+docker run --rm -v "$PWD:/work" hc:cpu search   --config examples/hybrid-classifier.toml --classifier rco_concepts   --input examples/rco_concepts.labeled.jsonl --env-id cpu-vm --host-class aws   --out-bundle runs/cpu-vm.json
+hc collate --input runs/cloud-gpu.json --input runs/cpu-vm.json --output runs/merged.json
+```
+
+### MCP server (`hc mcp`)
+
+`hc mcp` runs a Model Context Protocol server: newline-delimited JSON-RPC 2.0 over
+stdin and stdout, with no extra dependency (the optional `mcp` extra is not
+required). It supports `initialize`, `notifications/initialized`, `ping`,
+`tools/list`, and `tools/call`.
+
+| Tool | Same as | Required arguments |
+|---|---|---|
+| `hc_classify` | `hc classify` | `config`, `classifier`, plus `text`, `input`, or `left` and `right` |
+| `hc_search` | `hc search` | `config`, `classifier`, `input` |
+| `hc_loop` | `hc loop run` | `config`, `classifier`, `input` |
+| `hc_collate` | `hc collate` | `inputs` (list of paths) |
+| `hc_status` | `hc monitor` and `hc list` | none (`config` optional) |
+
+Each tool runs the matching CLI command in-process, so results are the JSON the CLI
+prints. A failed call returns `isError: true` with the CLI JSON error and
+`example_arguments`; an unknown tool returns JSON-RPC error `-32602` with
+`valid_tools`.
+
+```bash
+printf '%s
+' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'   '{"jsonrpc":"2.0","method":"notifications/initialized"}'   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hc_classify","arguments":{"config":"examples/hybrid-classifier.toml","classifier":"rco_concepts","text":"http api route"}}}'   | hc mcp
+```
+
+Example MCP client config:
+
+```json
+{"mcpServers": {"hc": {"command": "hc", "args": ["mcp"]}}}
+```
 
 ## Phase 1b additions
 
@@ -204,7 +306,7 @@ earlier promoted version.
 `hc loop rollback --to-version vNNNN` accepts only a version that was promoted; a
 gate-rejected candidate is refused with exit code 2 and `current` stays unchanged.
 
-Docker and MCP stay tabled for 0.2.0+.
+Docker and MCP are added in 0.2.0 (see "Docker images and MCP server (0.2.0)").
 
 
 ## 0.1.5 additions
@@ -249,7 +351,7 @@ Docker and MCP stay tabled for 0.2.0+.
   a side effect; a missed action leaves a confident item unsent. `WebhookActionAdapter`,
   `CallbackActionAdapter`, and `LogActionAdapter` deliver a gated event. This is library
   API, not an inbound queue trigger. Inbound webhooks and queues, the MCP server and
-  Docker, simultaneous cloud runners, and the dashboard stay planned for 0.2.0.
+  Docker and simultaneous cloud runners are added in 0.2.0 (see "Docker images and MCP server (0.2.0)").
 
 ```bash
 # pairwise: train on JSONL rows with left, right, labels, and group

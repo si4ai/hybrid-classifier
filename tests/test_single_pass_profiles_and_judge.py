@@ -140,7 +140,8 @@ def test_single_pass_embeds_and_scores_once_and_deduplicates_judge_call() -> Non
     assert head.predict_calls == 1
     assert len(judge.requests) == 1
     assert budget.used == 1
-    assert judge.requests[0].profiles == ("recall", "balanced", "precision")
+    # escalation is scoped to the active operating profile (default_profile "balanced").
+    assert judge.requests[0].profiles == ("balanced",)
 
     pred = preds[0]
     for pname in ("recall", "balanced", "precision"):

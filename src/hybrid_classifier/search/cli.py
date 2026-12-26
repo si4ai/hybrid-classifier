@@ -38,7 +38,24 @@ def _reject_unsupported_search_task(cls_cfg: Any) -> None:
 
 def cmd_search(args: argparse.Namespace) -> int:
     """run parallel recipe search and emit JSON report (plus optional env-stamped bundle)."""
+    from hybrid_classifier.dashboard.recorder import journal_run, state_dir_of
 
+    state_dir = state_dir_of(args.config)
+    if state_dir is None:
+        return _cmd_search_inner(args, None)
+    with journal_run(state_dir, kind="search", classifier=args.classifier) as journal:
+        code = _cmd_search_inner(args, journal)
+        if journal is not None:
+            journal.status = "completed" if code == 0 else "failed"
+            journal.update(exit_code=code)
+        return code
+
+
+def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
+
+    from hybrid_classifier.dashboard.recorder import report_progress
+
+    report_progress(stage="plan", progress_pct=0, stage_detail="loading search space and rows")
     try:
         cfg = load_config(args.config)
         if args.classifier not in cfg.classifiers:
@@ -80,7 +97,7 @@ def cmd_search(args: argparse.Namespace) -> int:
             split=split,
             env_id=env_id,
             host_class=host_class,
-            probe_gpu=False,
+            probe_gpu=True,
             confidence_level=space.confidence_level,
             bootstrap_resamples=space.bootstrap_resamples,
             primary_metric=space.objectives[0].metric,
@@ -91,7 +108,7 @@ def cmd_search(args: argparse.Namespace) -> int:
             max_workers_cap=cfg.runtime.max_workers,
             env_id=env_id,
             host_class=host_class,
-            probe_gpu=False,
+            probe_gpu=True,
         )
         report = runner.run(
             space,
@@ -101,18 +118,29 @@ def cmd_search(args: argparse.Namespace) -> int:
             out_bundle=args.out_bundle,
         )
     except (ValueError, KeyError, FileNotFoundError) as exc:
-        print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
+        from hybrid_classifier.cli import usage as cli_usage
+        from hybrid_classifier.cli.usage import emit_error
+
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
 
+    if journal is not None:
+        from hybrid_classifier.dashboard.recorder import summarize_search_report
+
+        try:
+            journal.update(**summarize_search_report(report.to_dict()))
+        except Exception:
+            pass
+    _record_search_learning(cfg.runtime.state_dir, args.classifier, report, len(split.train))
     print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
     if report.total_trials > 0 and report.completed_trials == 0:
         errors = sorted({str(t.error) for t in report.trials if t.error})
-        print(
-            json.dumps(
-                {"error": "all search trials failed", "failed_trials": report.failed_trials, "trial_errors": errors},
-                sort_keys=True,
-            ),
-            file=sys.stderr,
+        from hybrid_classifier.cli import usage as cli_usage
+        from hybrid_classifier.cli.usage import emit_error
+
+        emit_error(
+            {"error": "all search trials failed", "failed_trials": report.failed_trials, "trial_errors": errors},
+            cli_usage.CURRENT_ARGV,
         )
         return 2
     return 0
@@ -174,3 +202,33 @@ def register_search_subcommand(subparsers: Any) -> None:
         help="optional path to write env-stamped trial telemetry bundle JSON.",
     )
     p_search.set_defaults(func=cmd_search)
+
+
+def _record_search_learning(state_dir: Any, classifier: str, report: Any, train_rows: int | None) -> None:
+    """append one learning-curve point per completed search trial; never fails search."""
+    try:
+        from hybrid_classifier.dashboard.learning import append_learning_point
+
+        for trial in getattr(report, "trials", ()) or ():
+            if getattr(trial, "status", None) != "ok":
+                continue
+            metrics = getattr(trial, "metrics", None) or {}
+            fraction = getattr(trial, "data_fraction", None)
+            n_samples = None
+            if isinstance(train_rows, int) and isinstance(fraction, (int, float)):
+                n_samples = int(round(train_rows * float(fraction)))
+            append_learning_point(
+                state_dir,
+                classifier,
+                {
+                    "fraction": float(fraction) if isinstance(fraction, (int, float)) else 1.0,
+                    "n_samples": n_samples,
+                    "train_f1": metrics.get("train_micro_f1", metrics.get("train_f1")),
+                    "val_f1": metrics.get("micro_f1", metrics.get("val_f1")),
+                    "gray_zone_rate": metrics.get("gray_zone_rate"),
+                    "source": "search",
+                    "trial": getattr(trial, "trial_id", None),
+                },
+            )
+    except Exception:
+        pass

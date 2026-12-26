@@ -7,10 +7,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 import time
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from hybrid_classifier import __version__
 from hybrid_classifier.daemon import protocol as wire
+from hybrid_classifier.dashboard.api import DashboardRoutes
+from hybrid_classifier.dashboard.provider import DashboardProvider
+from hybrid_classifier.dashboard.stats import PredictionStats
 from hybrid_classifier.loop.promote import PromotionStore
 from hybrid_classifier.monitor.system_monitor import SystemResourceMonitor
 from hybrid_classifier.protocols import ResourceMonitor
@@ -34,6 +37,10 @@ class DaemonService:
         self.catalog = catalog
         self.monitor = monitor or SystemResourceMonitor(probe_gpu=False)
         self.started_at = time.monotonic()
+        self.predictions = PredictionStats()
+        self.dashboard = DashboardRoutes(
+            DashboardProvider(catalog, self.monitor, self.predictions, started_at=self.started_at)
+        )
         self._counter_lock = threading.Lock()
         self._requests = 0
         self._classified_items = 0
@@ -173,6 +180,7 @@ class DaemonService:
             self._count(error=True)
             raise
         self._count(items=len(request.items))
+        self.predictions.record(request.classifier_id, preds)
         return {
             "classifier_id": request.classifier_id,
             "profiles": list(request.profiles) if request.profiles is not None else None,
@@ -207,9 +215,11 @@ class DaemonRequestHandler(BaseHTTPRequestHandler):
         return
 
     def _send(self, status: int, payload: Any) -> None:
-        body = wire.encode_json(payload)
+        self._send_body(status, "application/json", wire.encode_json(payload))
+
+    def _send_body(self, status: int, content_type: str, body: bytes) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -226,6 +236,14 @@ class DaemonRequestHandler(BaseHTTPRequestHandler):
             wire.PATH_MODELS: service.models,
         }
         handler = routes.get(path)
+        if handler is None and service.dashboard.handles(path):
+            try:
+                query = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                status, content_type, body = service.dashboard.get(path, query)
+                self._send_body(status, content_type, body)
+            except Exception as exc:
+                self._send_error(500, f"internal error: {exc}", "internal_error")
+            return
         if handler is None:
             if path == wire.PATH_CLASSIFY:
                 self._send_error(405, "POST required for /classify", "method_not_allowed")

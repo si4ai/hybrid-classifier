@@ -8,7 +8,7 @@ trained or calibrated on.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -32,6 +32,29 @@ class LabeledRow:
     @property
     def group_key(self) -> str:
         return self.group or self.item.content_sha
+
+
+def adapt_rows(adapter: Any, rows: Sequence[LabeledRow]) -> list[LabeledRow]:
+    """return rows whose items carry the configured FeatureAdapter text.
+
+    hc train and hc predict adapt items before encoding; the loop and search
+    must encode the same adapted text or configured signals (rco_graph,
+    mill_event, dict_signals) are silently dropped and training skews from
+    serving. labels and group are preserved, and the group key is computed
+    from the original item so splitting is unchanged. Call after curation.
+    """
+
+    rows = list(rows)
+    if adapter is None or not rows:
+        return rows
+    adapted = adapter.adapt_items([r.item for r in rows])
+    out: list[LabeledRow] = []
+    for row, item in zip(rows, adapted):
+        if item is row.item or item.text == row.item.text:
+            out.append(row)
+            continue
+        out.append(replace(row, item=item, group=row.group_key))
+    return out
 
 
 @dataclass(frozen=True)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from hybrid_classifier.models import OperatingProfile, ThresholdBand
 
@@ -149,6 +149,71 @@ class BandCalibrator:
         self.recall_floor = recall_floor
         self.half_band_width = half_band_width
 
+    def _objective_key(
+        self,
+        preset: str,
+        thr: float,
+        prec: float,
+        rec: float,
+        f1: float,
+    ) -> tuple[float, float, float, float]:
+        margin = -abs(thr - 0.5)
+        if preset == "recall":
+            meets = 1.0 if prec >= self.precision_floor else 0.0
+            return (meets, rec, prec, margin)
+        if preset == "precision":
+            meets = 1.0 if rec >= self.recall_floor else 0.0
+            return (meets, prec, rec, margin)
+        return (f1, rec, prec, margin)
+
+    def _best_threshold(
+        self,
+        preset: str,
+        candidates: Sequence[float],
+        metrics: Mapping[float, tuple[float, float, float]],
+    ) -> float:
+        best_thr = 0.5
+        best_key: tuple[float, float, float, float] = (-1.0, -1.0, -1.0, -1.0)
+        for thr in candidates:
+            prec, rec, f1 = metrics[thr]
+            key = self._objective_key(preset, thr, prec, rec, f1)
+            if key > best_key:
+                best_key = key
+                best_thr = thr
+        return best_thr
+
+    def _select_threshold(
+        self,
+        scores: Sequence[dict[str, float]],
+        gold_labels: Sequence[Sequence[str]],
+        preset: str,
+    ) -> float:
+        """pick the decision threshold for one preset, ordered against balanced.
+
+        precision vs recall tradeoff:
+        - balanced maximizes f1 and is the reference operating point.
+        - recall maximizes recall subject to precision >= precision_floor, but only
+          among thresholds at or below the balanced threshold. a precision floor that
+          is reachable only at high thresholds would otherwise push the recall profile
+          above balanced and crush recall (recall-biased profiles prefer false
+          positives, so a missed item costs more than an extra candidate).
+        - precision maximizes precision subject to recall >= recall_floor, but only
+          among thresholds at or above the balanced threshold. a recall floor that is
+          reachable only at low thresholds would otherwise push the precision profile
+          below balanced and flood it with false positives (precision-biased profiles
+          prefer false negatives).
+        the side constraints keep recall <= balanced <= precision for every score set,
+        while leaving each floor in force whenever it is feasible on the profile side.
+        """
+        grid = [i / 20.0 for i in range(1, 20)]
+        metrics = {thr: _score_threshold(scores, gold_labels, thr) for thr in grid}
+        balanced = self._best_threshold("balanced", grid, metrics)
+        if preset == "recall":
+            return self._best_threshold("recall", [t for t in grid if t <= balanced], metrics)
+        if preset == "precision":
+            return self._best_threshold("precision", [t for t in grid if t >= balanced], metrics)
+        return balanced
+
     def calibrate_band(
         self,
         scores: Sequence[dict[str, float]],
@@ -162,24 +227,7 @@ class BandCalibrator:
         if not scores:
             return profile.default_band
 
-        grid = [i / 20.0 for i in range(1, 20)]
-        best_thr = 0.5
-        best_key: tuple[float, float, float, float] = (-1.0, -1.0, -1.0, -1.0)
-
-        for thr in grid:
-            prec, rec, f1 = _score_threshold(scores, gold_labels, thr)
-            margin = -abs(thr - 0.5)
-            if profile.preset == "recall":
-                meets = 1.0 if prec >= self.precision_floor else 0.0
-                key = (meets, rec, prec, margin)
-            elif profile.preset == "precision":
-                meets = 1.0 if rec >= self.recall_floor else 0.0
-                key = (meets, prec, rec, margin)
-            else:
-                key = (f1, rec, prec, margin)
-            if key > best_key:
-                best_key = key
-                best_thr = thr
+        best_thr = self._select_threshold(scores, gold_labels, profile.preset)
 
         # Anchor the band so local-only fallback evaluates at best_thr:
         # - gray_fallback == "accept" (recall): local accepts >= low, so anchor low = best_thr.

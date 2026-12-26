@@ -162,3 +162,71 @@ class EscalationLogMiner:
 
     def mine(self, limit: int = 200) -> Iterable[Item]:
         return [m.item for m in self.mine_items(limit)]
+
+
+def escalation_log_records(
+    predictions: Sequence[Any],
+    items: Sequence[Item],
+) -> list[dict[str, Any]]:
+    """build escalation-log rows for predictions that entered the gray zone.
+
+    each row uses the JSONL shape EscalationLogMiner reads: item_id, id, text, group,
+    metadata, classifier, scores, gray_labels, escalated, judge_called,
+    escalation_status, and, when the judge settled the item, verdict with
+    accepted_labels and rejected_labels. items are matched to predictions by item id,
+    falling back to position.
+    """
+    by_id: dict[str, Item] = {}
+    for item in items:
+        by_id.setdefault(item.id, item)
+    rows: list[dict[str, Any]] = []
+    for idx, pred in enumerate(predictions):
+        escalations = tuple(getattr(pred, "escalations", ()) or ())
+        if not escalations:
+            continue
+        esc = escalations[0]
+        item = by_id.get(pred.item_id)
+        if item is None and idx < len(items):
+            item = items[idx]
+        if item is None:
+            continue
+        meta = dict(item.metadata)
+        row: dict[str, Any] = {
+            "classifier": pred.classifier,
+            "id": pred.item_id,
+            "item_id": pred.item_id,
+            "text": item.text,
+            "group": str(meta.get("group", "") or ""),
+            "metadata": meta,
+            "scores": {k: round(float(v), 6) for k, v in dict(esc.scores).items()},
+            "gray_labels": list(esc.gray_labels),
+            "profiles": list(esc.profiles),
+            "escalated": True,
+            "judge_called": bool(esc.judge_called),
+            "escalation_status": str(esc.escalation_status),
+        }
+        verdict = esc.verdict
+        if verdict is not None:
+            row["verdict"] = {
+                "accepted_labels": list(verdict.accepted_labels),
+                "rejected_labels": list(verdict.rejected_labels),
+                "judge_id": verdict.judge_id,
+                "confidence": float(verdict.confidence),
+            }
+        rows.append(row)
+    return rows
+
+
+def write_escalation_log(
+    path: str | Path,
+    predictions: Sequence[Any],
+    items: Sequence[Item],
+) -> int:
+    """append gray-zone escalation rows to a JSONL log; returns the number written."""
+    rows = escalation_log_records(predictions, items)
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("a", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
+    return len(rows)

@@ -291,9 +291,12 @@ def test_missing_miner_paths_fail_clearly(tmp_path: Path, capsys: pytest.Capture
         name="cfgmiss",
         extra=f'\n[[classifiers.cfgmiss.miners]]\ntype = "escalation_log"\npath = "{tmp_path / "missing.jsonl"}"\n',
     )
-    rc = cli_main(["loop", "run", "--config", str(cfg_missing), "--classifier", "cfgmiss", "--input", str(tr), "--heldout", str(ho)])
-    assert rc == 2
-    assert "does not exist" in capsys.readouterr().err
+    # a configured miner file that does not exist yet mines 0 rows with a warning.
+    with pytest.warns(UserWarning, match="does not exist yet"):
+        rc = cli_main(["loop", "run", "--config", str(cfg_missing), "--classifier", "cfgmiss", "--input", str(tr), "--heldout", str(ho)])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert out["split"]["mined_items"] == 0
 
     cfg_nopath = _label_cfg(tmp_path, name="nopath", extra='\n[[classifiers.nopath.miners]]\ntype = "hard_negative"\n')
     rc = cli_main(["loop", "run", "--config", str(cfg_nopath), "--classifier", "nopath", "--input", str(tr), "--heldout", str(ho)])

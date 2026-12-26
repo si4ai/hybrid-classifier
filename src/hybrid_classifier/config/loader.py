@@ -62,13 +62,26 @@ def _parse_presets(raw_presets: dict[str, Any]) -> dict[PresetKind, PresetDefini
     return merged
 
 
+def _profiles_table(name: str, table: dict[str, Any]) -> dict[str, Any]:
+    """return classifiers.<name>.profiles, rejecting a non-table value with a fix hint."""
+    raw = table.get("profiles", {})
+    if not isinstance(raw, dict):
+        got = "a list" if isinstance(raw, list) else f"a {type(raw).__name__} value"
+        raise ValueError(
+            f"classifiers.{name}.profiles must be a TOML table (not {got}); "
+            f"define each profile as a table [classifiers.{name}.profiles.<profile>], "
+            f"for example [classifiers.{name}.profiles.balanced] with preset = 'balanced'"
+        )
+    return dict(raw)
+
+
 def _parse_estimator_profiles(
     name: str,
     table: dict[str, Any],
     default_profile: str,
     active_profiles: tuple[str, ...],
 ) -> dict[str, EstimatorProfile]:
-    raw_profiles = dict(table.get("profiles", {}))
+    raw_profiles = _profiles_table(name, table)
     for needed in (default_profile, *active_profiles):
         if needed not in raw_profiles:
             if needed in BUILTIN_ESTIMATOR_PRESETS:
@@ -100,7 +113,7 @@ def _parse_classifier(
     presets: dict[PresetKind, PresetDefinition],
 ) -> ClassifierConfig:
     labels = tuple(str(x) for x in table.get("labels", ()))
-    raw_profiles = dict(table.get("profiles", {}))
+    raw_profiles = _profiles_table(name, table)
     task = str(table.get("task", table.get("mode", "classifier")))
     if "task" in table and "mode" in table and str(table["task"]) != str(table["mode"]):
         raise ValueError(f"classifier {name!r} sets conflicting task and mode")
@@ -182,6 +195,7 @@ def _parse_classifier(
             if judge_raw.get("local_scores_top_k") is None
             else int(judge_raw["local_scores_top_k"])
         ),
+        poll_timeout_s=float(judge_raw.get("poll_timeout_s", 0.0)),
     )
 
     estimator_profiles: dict[str, EstimatorProfile] = {}
@@ -336,6 +350,24 @@ def load_config(
     return _resolve_miner_paths(cfg, Path(path).resolve().parent)
 
 
+def _resolve_relative_miner_path(path: str, base_dir: Path) -> Path:
+    """resolve a relative miner path against the config directory, falling back to cwd.
+
+    the config directory wins when the file (or directory) exists there. when it does
+    not, but the same relative path exists under the working directory, the working
+    directory copy is used, so a config kept in a subdirectory still finds logs written
+    next to the command. when neither exists, the config-directory path is kept and the
+    miner later treats it as an empty source.
+    """
+    config_path = base_dir / path
+    if config_path.exists():
+        return config_path
+    cwd_path = Path.cwd() / path
+    if cwd_path.exists():
+        return cwd_path.resolve()
+    return config_path
+
+
 def _resolve_miner_paths(cfg: CatalogConfig, base_dir: Path) -> CatalogConfig:
     """make relative configured miner paths relative to the config file directory."""
 
@@ -345,7 +377,7 @@ def _resolve_miner_paths(cfg: CatalogConfig, base_dir: Path) -> CatalogConfig:
         miners = []
         for miner in clf.miners:
             if miner.path and not Path(miner.path).is_absolute():
-                miner = replace(miner, path=str(base_dir / miner.path))
+                miner = replace(miner, path=str(_resolve_relative_miner_path(miner.path, base_dir)))
                 changed = True
             miners.append(miner)
         if changed:

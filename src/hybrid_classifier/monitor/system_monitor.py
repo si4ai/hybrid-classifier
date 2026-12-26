@@ -5,15 +5,91 @@ from __future__ import annotations
 from dataclasses import replace
 import os
 from pathlib import Path
-import resource
+from typing import Any
 import shutil
 import subprocess
 import threading
 
+try:
+    import resource
+except ImportError:  # pragma: no cover - Windows has no resource module
+    resource = None  # type: ignore[assignment]
+
 from hybrid_classifier.models import ResourceSnapshot
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _windows_memory_status() -> tuple[int, int] | None:
+    """return (total_bytes, avail_bytes) from GlobalMemoryStatusEx on Windows."""
+
+    if not _is_windows():
+        return None
+    try:  # pragma: no cover - exercised only on Windows
+        import ctypes
+        import struct
+
+        # MEMORYSTATUSEX layout: two 4-byte fields, then ullTotalPhys and ullAvailPhys.
+        size = 64
+        buf = ctypes.create_string_buffer(size)
+        struct.pack_into("<I", buf, 0, size)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(buf):  # type: ignore[attr-defined]
+            return None
+        total, avail = struct.unpack_from("<QQ", buf.raw, 8)
+        return int(total), int(avail)
+    except Exception:
+        return None
+
+
+_WIN_CPU_PREV: tuple[int, int] | None = None
+
+
+def _windows_cpu_percent() -> float | None:
+    """system CPU busy percent between consecutive GetSystemTimes samples on Windows."""
+
+    global _WIN_CPU_PREV
+    if not _is_windows():
+        return None
+    try:  # pragma: no cover - exercised only on Windows
+        import ctypes
+        import struct
+
+        # FILETIME is two 4-byte tick counters (low, high).
+        idle = ctypes.create_string_buffer(8)
+        kernel = ctypes.create_string_buffer(8)
+        user = ctypes.create_string_buffer(8)
+        if not ctypes.windll.kernel32.GetSystemTimes(  # type: ignore[attr-defined]
+            ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
+        ):
+            return None
+
+        def _ticks(ft: Any) -> int:
+            low, high = struct.unpack("<II", ft.raw)
+            return int(low) + (int(high) << 32)
+
+        idle_t = _ticks(idle)
+        total_t = _ticks(kernel) + _ticks(user)
+        prev = _WIN_CPU_PREV
+        _WIN_CPU_PREV = (idle_t, total_t)
+        if prev is None:
+            return 0.0
+        d_idle = idle_t - prev[0]
+        d_total = total_t - prev[1]
+        if d_total <= 0:
+            return 0.0
+        return round(min(100.0, max(0.0, 100.0 * (1.0 - d_idle / d_total))), 2)
+    except Exception:
+        return None
+
+
 def _read_ram_mb() -> tuple[float, float]:
+    win = _windows_memory_status()
+    if win is not None:
+        total_b, avail_b = win
+        used_b = max(0, total_b - avail_b)
+        return round(used_b / (1024.0 * 1024.0), 2), round(total_b / (1024.0 * 1024.0), 2)
     meminfo = Path("/proc/meminfo")
     if meminfo.exists():
         values: dict[str, int] = {}
@@ -32,6 +108,9 @@ def _read_ram_mb() -> tuple[float, float]:
 
 
 def _read_cpu_percent() -> float:
+    win = _windows_cpu_percent()
+    if win is not None:
+        return win
     try:
         load1, _, _ = os.getloadavg()
         cpus = os.cpu_count() or 1
@@ -41,10 +120,12 @@ def _read_cpu_percent() -> float:
 
 
 def _read_open_fds() -> tuple[int, int]:
-    try:
-        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
-    except (AttributeError, OSError, ValueError):
-        soft = 0
+    soft = 0
+    if resource is not None:
+        try:
+            soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        except (AttributeError, OSError, ValueError):
+            soft = 0
     fd_dir = Path("/proc/self/fd")
     if fd_dir.exists():
         try:

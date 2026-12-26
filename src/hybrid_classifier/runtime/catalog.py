@@ -87,7 +87,9 @@ def _build_judge(cfg: JudgeConfig) -> JudgeAdapter:
     if cfg.adapter == "noop":
         return NoopJudge()
     if cfg.adapter == "file_queue":
-        return FileQueueJudge(cfg.queue_dir or "state/judge_queue")
+        return FileQueueJudge(
+            cfg.queue_dir or "state/judge_queue", poll_timeout_s=float(cfg.poll_timeout_s)
+        )
     if cfg.adapter == "cli_stdio":
         return CliStdioJudge(cfg.command, timeout_s=cfg.timeout_s)
     if cfg.adapter == "openai_compatible":
@@ -547,9 +549,13 @@ class ClassifierCatalog:
         from hybrid_classifier.loop.promote import PromotionStore
 
         handle = self.load(name)
+        from hybrid_classifier.dashboard.recorder import report_progress
+
         adapted_items = handle.feature_adapter.adapt_items(items)
         with handle.lock.acquire():
+            report_progress(stage="encode", progress_pct=35, stage_detail=f"encoding {len(items)} items")
             vectors = self.encoder_cache.encode_items(handle.encoder_key, adapted_items)
+            report_progress(stage="train", progress_pct=50, stage_detail="fitting head")
             head = LinearLogisticHead(
                 learning_rate=handle.config.head.learning_rate,
                 epochs=handle.config.head.epochs,
@@ -559,6 +565,7 @@ class ClassifierCatalog:
 
             profiles = dict(handle.config.profiles)
             if calibrate_bands:
+                report_progress(stage="calibrate", progress_pct=70, stage_detail="calibrating profile bands")
                 from hybrid_classifier.loop.train import LinearLogisticTrainer
 
                 groups = [str(it.metadata.get("group", "") or it.content_sha) for it in items]
@@ -604,6 +611,7 @@ class ClassifierCatalog:
                     )
                 profiles = tuned
 
+            report_progress(stage="publish", progress_pct=90, stage_detail="publishing trained artifact")
             prom = PromotionStore(handle.artifacts, lock=handle.lock, violations=self.violations)
             version = prom.train_publish(
                 head,

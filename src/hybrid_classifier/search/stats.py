@@ -5,11 +5,15 @@ filtering and selection tradeoffs:
   recipe across quality (e.g. micro_f1) and cost (latency_ms, gray_zone_rate, judge_cost)
   stays on the frontier. false positives on the frontier are cheap to review, while a
   false negative drops a genuinely better operating point.
-- challenger-vs-incumbent promotion is precision-biased (preferred_error="false_negative"):
-  a challenger promotes only when the lower bound of its seeded bootstrap confidence
-  interval on the paired held-out delta is >= margin. a false positive promotion risks
-  regressing production quality or latency, whereas a false negative keeps the proven
-  incumbent until stronger held-out evidence arrives.
+- challenger-vs-incumbent promotion follows the classifier's configured operating
+  profile. precision profiles (preferred_error="false_negative", precision-biased, the
+  default) promote a challenger only when the lower bound of its seeded bootstrap
+  confidence interval on the paired held-out delta is >= margin: a false positive
+  promotion risks regressing production, whereas keeping the incumbent is safe.
+  recall profiles (preferred_error="false_positive", recall-biased) promote when the
+  upper bound is >= margin, preferring to try a possibly better challenger over
+  discarding it on noise. balanced profiles (preferred_error="equal") use the point
+  estimate.
 """
 
 from __future__ import annotations
@@ -201,6 +205,35 @@ def select_pareto_frontier(
     return points
 
 
+_GATE_RATIONALE = {
+    "false_negative": (
+        "precision-biased promotion gate (preferred_error=false_negative): "
+        "require bootstrap CI lower bound >= margin so noisy challengers do not regress production"
+    ),
+    "false_positive": (
+        "recall-biased promotion gate (preferred_error=false_positive): "
+        "require bootstrap CI upper bound >= margin so a possibly better challenger is not discarded on noise"
+    ),
+    "equal": (
+        "balanced promotion gate (preferred_error=equal): "
+        "require the bootstrap point estimate >= margin"
+    ),
+}
+_BOUND_NAME = {
+    "false_negative": "lower CI bound",
+    "false_positive": "upper CI bound",
+    "equal": "point estimate",
+}
+
+
+def _gate_bound(preferred_error: str, est: float, lo: float, hi: float) -> float:
+    if preferred_error == "false_positive":
+        return hi
+    if preferred_error == "equal":
+        return est
+    return lo
+
+
 def evaluate_promotion(
     challenger: TrialResult,
     incumbent: TrialResult | None,
@@ -210,17 +243,25 @@ def evaluate_promotion(
     confidence_level: float = 0.95,
     resamples: int = 500,
     seed: int = 0,
+    preferred_error: str = "false_negative",
 ) -> PromotionDecision:
-    """precision-biased challenger-vs-incumbent gate requiring lower CI bound >= margin.
+    """challenger-vs-incumbent gate whose bound follows the operating profile.
 
-    preferred_error is false_negative: we would rather keep a proven incumbent than
-    promote a noisy challenger whose improvement could be sampling variance.
+    preferred_error comes from the classifier's configured operating profile:
+    - "false_negative" (precision profile, precision-biased): promote only when the
+      CI lower bound >= margin, so a noisy challenger does not regress production.
+    - "false_positive" (recall profile, recall-biased): promote when the CI upper
+      bound >= margin, so a possibly better challenger is not discarded on noise.
+    - "equal" (balanced profile): promote when the point estimate >= margin.
+    The default stays "false_negative" for callers that do not name a profile.
     """
 
-    rationale = (
-        "precision-biased promotion gate (preferred_error=false_negative): "
-        "require bootstrap CI lower bound >= margin so noisy challengers do not regress production"
-    )
+    if preferred_error not in ("false_negative", "false_positive", "equal"):
+        raise ValueError(
+            f"unsupported preferred_error {preferred_error!r}; "
+            "use false_negative, false_positive, or equal"
+        )
+    rationale = _GATE_RATIONALE[preferred_error]
     if challenger.status != "ok" or metric not in challenger.metrics:
         return PromotionDecision(
             promote=False,
@@ -232,7 +273,7 @@ def evaluate_promotion(
             delta_upper=0.0,
             margin=margin,
             confidence_level=confidence_level,
-            preferred_error="false_negative",
+            preferred_error=preferred_error,
             rationale=rationale,
             reason="challenger trial did not complete with required metric",
         )
@@ -243,11 +284,11 @@ def evaluate_promotion(
             est, lo, hi = c_ci.estimate, c_ci.lower, c_ci.upper
         else:
             est = lo = hi = float(challenger.metrics[metric])
-        ok = lo >= margin
+        ok = _gate_bound(preferred_error, est, lo, hi) >= margin
         reason = (
-            f"no incumbent; challenger lower CI bound {lo:.4f} >= margin {margin:.4f}"
+            f"no incumbent; challenger {_BOUND_NAME[preferred_error]} {_gate_bound(preferred_error, est, lo, hi):.4f} >= margin {margin:.4f}"
             if ok
-            else f"no incumbent; challenger lower CI bound {lo:.4f} < margin {margin:.4f}"
+            else f"no incumbent; challenger {_BOUND_NAME[preferred_error]} {_gate_bound(preferred_error, est, lo, hi):.4f} < margin {margin:.4f}"
         )
         return PromotionDecision(
             promote=ok,
@@ -259,7 +300,7 @@ def evaluate_promotion(
             delta_upper=hi,
             margin=margin,
             confidence_level=confidence_level,
-            preferred_error="false_negative",
+            preferred_error=preferred_error,
             rationale=rationale,
             reason=reason,
         )
@@ -275,7 +316,7 @@ def evaluate_promotion(
             delta_upper=0.0,
             margin=margin,
             confidence_level=confidence_level,
-            preferred_error="false_negative",
+            preferred_error=preferred_error,
             rationale=rationale,
             reason="incumbent trial missing required metric; refusing unsafe comparison",
         )
@@ -311,11 +352,11 @@ def evaluate_promotion(
         hi = c_hi - i_lo
         method = "conservative interval bound"
 
-    ok = lo >= margin
+    ok = _gate_bound(preferred_error, est, lo, hi) >= margin
     reason = (
-        f"{method} lower bound {lo:.4f} >= margin {margin:.4f} (promote challenger)"
+        f"{method} {_BOUND_NAME[preferred_error]} {_gate_bound(preferred_error, est, lo, hi):.4f} >= margin {margin:.4f} (promote challenger)"
         if ok
-        else f"{method} lower bound {lo:.4f} < margin {margin:.4f} (keep incumbent)"
+        else f"{method} {_BOUND_NAME[preferred_error]} {_gate_bound(preferred_error, est, lo, hi):.4f} < margin {margin:.4f} (keep incumbent)"
     )
     return PromotionDecision(
         promote=ok,
@@ -327,7 +368,7 @@ def evaluate_promotion(
         delta_upper=hi,
         margin=margin,
         confidence_level=confidence_level,
-        preferred_error="false_negative",
+        preferred_error=preferred_error,
         rationale=rationale,
         reason=reason,
     )
