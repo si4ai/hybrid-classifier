@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from html.parser import HTMLParser
-import json
 import re
 import shutil
 import subprocess
@@ -46,7 +45,7 @@ def _extract_script(html: str) -> str:
 
 def test_dashboard_html_structure_and_read_only_guarantees() -> None:
     raw = DASHBOARD_HTML.encode("ascii")
-    assert len(raw) < 65_536, f"dashboard payload unexpectedly large: {len(raw)} bytes"
+    assert len(raw) < 81_920, f"dashboard payload unexpectedly large: {len(raw)} bytes"
     assert "<title>hc serve dashboard</title>" in DASHBOARD_HTML
     assert "cdn" not in DASHBOARD_HTML.lower()
     assert not re.search(r'(src|href)="(https?:)?//', DASHBOARD_HTML)
@@ -73,17 +72,31 @@ def test_dashboard_html_structure_and_read_only_guarantees() -> None:
         "sec-classifiers",
         "classifiers-cards",
         "sec-leaderboard",
+        "lb-run-select",
+        "lb-filter-seg",
+        "lb-x-seg",
+        "lb-meta",
+        "lb-chart",
+        "leaderboard-body",
         "sec-learning-curves",
+        "lc-badge",
+        "lc-clf-select",
+        "lc-meta",
+        "lc-diagnosis",
+        "lc-chart",
+        "lc-body",
     ):
         assert f'id="{elem_id}"' in DASHBOARD_HTML, f"missing id={elem_id}"
 
     script = _extract_script(DASHBOARD_HTML)
-    # polls all four read-only endpoints
+    # polls all six read-only endpoints
     for endpoint in (
         "/api/dashboard/summary",
         "/api/dashboard/runs",
         "/api/dashboard/resources",
         "/metrics",
+        "/api/dashboard/search",
+        "/api/dashboard/learning-curves",
     ):
         assert endpoint in script, f"missing endpoint {endpoint}"
     assert "setInterval(refresh" in script
@@ -102,7 +115,7 @@ def test_dashboard_js_syntax_and_behavior(tmp_path: Path) -> None:
     chk = subprocess.run(["node", "--check", str(js_path)], capture_output=True, text=True, check=False)
     assert chk.returncode == 0, f"node --check failed: {chk.stderr}"
 
-    # 2. behavioral harness exercising real DOM rendering, XSS escaping, null GPU, empty state, and poll resilience
+    # 2. behavioral harness exercising DOM rendering, SVG charts, XSS escaping, selectors, and poll resilience
     harness = r"""
 const assert = require("assert");
 const fs = require("fs");
@@ -116,7 +129,7 @@ function makeEl(id) {
     innerHTML: "",
     textContent: "",
     className: "",
-    value: "all",
+    value: "",
     attrs: {},
     classList: {
       _set: new Set(),
@@ -140,10 +153,13 @@ const ids = [
   "res-meta", "gauge-grid", "bottleneck-bar",
   "runs-meta", "active-runs", "clf-filter", "runs-count",
   "pred-total", "savings-strip", "clf-meta", "classifiers-cards",
-  "lb-badge", "leaderboard-body", "kind-filters"
+  "lb-badge", "lb-run-select", "lb-filter-seg", "lb-x-seg", "lb-meta", "lb-chart", "leaderboard-body",
+  "lc-badge", "lc-clf-select", "lc-meta", "lc-diagnosis", "lc-chart", "lc-body",
+  "kind-filters"
 ];
 const elements = {};
 for (const id of ids) elements[id] = makeEl(id);
+elements["clf-filter"].value = "all";
 const tbodies = {
   "#runs tbody": makeEl("runs-tbody"),
   "#predictions tbody": makeEl("predictions-tbody"),
@@ -153,6 +169,7 @@ const tbodies = {
 
 let fetchMode = "populated";
 let fetchCalls = 0;
+let fetchedUrls = [];
 
 const populatedPayloads = {
   "/api/dashboard/summary": {
@@ -209,14 +226,30 @@ const populatedPayloads = {
     }
   },
   "/api/dashboard/runs": {
-    active: [{
-      run_key: "r-act",
-      kind: "train",
-      classifier: "demo",
-      status: "running",
-      started_at: new Date(Date.now() - 12000).toISOString(),
-      pid: 4242
-    }],
+    active: [
+      {
+        run_key: "r-act",
+        kind: "train",
+        classifier: "demo",
+        status: "running",
+        started_at: new Date(Date.now() - 12000).toISOString(),
+        pid: 4242,
+        stage: 'embed<script>s()</script>',
+        progress_pct: 62.5,
+        stage_detail: 'batch 5/8 <img src=x onerror=1>'
+      },
+      {
+        run_key: "r-nostage",
+        kind: "loop",
+        classifier: "other",
+        status: "running",
+        started_at: new Date(Date.now() - 5000).toISOString(),
+        pid: 4243,
+        stage: null,
+        progress_pct: null,
+        stage_detail: null
+      }
+    ],
     recent: [
       {
         run_key: "r-search",
@@ -280,6 +313,89 @@ const populatedPayloads = {
         cap_check_ok: true
       }
     }
+  },
+  "/api/dashboard/search": {
+    run_key: "r-search",
+    classifier: "demo",
+    status: "completed",
+    strategy: "halving",
+    finished_at: "2026-12-25T10:01:30Z",
+    best_trial_id: "t-<b>1</b>",
+    leaderboard: [
+      {
+        trial_id: "t-<b>1</b>",
+        rank: 1,
+        is_pareto: true,
+        encoder: "hash_<script>e</script>",
+        head: "linear_<b>h</b>",
+        profile: "recall",
+        hyperparams: { c: 1.5, dim: 256 },
+        objectives: { micro_f1: 0.912, latency_ms: 8.4, gray_zone_rate: 0.08 },
+        status: "ok"
+      },
+      {
+        trial_id: "t-2",
+        rank: 2,
+        is_pareto: true,
+        encoder: "tfidf",
+        head: "mlp",
+        profile: "recall",
+        hyperparams: { hidden: 128 },
+        objectives: { micro_f1: 0.885, latency_ms: 4.2, gray_zone_rate: 0.11 },
+        status: "ok"
+      },
+      {
+        trial_id: "t-dom",
+        rank: 3,
+        is_pareto: false,
+        encoder: "slow_enc",
+        head: "linear",
+        profile: "recall",
+        hyperparams: {},
+        objectives: { micro_f1: 0.81, latency_ms: 25.0, gray_zone_rate: 0.22 },
+        status: "ok"
+      }
+    ],
+    pareto_frontier: [
+      {
+        trial_id: "t-<b>1</b>",
+        rank: 1,
+        is_pareto: true,
+        encoder: "hash_<script>e</script>",
+        head: "linear_<b>h</b>",
+        profile: "recall",
+        hyperparams: { c: 1.5, dim: 256 },
+        objectives: { micro_f1: 0.912, latency_ms: 8.4, gray_zone_rate: 0.08 },
+        status: "ok"
+      },
+      {
+        trial_id: "t-2",
+        rank: 2,
+        is_pareto: true,
+        encoder: "tfidf",
+        head: "mlp",
+        profile: "recall",
+        hyperparams: { hidden: 128 },
+        objectives: { micro_f1: 0.885, latency_ms: 4.2, gray_zone_rate: 0.11 },
+        status: "ok"
+      }
+    ]
+  },
+  "/api/dashboard/learning-curves": {
+    classifier: "demo",
+    generated_at: "2026-12-25T10:05:00Z",
+    diagnosis: "data_limited",
+    rationale: "validation rose +0.06 <script>lc()</script>",
+    points: [
+      { fraction: 0.25, n_samples: 100, train_f1: 0.94, val_f1: 0.72, gray_zone_rate: 0.21 },
+      { fraction: 0.50, n_samples: 200, train_f1: 0.92, val_f1: 0.78, gray_zone_rate: 0.16 },
+      { fraction: 0.75, n_samples: 300, train_f1: 0.90, val_f1: 0.82, gray_zone_rate: 0.13 },
+      { fraction: 1.00, n_samples: 400, train_f1: 0.89, val_f1: 0.85, gray_zone_rate: 0.10 }
+    ],
+    classifiers: {
+      demo: { classifier: "demo", diagnosis: "data_limited", points: [] },
+      other: { classifier: "other", diagnosis: "balanced", points: [] }
+    }
   }
 };
 
@@ -295,7 +411,16 @@ const emptyPayloads = {
   },
   "/api/dashboard/runs": { active: [], recent: [], sources: {} },
   "/api/dashboard/resources": { bottleneck: null, resources: null },
-  "/metrics": { budgets: {} }
+  "/metrics": { budgets: {} },
+  "/api/dashboard/search": { run_key: null, leaderboard: [], pareto_frontier: [] },
+  "/api/dashboard/learning-curves": {
+    classifier: null,
+    generated_at: null,
+    diagnosis: "insufficient_data",
+    rationale: "no learning-curve record has been recorded yet",
+    points: [],
+    classifiers: {}
+  }
 };
 
 const ctx = {
@@ -304,13 +429,17 @@ const ctx = {
     getElementById(id) { return elements[id] || null; },
     querySelector(sel) { return tbodies[sel] || null; }
   },
-  fetch: async (url) => {
+  fetch: async (url, opts) => {
     fetchCalls += 1;
+    fetchedUrls.push(url);
+    assert(!opts || !opts.method || opts.method.toUpperCase() === "GET", "non-GET fetch attempted");
     if (fetchMode === "fail") throw new Error("network down");
+    const base = url.split("?")[0];
     const map = fetchMode === "empty" ? emptyPayloads : populatedPayloads;
-    return { ok: true, status: 200, json: async () => map[url] };
+    return { ok: true, status: 200, json: async () => map[base] };
   },
   setInterval() { return 1; },
+  encodeURIComponent,
   Date,
   Math,
   Number,
@@ -326,36 +455,106 @@ const api = ctx.window.__HC_DASH__;
 assert(api, "window.__HC_DASH__ must be exposed");
 
 (async () => {
-  // 1. Populated render
+  // 1. populated render polls all 6 GET endpoints
   await api.refresh(true);
+  for (const ep of [
+    "/api/dashboard/summary",
+    "/api/dashboard/runs",
+    "/api/dashboard/resources",
+    "/metrics",
+    "/api/dashboard/search",
+    "/api/dashboard/learning-curves"
+  ]) {
+    assert(fetchedUrls.includes(ep), "missing polled endpoint: " + ep);
+  }
   assert.strictEqual(elements["kpi-version"].textContent, "0.2.0");
   assert.strictEqual(elements["kpi-warm"].textContent, "1 / 1");
-  assert.strictEqual(elements["kpi-active"].textContent, "1");
+  assert.strictEqual(elements["kpi-active"].textContent, "2");
   assert.strictEqual(elements["kpi-preds"].textContent, "20");
 
-  // XSS escaping checks: raw tags must never appear
+  // XSS escaping checks across all panels including new fields
   for (const html of [
     elements["classifiers-cards"].innerHTML,
     tbodies["#predictions tbody"].innerHTML,
     tbodies["#recent tbody"].innerHTML,
     tbodies["#runs tbody"].innerHTML,
-    elements["leaderboard-body"].innerHTML
+    elements["active-runs"].innerHTML,
+    elements["lb-chart"].innerHTML,
+    elements["leaderboard-body"].innerHTML,
+    elements["lc-diagnosis"].innerHTML,
+    elements["lc-chart"].innerHTML
   ]) {
     assert(!html.includes("<img src=x"), "unescaped <img> XSS found");
     assert(!html.includes("<script>"), "unescaped <script> XSS found");
     assert(!html.includes("<b>1</b>"), "unescaped <b> tag found");
+    assert(!html.includes("<b>h</b>"), "unescaped head <b> tag found");
   }
   assert(elements["classifiers-cards"].innerHTML.includes("&lt;img src=x"));
-  assert(elements["leaderboard-body"].innerHTML.includes("hash_projection / linear / recall"));
+
+  // active runs: live stage + progress bar + escaped stage_detail + fallback when absent
+  const actHtml = elements["active-runs"].innerHTML;
+  assert(actHtml.includes("PID 4242"));
+  assert(actHtml.includes("62.5%"));
+  assert(actHtml.includes("width:62.5%"));
+  assert(actHtml.includes("embed&lt;script&gt;s()&lt;/script&gt;"));
+  assert(actHtml.includes("batch 5/8 &lt;img src=x"));
+  assert(actHtml.includes("running -- stage not reported"));
+
+  // leaderboard & pareto SVG + frontier-only filter + X-axis toggle + run selector
+  assert(elements["lb-run-select"].innerHTML.includes('value="r-search"'));
+  assert(elements["lb-chart"].innerHTML.includes("<svg"));
+  assert(elements["lb-chart"].innerHTML.includes("<polyline"));
+  assert(elements["lb-chart"].innerHTML.includes("<title>"));
+  assert(elements["leaderboard-body"].innerHTML.includes("t-dom"));
+  assert(elements["leaderboard-body"].innerHTML.includes("best"));
+  assert(elements["leaderboard-body"].innerHTML.includes("pareto"));
+
+  // pareto-only filter excludes dominated trial
+  api.state.lbFilter = "pareto";
+  api.renderLeaderboard(api.state.lastSearch, api.state.lastRuns);
+  assert(!elements["leaderboard-body"].innerHTML.includes("t-dom"));
+  assert(elements["leaderboard-body"].innerHTML.includes("t-2"));
+
+  // X-axis toggle to gray_zone_rate updates SVG axis label
+  api.state.lbFilter = "all";
+  api.state.lbXAxis = "gray_zone_rate";
+  api.renderLeaderboard(api.state.lastSearch, api.state.lastRuns);
+  assert(elements["lb-chart"].innerHTML.includes("gray_zone_rate (lower is better)"));
+
+  // sorting leaderboard by micro_f1 desc puts rank 1 first
+  const sortedDesc = api.sortLeaderboardRows(populatedPayloads["/api/dashboard/search"].leaderboard, "micro_f1", "desc");
+  assert.strictEqual(sortedDesc[0].trial_id, "t-<b>1</b>");
+  assert.strictEqual(sortedDesc[2].trial_id, "t-dom");
+
+  // learning-curve SVG + diagnosis banner + classifier selector + data table
+  assert(elements["lc-clf-select"].innerHTML.includes('value="demo"'));
+  assert(elements["lc-clf-select"].innerHTML.includes('value="other"'));
+  assert(elements["lc-diagnosis"].innerHTML.includes("data-limited"));
+  assert(elements["lc-diagnosis"].innerHTML.includes("diag-banner amber"));
+  assert(!elements["lc-diagnosis"].innerHTML.includes("crimson"));
+  assert(elements["lc-chart"].innerHTML.includes("<svg"));
+  assert(elements["lc-chart"].innerHTML.includes("<polygon"));
+  assert(elements["lc-chart"].innerHTML.includes("n=400"));
+  assert(elements["lc-body"].innerHTML.includes("100%"));
+  assert(elements["lc-body"].innerHTML.includes("0.8500"));
+
+  // query param forwarding when searchRunKey and lcClassifier are selected
+  fetchedUrls = [];
+  api.state.searchRunKey = "r-search";
+  api.state.lcClassifier = "demo";
+  await api.refresh(true);
+  assert(fetchedUrls.includes("/api/dashboard/search?run_key=r-search"));
+  assert(fetchedUrls.includes("/api/dashboard/learning-curves?classifier=demo"));
+  api.state.searchRunKey = "";
+  api.state.lcClassifier = "";
 
   // Null GPU handling: must say unavailable, never 0%
   assert(elements["gauge-grid"].innerHTML.includes("No GPU / nvidia-smi unavailable"));
   assert(elements["gauge-grid"].innerHTML.includes("unavailable"));
 
-  // Active run card & budget ledger
-  assert(elements["active-runs"].innerHTML.includes("PID 4242"));
+  // budget ledger & savings
   assert(tbodies["#budgets tbody"].innerHTML.includes("2 / 100"));
-  assert(elements["savings-strip"].innerHTML.includes("90.0%")); // 18 of 20 local saved
+  assert(elements["savings-strip"].innerHTML.includes("90.0%"));
 
   // GPU present handling
   api.state.lastResources = {
@@ -393,7 +592,7 @@ assert(api, "window.__HC_DASH__ must be exposed");
   await api.refresh(false);
   assert.strictEqual(fetchCalls, before);
 
-  // Empty state: no fake zeros
+  // empty state: no fake zeros or synthetic charts
   api.state.paused = false;
   fetchMode = "empty";
   await api.refresh(true);
@@ -402,6 +601,10 @@ assert(api, "window.__HC_DASH__ must be exposed");
   assert(elements["active-runs"].innerHTML.includes("No active train, loop, or search runs"));
   assert(elements["classifiers-cards"].innerHTML.includes("No classifiers configured"));
   assert(elements["leaderboard-body"].innerHTML.includes("No recipe-search runs recorded yet"));
+  assert.strictEqual(elements["lb-chart"].innerHTML, "");
+  assert(elements["lc-diagnosis"].innerHTML.includes("insufficient data"));
+  assert(elements["lc-body"].innerHTML.includes("No learning-curve points recorded yet"));
+  assert.strictEqual(elements["lc-chart"].innerHTML, "");
   assert(elements["savings-strip"].innerHTML.includes("\u2014"));
 
   console.log("NODE_HARNESS_PASS");
