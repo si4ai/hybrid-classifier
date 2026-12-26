@@ -76,6 +76,14 @@ class FeatureAdapterConfig:
 
 
 @dataclass(frozen=True)
+class CalibrationConfig:
+    """post-hoc probability calibration configuration fitted on validation scores."""
+
+    method: str = "none"
+    bins: int = 10
+
+
+@dataclass(frozen=True)
 class HeadConfig:
     type: str = "linear_logistic"
     learning_rate: float = 0.2
@@ -149,6 +157,7 @@ class ClassifierConfig:
     encoder: EncoderConfig = field(default_factory=EncoderConfig)
     features: FeatureAdapterConfig = field(default_factory=FeatureAdapterConfig)
     head: HeadConfig = field(default_factory=HeadConfig)
+    calibration: CalibrationConfig = field(default_factory=CalibrationConfig)
     judge: JudgeConfig = field(default_factory=JudgeConfig)
     preload: bool = False
     task: str = "classifier"
@@ -215,6 +224,15 @@ class ClassifierConfig:
             raise ValueError(
                 f"Classifier {self.name!r} unsupported features.type: {self.features.type!r}"
             )
+        from hybrid_classifier.calibration.strategies import CALIBRATION_METHODS
+
+        if self.calibration.method not in CALIBRATION_METHODS:
+            raise ValueError(
+                f"classifier {self.name!r} unknown calibration.method {self.calibration.method!r}; "
+                f"choose one of {list(CALIBRATION_METHODS)}"
+            )
+        if self.calibration.bins < 2:
+            raise ValueError(f"classifier {self.name!r} calibration.bins must be >= 2")
         if self.judge.max_calls_per_run < 0:
             raise ValueError(f"Classifier {self.name!r} judge.max_calls_per_run must be >= 0")
         if self.judge.lease_ttl_s <= 0:
