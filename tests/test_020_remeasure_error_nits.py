@@ -95,7 +95,7 @@ def test_load_jsonl_items_corrupt_line_names_path_and_line(tmp_path: Path) -> No
     message = str(info.value)
     assert str(bad) in message
     assert "line 2" in message
-    assert "Expecting value" in message
+    assert "(column 1)" in message
 
 
 def test_load_jsonl_targets_corrupt_line_names_path_and_line(tmp_path: Path) -> None:
@@ -126,8 +126,8 @@ def test_train_corrupt_jsonl_cli_json(tmp_path: Path, capsys: pytest.CaptureFixt
     err = _err(capsys)
     assert str(bad) in err["error"]
     assert "line 2" in err["error"]
-    assert "Expecting value" in err["error"]
-    assert err["error"] != "Expecting value: line 1 column 1 (char 0)"
+    assert "(column 1)" in err["error"]
+    assert "invalid JSONL in" in err["error"]
     assert str(err["example"]).startswith("hc train ")
 
 
