@@ -84,6 +84,16 @@ run_check "B-mut: MUT_SKIP_GATE_IN_PROMOTE" "promotion_store.pml" "safety" "fail
 run_check "B-mut: MUT_W7_APPEND_OLD"        "promotion_store.pml" "safety" "fail" "-DMUT_W7_APPEND_OLD"        ""
 run_check "B-mut: MUT_SKIP_BASELINE_CAS"    "promotion_store.pml" "safety" "fail" "-DMUT_SKIP_BASELINE_CAS"    ""
 
+
+# protocol C: docs/protocol/hc_loop.pml (three-track loop + outer scheduler)
+run_check "C: safety (C1-C5)"               "../../docs/protocol/hc_loop.pml" "safety" "pass" ""                           ""
+run_check "C: liveness track A unblocked"   "../../docs/protocol/hc_loop.pml" "ltl"    "pass" ""                           "c_track_a_liveness"
+run_check "C: liveness no starvation"       "../../docs/protocol/hc_loop.pml" "ltl"    "pass" ""                           "c_no_starvation"
+run_check "C-mut: MUT_SKIP_CAS"             "../../docs/protocol/hc_loop.pml" "safety" "fail" "-DMUT_SKIP_CAS"             ""
+run_check "C-mut: MUT_ALLOW_STALE_BUNDLE"   "../../docs/protocol/hc_loop.pml" "safety" "fail" "-DMUT_ALLOW_STALE_BUNDLE"   ""
+run_check "C-mut: MUT_PAUSE_BLOCKS_TRACK_A" "../../docs/protocol/hc_loop.pml" "ltl"    "fail" "-DMUT_PAUSE_BLOCKS_TRACK_A" "c_track_a_liveness"
+run_check "C-mut: MUT_NO_STARVATION_AGING"  "../../docs/protocol/hc_loop.pml" "safety" "fail" "-DMUT_NO_STARVATION_AGING"  ""
+
 echo "----------------------------------------------------------------------------------------------------------"
 echo "summary: $PASS checks matched expectation, $FAIL mismatches."
 [ "$FAIL" -eq 0 ]
