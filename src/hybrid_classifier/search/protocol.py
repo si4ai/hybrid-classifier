@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 import hashlib
 import json
-from typing import Any, Literal, Mapping, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Literal, Mapping, Protocol, Sequence, runtime_checkable
 
 Direction = Literal["max", "min"]
 
@@ -406,31 +407,45 @@ class SearchStrategy(Protocol):
 
 
 class SearchStrategyRegistry:
-    """registry mapping strategy names to SearchStrategy instances."""
+    """registry mapping strategy names to fresh per-run SearchStrategy factories."""
 
     def __init__(self) -> None:
-        self._strategies: dict[str, SearchStrategy] = {}
+        self._factories: dict[str, Callable[[], SearchStrategy]] = {}
+
+    def register_factory(self, name: str, factory: Callable[[], SearchStrategy]) -> None:
+        """register a factory that builds a fresh per-run SearchStrategy instance."""
+
+        if not name:
+            raise ValueError("strategy name must be non-empty")
+        if not callable(factory):
+            raise TypeError(f"{factory!r} must be callable")
+        self._factories[name] = factory
 
     def register(self, strategy: SearchStrategy) -> None:
+        """register a strategy prototype; each get() returns an isolated copy."""
+
         if not isinstance(strategy, SearchStrategy):
             raise TypeError(f"{strategy!r} does not satisfy SearchStrategy protocol")
-        self._strategies[strategy.name] = strategy
+        prototype = strategy
+        self._factories[strategy.name] = lambda proto=prototype: copy.deepcopy(proto)
 
     def get(self, name: str) -> SearchStrategy:
-        if name not in self._strategies:
-            known = sorted(self._strategies)
+        """return a fresh isolated SearchStrategy instance safe for concurrent runs."""
+
+        if name not in self._factories:
+            known = sorted(self._factories)
             raise KeyError(f"unknown search strategy {name!r}; expected one of {known}")
-        return self._strategies[name]
+        return self._factories[name]()
 
     def has(self, name: str) -> bool:
-        return name in self._strategies
+        return name in self._factories
 
     def names(self) -> tuple[str, ...]:
-        return tuple(sorted(self._strategies))
+        return tuple(sorted(self._factories))
 
 
 def default_search_registry() -> SearchStrategyRegistry:
-    """build a registry pre-populated with builtin search strategies."""
+    """build a registry pre-populated with fresh per-run builtin search strategy factories."""
 
     from hybrid_classifier.search.bandit import BanditStrategy
     from hybrid_classifier.search.bayesian import BayesianStrategy
@@ -442,17 +457,17 @@ def default_search_registry() -> SearchStrategyRegistry:
     from hybrid_classifier.search.monte_carlo import MonteCarloStrategy
 
     reg = SearchStrategyRegistry()
-    for strategy in (
-        MonteCarloStrategy(),
-        SuccessiveHalvingStrategy(),
-        GridStrategy(),
-        HyperbandStrategy(),
-        BayesianStrategy(),
-        EvolutionaryStrategy(),
-        BanditStrategy(),
-        LocalSearchStrategy(),
+    for name, factory in (
+        ("monte_carlo", MonteCarloStrategy),
+        ("halving", SuccessiveHalvingStrategy),
+        ("grid", GridStrategy),
+        ("hyperband", HyperbandStrategy),
+        ("bayesian", BayesianStrategy),
+        ("evolutionary", EvolutionaryStrategy),
+        ("bandit", BanditStrategy),
+        ("local_search", LocalSearchStrategy),
     ):
-        reg.register(strategy)
+        reg.register_factory(name, factory)
     return reg
 
 
