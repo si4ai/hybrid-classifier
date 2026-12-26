@@ -286,7 +286,7 @@ def test_pairwise_cli_train_classify_eval_loop(
         )
     jsonl_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    rc = cli_main(["train", "--config", str(cfg_path), "--classifier", "dup_check", "--input", str(jsonl_path)])
+    rc = cli_main(["train", "--config", str(cfg_path), "--classifier", "dup_check", "--input", str(jsonl_path), "--json"])
     assert rc == 0
     out_train = json.loads(capsys.readouterr().out)
     assert out_train["version"] == "v0001"
@@ -302,8 +302,7 @@ def test_pairwise_cli_train_classify_eval_loop(
             "auth token expired during login",
             "--right",
             "login failed because auth token expired",
-            "--no-judge",
-        ]
+            "--no-judge", "--json"]
     )
     assert rc == 0
     out_cls = json.loads(capsys.readouterr().out)
@@ -311,12 +310,12 @@ def test_pairwise_cli_train_classify_eval_loop(
     assert "similarity_score" in out_cls[0]
     assert "cosine_similarity" in out_cls[0]
 
-    rc = cli_main(["eval", "--config", str(cfg_path), "--classifier", "dup_check", "--input", str(jsonl_path)])
+    rc = cli_main(["eval", "--config", str(cfg_path), "--classifier", "dup_check", "--input", str(jsonl_path), "--json"])
     assert rc == 0
     out_eval = json.loads(capsys.readouterr().out)
     assert "balanced" in out_eval
 
-    rc = cli_main(["loop", "run", "--config", str(cfg_path), "--classifier", "dup_check", "--input", str(jsonl_path)])
+    rc = cli_main(["loop", "run", "--config", str(cfg_path), "--classifier", "dup_check", "--input", str(jsonl_path), "--json"])
     assert rc == 0
     out_loop = json.loads(capsys.readouterr().out)
     assert out_loop["classifier"] == "dup_check"

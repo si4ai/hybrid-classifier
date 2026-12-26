@@ -289,14 +289,14 @@ def _write_cli_files(tmp_path: Path) -> tuple[Path, Path]:
 
 def test_cli_train_predict_eval_dispatch(tmp_path: Path, capsys) -> None:
     cfg, data = _write_cli_files(tmp_path)
-    assert main(["train", "--config", str(cfg), "--classifier", "hier", "--input", str(data), "--calibrate"]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "hier", "--input", str(data), "--calibrate", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["version"].startswith("v")
-    assert main(["classify", "--config", str(cfg), "--classifier", "hier", "--input", str(data), "--no-judge"]) == 0
+    assert main(["classify", "--config", str(cfg), "--classifier", "hier", "--input", str(data), "--no-judge", "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
     assert len(rows) == 120
     assert "by_profile" in rows[0]
-    assert main(["eval", "--config", str(cfg), "--classifier", "hier", "--input", str(data)]) == 0
+    assert main(["eval", "--config", str(cfg), "--classifier", "hier", "--input", str(data), "--json"]) == 0
     metrics = json.loads(capsys.readouterr().out)
     assert "coarse_accuracy" in metrics["balanced"]
     assert "fine_accuracy" in metrics["balanced"]

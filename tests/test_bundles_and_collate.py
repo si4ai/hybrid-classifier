@@ -108,6 +108,7 @@ def test_cli_collate_merges_and_writes_output(tmp_path: Path) -> None:
             str(b),
             "--output",
             str(out_file),
+            "--json",
         ],
         text=True,
         capture_output=True,

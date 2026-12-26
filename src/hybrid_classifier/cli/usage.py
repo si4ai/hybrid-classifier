@@ -63,18 +63,18 @@ GUIDES: dict[str, CommandGuide] = {
             f"hc predict --config {CONFIG_EXAMPLE} --classifier rco_concepts --text 'http api route'",
             f"hc serve --config {CONFIG_EXAMPLE} --port 8765",
         ),
-        defaults=("--version prints the installed version.",),
+        defaults=("--version prints the installed version.", "every command accepts --format md|json, --md, and --json before or after the subcommand."),
         notes=("run 'hc <command> --help' for examples and defaults of one command.",),
     ),
     "hc validate-config": CommandGuide(
         example=_cfg("validate-config"),
         examples=(_cfg("validate-config"),),
-        defaults=("no optional flags; prints JSON with valid, classifiers, max_workers, config_hash.",),
+        defaults=("no optional flags; prints valid, classifiers, max_workers, config_hash.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
     ),
     "hc list": CommandGuide(
         example=_cfg("list"),
         examples=(_cfg("list"),),
-        defaults=("no optional flags; prints one JSON row per configured classifier.",),
+        defaults=("no optional flags; prints one row per configured classifier.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
     ),
     "hc train": CommandGuide(
         example=f"{_cfg('train')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
@@ -82,7 +82,7 @@ GUIDES: dict[str, CommandGuide] = {
             f"{_cfg('train')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
             f"{_cfg('train')} --classifier rco_concepts --input {LABELED_EXAMPLE} --calibrate-bands",
         ),
-        defaults=("--calibrate-bands is off unless given.",),
+        defaults=("--calibrate-bands is off unless given.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
     ),
     "hc classify": CommandGuide(
         example=f"{_cfg('classify')} --classifier rco_concepts --text 'http api route'",
@@ -97,6 +97,7 @@ GUIDES: dict[str, CommandGuide] = {
             "--profile defaults to the classifier default_profile from the .toml.",
             "--daemon-url defaults to in-process scoring.",
             "--no-judge is off unless given.",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",
         ),
         precedence=THRESHOLD_PRECEDENCE,
         notes=("give exactly one input source: --text, --left with --right, or --input.",),
@@ -114,6 +115,7 @@ GUIDES: dict[str, CommandGuide] = {
             "--profile defaults to the classifier default_profile from the .toml.",
             "--daemon-url defaults to in-process scoring.",
             "--no-judge is off unless given.",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",
         ),
         precedence=THRESHOLD_PRECEDENCE,
         notes=("give exactly one input source: --text, --left with --right, or --input.",),
@@ -123,12 +125,12 @@ GUIDES: dict[str, CommandGuide] = {
         examples=(
             f"{_cfg('eval')} --classifier rco_concepts --input {LABELED_EXAMPLE} --profile precision",
         ),
-        defaults=("--profile defaults to every active profile of the classifier.",),
+        defaults=("--profile defaults to every active profile of the classifier.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
     ),
     "hc monitor": CommandGuide(
         example="hc monitor --no-gpu",
         examples=("hc monitor --no-gpu", "hc monitor --stage train --classifier rco_concepts"),
-        defaults=("--stage defaults to cli.", "--classifier defaults to none.", "GPU probe is on unless --no-gpu."),
+        defaults=("--stage defaults to cli.", "--classifier defaults to none.", "GPU probe is on unless --no-gpu.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
         precedence="precedence: hc monitor reads no .toml config.",
     ),
     "hc serve": CommandGuide(
@@ -138,7 +140,7 @@ GUIDES: dict[str, CommandGuide] = {
             "curl http://127.0.0.1:8765/health",
             "open http://127.0.0.1:8765/dashboard in a browser",
         ),
-        defaults=("--host defaults to 127.0.0.1.", "--port defaults to 8765 (0 picks a free port)."),
+        defaults=("--host defaults to 127.0.0.1.", "--port defaults to 8765 (0 picks a free port).", "the ready line defaults to compact JSON; --md prints it as markdown."),
         notes=(
             "routes: GET /health, GET /metrics, GET /models, POST /classify, GET /dashboard, "
             "GET /api/dashboard/summary, GET /api/dashboard/runs, GET /api/dashboard/resources.",
@@ -167,6 +169,7 @@ GUIDES: dict[str, CommandGuide] = {
             "--val-fraction defaults to 0.0; set > 0 or pass --val for a 3-way train/val/test split.",
             "--calibration defaults to config calibration.method (none; choices: none, temperature, platt, isotonic).",
             "--top-misses defaults to 0.",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",
         ),
     ),
     "hc loop rollback": CommandGuide(
@@ -175,7 +178,7 @@ GUIDES: dict[str, CommandGuide] = {
             f"{_cfg('loop rollback')} --classifier rco_concepts",
             f"{_cfg('loop rollback')} --classifier rco_concepts --to-version v0001",
         ),
-        defaults=("--to-version defaults to the previously promoted version.",),
+        defaults=("--to-version defaults to the previously promoted version.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
     ),
     "hc budget": CommandGuide(
         example=f"{_cfg('budget status')} --classifier rco_concepts",
@@ -188,12 +191,12 @@ GUIDES: dict[str, CommandGuide] = {
             f"{_cfg('budget status')} --classifier rco_concepts",
             f"{_cfg('budget status')} --classifier rco_concepts --expire",
         ),
-        defaults=("--expire is off unless given.",),
+        defaults=("--expire is off unless given.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
     ),
     "hc collate": CommandGuide(
         example="hc collate --input workstation.json --input cloud.json --output merged.json",
         examples=("hc collate --input workstation.json --input cloud.json --output merged.json",),
-        defaults=("--output defaults to stdout.", "--format defaults to json (choices: json, markdown)."),
+        defaults=("--output defaults to stdout.", "--format defaults to md (choices: md, markdown, json); markdown renders leaderboard, complementarity, and top misses."),
         precedence="precedence: hc collate reads no .toml config.",
     ),
     "hc mcp": CommandGuide(
@@ -235,6 +238,7 @@ GUIDES: dict[str, CommandGuide] = {
             "--calibration defaults to config calibration.method (none; choices: none, temperature, platt, isotonic).",
             "--top-misses defaults to 0.",
             "--host-class defaults to workstation.",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",
         ),
         precedence=SEARCH_PRECEDENCE,
     ),
@@ -255,6 +259,7 @@ GUIDES: dict[str, CommandGuide] = {
             "--count defaults to 3 examples per target and kind.",
             "--seed defaults to 0.",
             "--dry-run is off unless given (live mode uses the classifier [judge] endpoint and model).",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",
         ),
         notes=(
             "every generated row is tagged source=synthetic_hard_negative, verified=false, "

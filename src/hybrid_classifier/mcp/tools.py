@@ -386,6 +386,8 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
     from hybrid_classifier.cli.main import main
 
     out, err = io.StringIO(), io.StringIO()
+    # MCP tools return JSON, so ask the CLI for JSON explicitly (its default is markdown).
+    argv = [*argv, "--json"]
     with redirect_stdout(out), redirect_stderr(err):
         try:
             code = int(main(argv))

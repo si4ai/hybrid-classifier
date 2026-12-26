@@ -80,7 +80,7 @@ def _post(url: str, payload: dict[str, object]) -> int:
 @pytest.fixture
 def served(tmp_path: Path):
     cfg = _config(tmp_path)
-    assert cli_main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(tmp_path / "train.jsonl")]) == 0
+    assert cli_main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(tmp_path / "train.jsonl"), "--json"]) == 0
     from hybrid_classifier.config import load_config
 
     catalog = ClassifierCatalog(load_config(cfg))
@@ -119,7 +119,7 @@ def test_dashboard_json_endpoints(served, path: str) -> None:
 
 def test_summary_shows_presets_runs_predictions_and_resources(served) -> None:
     url, cfg, tmp_path = served
-    assert cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(tmp_path / "train.jsonl")]) == 0
+    assert cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(tmp_path / "train.jsonl"), "--json"]) == 0
     assert _post(url + "/classify", {"classifier_id": "demo", "items": [{"id": "q", "text": "http api json"}]}) == 200
     summary = json.loads(_get(url + "/api/dashboard/summary")[2])
     demo = next(c for c in summary["classifiers"] if c["classifier"] == "demo")
@@ -139,7 +139,7 @@ def test_summary_shows_presets_runs_predictions_and_resources(served) -> None:
 def test_runs_lists_search_best_recipe_and_active_marker(served) -> None:
     url, cfg, tmp_path = served
     rc = cli_main(
-        ["search", "--config", str(cfg), "--classifier", "demo", "--input", str(tmp_path / "train.jsonl"), "--trials", "2"]
+        ["search", "--config", str(cfg), "--classifier", "demo", "--input", str(tmp_path / "train.jsonl"), "--trials", "2", "--json"]
     )
     assert rc == 0
     runs = json.loads(_get(url + "/api/dashboard/runs")[2])

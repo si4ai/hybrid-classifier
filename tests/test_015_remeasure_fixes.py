@@ -154,7 +154,7 @@ def test_pairwise_daemon_url_matches_local_for_all_input_modes(
     cfg = _pairwise_cfg(tmp_path, task=task)
     pairs = _dump(tmp_path / "pairs.jsonl", _pairs())
     held = _dump(tmp_path / "held.jsonl", _pairs(3))
-    assert cli_main(["train", "--config", str(cfg), "--classifier", "dup_check", "--input", str(pairs)]) == 0
+    assert cli_main(["train", "--config", str(cfg), "--classifier", "dup_check", "--input", str(pairs), "--json"]) == 0
     capsys.readouterr()
 
     catalog = ClassifierCatalog(load_config(cfg))
@@ -167,7 +167,7 @@ def test_pairwise_daemon_url_matches_local_for_all_input_modes(
         }
         for command in ("classify", "predict"):
             for mode, extra in modes.items():
-                base = [command, "--config", str(cfg), "--classifier", "dup_check", *extra, "--no-judge"]
+                base = [command, "--config", str(cfg), "--classifier", "dup_check", *extra, "--no-judge", "--json"]
                 assert cli_main(base) == 0, (command, mode)
                 local = json.loads(capsys.readouterr().out)
                 assert cli_main([*base, "--daemon-url", runner.url]) == 0, (command, mode)
@@ -189,14 +189,14 @@ def test_search_rejects_estimator_and_anomaly_and_fails_when_no_trial_succeeds(
     data = _dump(tmp_path / "train.jsonl", train)
     for task in ("estimator", "anomaly"):
         cfg = _label_cfg(tmp_path, name=task, task=task)
-        rc = cli_main(["search", "--config", str(cfg), "--classifier", task, "--input", str(data), "--trials", "3"])
+        rc = cli_main(["search", "--config", str(cfg), "--classifier", task, "--input", str(data), "--trials", "3", "--json"])
         captured = capsys.readouterr()
         assert rc == 2, task
         err = json.loads(captured.err.strip().splitlines()[-1])
         assert "does not support task" in err["error"]
 
     cfg = _label_cfg(tmp_path)
-    rc = cli_main(["search", "--config", str(cfg), "--classifier", "triage", "--input", str(data), "--trials", "3", "--workers", "2"])
+    rc = cli_main(["search", "--config", str(cfg), "--classifier", "triage", "--input", str(data), "--trials", "3", "--workers", "2", "--json"])
     out = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert out["completed_trials"] > 0
@@ -214,7 +214,7 @@ def test_search_exits_nonzero_when_every_trial_fails(
     train, _ = _label_rows()
     data = _dump(tmp_path / "train.jsonl", train)
     cfg = _label_cfg(tmp_path)
-    rc = cli_main(["search", "--config", str(cfg), "--classifier", "triage", "--input", str(data), "--trials", "2"])
+    rc = cli_main(["search", "--config", str(cfg), "--classifier", "triage", "--input", str(data), "--trials", "2", "--json"])
     captured = capsys.readouterr()
     assert rc == 2
     report = json.loads(captured.out)
@@ -260,12 +260,12 @@ def test_collate_counts_a_repeated_bundle_once(tmp_path: Path) -> None:
 
 
 def _loop(cfg: Path, train: Path, held: Path, *extra: str) -> list[str]:
-    return ["loop", "run", "--config", str(cfg), "--classifier", "triage", "--input", str(train), "--heldout", str(held), *extra]
+    return ["loop", "run", "--config", str(cfg), "--classifier", "triage", "--input", str(train), "--heldout", str(held), *extra, "--json"]
 
 
 def test_unknown_miner_type_fails_config_validation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg = _label_cfg(tmp_path, extra='\n[[classifiers.triage.miners]]\ntype = "no_such_miner"\npath = "x.jsonl"\n')
-    assert cli_main(["validate-config", "--config", str(cfg)]) == 2
+    assert cli_main(["validate-config", "--config", str(cfg), "--json"]) == 2
     err = json.loads(capsys.readouterr().err)
     assert err["valid"] is False and "unknown miner type" in err["error"]
     train, held = _label_rows()
@@ -293,13 +293,13 @@ def test_missing_miner_paths_fail_clearly(tmp_path: Path, capsys: pytest.Capture
     )
     # a configured miner file that does not exist yet mines 0 rows with a warning.
     with pytest.warns(UserWarning, match="does not exist yet"):
-        rc = cli_main(["loop", "run", "--config", str(cfg_missing), "--classifier", "cfgmiss", "--input", str(tr), "--heldout", str(ho)])
+        rc = cli_main(["loop", "run", "--config", str(cfg_missing), "--classifier", "cfgmiss", "--input", str(tr), "--heldout", str(ho), "--json"])
     out = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert out["split"]["mined_items"] == 0
 
     cfg_nopath = _label_cfg(tmp_path, name="nopath", extra='\n[[classifiers.nopath.miners]]\ntype = "hard_negative"\n')
-    rc = cli_main(["loop", "run", "--config", str(cfg_nopath), "--classifier", "nopath", "--input", str(tr), "--heldout", str(ho)])
+    rc = cli_main(["loop", "run", "--config", str(cfg_nopath), "--classifier", "nopath", "--input", str(tr), "--heldout", str(ho), "--json"])
     assert rc == 2
     assert "requires a path" in capsys.readouterr().err
 
@@ -342,12 +342,12 @@ def test_miner_log_feeds_estimator_loop(tmp_path: Path, capsys: pytest.CaptureFi
     for i, row in enumerate(rows[40:44]):
         mined.append({"id": f"mined-est-{i}", "text": row["text"] + f" mined {i}", "cost": row["cost"], "metadata": row.get("metadata", {}), "group": f"g-mined-est-{i}"})
     log = _dump(tmp_path / "est-log.jsonl", mined)
-    rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "job_cost", "--input", str(data), "--miner-log", str(log)])
+    rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "job_cost", "--input", str(data), "--miner-log", str(log), "--json"])
     out = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert out["split"]["mined_items"] == 4
 
-    rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "job_cost", "--input", str(data), "--miner-log", str(tmp_path / "nope.jsonl")])
+    rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "job_cost", "--input", str(data), "--miner-log", str(tmp_path / "nope.jsonl"), "--json"])
     assert rc == 2
     assert "does not exist" in capsys.readouterr().err
 
@@ -361,7 +361,7 @@ def test_left_right_rejected_on_non_pairwise(
     train, _ = _label_rows()
     data = _dump(tmp_path / "train.jsonl", train)
     cfg = _label_cfg(tmp_path)
-    assert cli_main(["train", "--config", str(cfg), "--classifier", "triage", "--input", str(data)]) == 0
+    assert cli_main(["train", "--config", str(cfg), "--classifier", "triage", "--input", str(data), "--json"]) == 0
     capsys.readouterr()
     for command in ("classify", "predict"):
         rc = cli_main([command, "--config", str(cfg), "--classifier", "triage", "--left", "http api rest", "--right", "endpoint", "--no-judge"])

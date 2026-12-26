@@ -10,6 +10,7 @@ import sys
 from typing import Any, Sequence
 
 from hybrid_classifier import __version__
+from hybrid_classifier.cli import output as cli_output
 from hybrid_classifier.cli import usage as cli_usage
 from hybrid_classifier.cli.usage import SelfDescribingParser, apply_guides, emit_error
 from hybrid_classifier.config.loader import load_config
@@ -82,7 +83,7 @@ def _cmd_validate_config(args: argparse.Namespace) -> int:
         "max_workers": cfg.runtime.max_workers,
         "config_hash": canonical_config_hash(cfg.to_canonical_dict()),
     }
-    print(json.dumps(payload, indent=2, sort_keys=True))
+    cli_output.emit(payload, args)
     return 0
 
 
@@ -90,7 +91,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     catalog = ClassifierCatalog(cfg)
     rows = [asdict(info) for info in catalog.list()]
-    print(json.dumps(rows, indent=2, sort_keys=True))
+    cli_output.emit(rows, args)
     return 0
 
 
@@ -215,17 +216,14 @@ def _cmd_train_inner(args: argparse.Namespace) -> int:
             source="train",
             n_samples=len(items),
         )
-        print(
-            json.dumps(
-                {
-                    "task": strategy.name,
-                    "classifier": args.classifier,
-                    "version": version,
-                    "train_items": len(items),
-                },
-                indent=2,
-                sort_keys=True,
-            )
+        cli_output.emit(
+            {
+                "task": strategy.name,
+                "classifier": args.classifier,
+                "version": version,
+                "train_items": len(items),
+            },
+            args,
         )
         return 0
     items, gold = _load_jsonl_items(args.input)
@@ -245,16 +243,13 @@ def _cmd_train_inner(args: argparse.Namespace) -> int:
         n_samples=len(items),
         train_f1=_train_micro_f1(catalog, args.classifier, items, gold),
     )
-    print(
-        json.dumps(
-            {
-                "classifier": args.classifier,
-                "version": version,
-                "train_items": len(items),
-            },
-            indent=2,
-            sort_keys=True,
-        )
+    cli_output.emit(
+        {
+            "classifier": args.classifier,
+            "version": version,
+            "train_items": len(items),
+        },
+        args,
     )
     return 0
 
@@ -453,7 +448,7 @@ def _cmd_predict(args: argparse.Namespace) -> int:
             # coarse/fine stage details (cascade), anomaly score, binary score,
             # top-1 and margin (multiclass), estimator fields.
             out_task = [registry.task_of_prediction(p).prediction_to_dict(p) for p in preds]
-            print(json.dumps(out_task, indent=2, sort_keys=True))
+            cli_output.emit(out_task, args)
             if is_strict_protocol() and catalog.violations.total() > 0:
                 return 2
             return 0
@@ -470,7 +465,7 @@ def _cmd_predict(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     out = _prediction_rows(preds)
-    print(json.dumps(out, indent=2, sort_keys=True))
+    cli_output.emit(out, args)
     if is_strict_protocol() and catalog.violations.total() > 0:
         return 2
     return 0
@@ -512,7 +507,7 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
         emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 1
     if preds and isinstance(preds[0], dict):
-        print(json.dumps(preds, indent=2, sort_keys=True))
+        cli_output.emit(preds, args)
         return 0
     if preds:
         from hybrid_classifier.tasks import default_registry
@@ -520,9 +515,9 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
         registry = default_registry()
         if registry.task_of_prediction(preds[0]).name != "classifier":
             out_task = [registry.task_of_prediction(p).prediction_to_dict(p) for p in preds]
-            print(json.dumps(out_task, indent=2, sort_keys=True))
+            cli_output.emit(out_task, args)
             return 0
-    print(json.dumps(_prediction_rows(preds), indent=2, sort_keys=True))
+    cli_output.emit(_prediction_rows(preds), args)
     return 0
 
 
@@ -551,16 +546,13 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         return 2
     server.service.start()
     host, port = server.server_address[:2]
-    print(
-        json.dumps(
-            {
-                "serving": True,
-                "url": f"http://{host}:{port}",
-                "warm": [info.name for info in catalog.list() if info.loaded],
-            },
-            sort_keys=True,
-        ),
-        flush=True,
+    cli_output.emit(
+        {
+            "serving": True,
+            "url": f"http://{host}:{port}",
+            "warm": [info.name for info in catalog.list() if info.loaded],
+        },
+        args,
     )
     try:
         server.serve_forever()
@@ -668,7 +660,7 @@ def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
             return 2
         _note_loop_journal(args, est_result)
         _record_loop_learning(cfg, args.classifier, est_result)
-        print(json.dumps(est_result.to_dict(), indent=2, sort_keys=True))
+        cli_output.emit(est_result.to_dict(), args)
         return 0
     pipeline = loop
     try:
@@ -681,7 +673,7 @@ def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
         return 2
     _note_loop_journal(args, result)
     _record_loop_learning(cfg, args.classifier, result)
-    print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    cli_output.emit(result.to_dict(), args)
     if is_strict_protocol() and result.protocol_violations:
         return 2
     return 0
@@ -702,12 +694,9 @@ def _cmd_loop_rollback(args: argparse.Namespace) -> int:
     except (RuntimeError, ValueError, FileNotFoundError, ManifestHashMismatchError) as exc:
         emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
-    print(
-        json.dumps(
-            {"classifier": args.classifier, "current_version": target, "decision": "rollback"},
-            indent=2,
-            sort_keys=True,
-        )
+    cli_output.emit(
+        {"classifier": args.classifier, "current_version": target, "decision": "rollback"},
+        args,
     )
     return 0
 
@@ -728,7 +717,7 @@ def _cmd_budget_status(args: argparse.Namespace) -> int:
     )
     payload = bsum.to_dict()
     payload["envelope"] = envelope.to_dict()
-    print(json.dumps(payload, indent=2, sort_keys=True))
+    cli_output.emit(payload, args)
     if is_strict_protocol() and (bsum.protocol_violations or not bsum.cap_check_ok):
         return 2
     return 0
@@ -740,30 +729,26 @@ def _cmd_collate(args: argparse.Namespace) -> int:
     except (CorruptAuditLineError, FileNotFoundError) as exc:
         emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
-    fmt = getattr(args, "format", "json") or "json"
-    if fmt == "markdown":
+    fmt = getattr(args, "resolved_output_format", cli_output.MD)
+    markdown: str | None = None
+    if fmt != cli_output.JSON:
         from hybrid_classifier.search.complementarity import format_collate_markdown
 
-        serialized = format_collate_markdown(merged)
-    else:
-        serialized = json.dumps(merged, indent=2, sort_keys=True) + "\n"
+        markdown = format_collate_markdown(merged)
     if args.output:
-        atomic_write_text(args.output, serialized)
-        print(
-            json.dumps(
-                {
-                    "output": args.output,
-                    "format": fmt,
-                    "bundle_count": merged["bundle_count"],
-                    "record_count": merged["record_count"],
-                    "environments": merged["environments"],
-                },
-                indent=2,
-                sort_keys=True,
-            )
+        atomic_write_text(args.output, cli_output.render(merged, args, markdown=markdown))
+        cli_output.emit(
+            {
+                "output": args.output,
+                "format": "markdown" if fmt != cli_output.JSON else "json",
+                "bundle_count": merged["bundle_count"],
+                "record_count": merged["record_count"],
+                "environments": merged["environments"],
+            },
+            args,
         )
     else:
-        print(serialized, end="")
+        cli_output.emit(merged, args, markdown=markdown)
     if is_strict_protocol() and merged["protocol_violations"]:
         return 2
     return 0
@@ -786,13 +771,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         except (RuntimeError, ValueError, KeyError) as exc:
             emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
             return 2
-        print(
-            json.dumps(
-                {pname: m.to_dict() for pname, m in est_metrics.items()},
-                indent=2,
-                sort_keys=True,
-            )
-        )
+        cli_output.emit({pname: m.to_dict() for pname, m in est_metrics.items()}, args)
         return 0
     items, gold = _load_jsonl_items(args.input)
     metrics = catalog.evaluate(args.classifier, items, gold, profiles=profiles)
@@ -818,7 +797,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
             )
             ea_by_profile[pname] = ea.to_dict()
         payload["error_analysis"] = ea_by_profile
-    print(json.dumps(payload, indent=2, sort_keys=True))
+    cli_output.emit(payload, args)
     return 0
 
 
@@ -831,7 +810,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
 def _cmd_monitor(args: argparse.Namespace) -> int:
     monitor = SystemResourceMonitor(probe_gpu=not args.no_gpu)
     snap = monitor.snapshot(stage=args.stage, classifier=args.classifier)
-    print(json.dumps(asdict(snap), indent=2, sort_keys=True))
+    cli_output.emit(asdict(snap), args)
     return 0
 
 
@@ -946,7 +925,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--config", required=True, help="Path to TOML config.")
     p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1).")
     p_serve.add_argument("--port", type=int, default=8765, help="Bind port (default 8765; 0 = ephemeral).")
-    p_serve.set_defaults(func=_cmd_serve)
+    p_serve.set_defaults(func=_cmd_serve, default_output_format=cli_output.JSON)
 
     p_loop = sub.add_parser("loop", help="Self-improvement loop commands.")
     loop_sub = p_loop.add_subparsers(dest="loop_command", required=True)
@@ -1049,9 +1028,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument("--output", default=None, help="Optional output path (atomic write).")
     p_col.add_argument(
         "--format",
-        default="json",
-        choices=["json", "markdown"],
-        help="output format (default json; markdown renders leaderboard, complementarity, and top misses).",
+        default=argparse.SUPPRESS,
+        choices=["json", "markdown", "md"],
+        help="output format (default md; md and markdown render leaderboard, complementarity, and top misses; json is compact one-line JSON).",
     )
     p_col.set_defaults(func=_cmd_collate)
 
@@ -1068,6 +1047,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Run the MCP stdio server (JSON-RPC 2.0) exposing hc tools to agents.",
     )
     p_mcp.set_defaults(func=_cmd_mcp)
+    cli_output.add_format_flags_everywhere(parser)
     apply_guides(parser)
 
     return parser
@@ -1077,6 +1057,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     cli_usage.CURRENT_ARGV[:] = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        args.resolved_output_format = cli_output.resolve_output_format(args, cli_usage.CURRENT_ARGV)
+    except cli_output.OutputFormatError as exc:
+        emit_error({"error": str(exc), "kind": "usage"}, cli_usage.CURRENT_ARGV)
+        return 2
     try:
         return int(args.func(args))
     except ValueError as exc:
