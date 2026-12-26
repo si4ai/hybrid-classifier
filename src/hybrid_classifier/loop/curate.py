@@ -121,17 +121,38 @@ def load_rows_jsonl(path: str | Path) -> list[LabeledRow]:
     return rows_from_records(records)
 
 
+def content_fingerprint(row: LabeledRow) -> str:
+    """Return the content key used for deduplication and held-out leak checks.
+
+    Rows with text are keyed by their text content hash, unchanged from before.
+    Rows whose text is empty or whitespace (for example signal-only datasets with
+    include_text = false) would otherwise all share sha256("") and collapse into one
+    duplicate or report a false held-out leak. Those rows are keyed by their id (the
+    id overlap check already rejects a repeated id), then by group, then by their
+    canonicalized metadata when both id and group are absent.
+    """
+
+    if row.item.text.strip():
+        return "text:" + row.item.content_sha
+    if row.item.id:
+        return "id:" + row.item.id
+    if row.group:
+        return "group:" + row.group
+    canon = json.dumps(row.item.metadata, sort_keys=True, separators=(",", ":"), default=str)
+    return "meta:" + hashlib.sha256(canon.encode("utf-8")).hexdigest()
+
+
 def find_leaks(
     train: Sequence[LabeledRow], heldout: Sequence[LabeledRow]
 ) -> dict[str, list[str]]:
     """Return overlapping ids, content hashes, and groups between the two splits."""
 
     train_ids = {r.item.id for r in train}
-    train_shas = {r.item.content_sha for r in train}
+    train_shas = {content_fingerprint(r) for r in train}
     train_groups = {r.group for r in train if r.group}
     return {
         "ids": sorted(train_ids & {r.item.id for r in heldout}),
-        "content_shas": sorted(train_shas & {r.item.content_sha for r in heldout}),
+        "content_shas": sorted(train_shas & {content_fingerprint(r) for r in heldout}),
         "groups": sorted(train_groups & {r.group for r in heldout if r.group}),
     }
 
@@ -150,10 +171,11 @@ def dedupe(rows: Sequence[LabeledRow]) -> tuple[list[LabeledRow], int]:
     seen_shas: set[str] = set()
     out: list[LabeledRow] = []
     for row in rows:
-        if row.item.id in seen_ids or row.item.content_sha in seen_shas:
+        key = content_fingerprint(row)
+        if row.item.id in seen_ids or key in seen_shas:
             continue
         seen_ids.add(row.item.id)
-        seen_shas.add(row.item.content_sha)
+        seen_shas.add(key)
         out.append(row)
     return out, len(rows) - len(out)
 
@@ -368,13 +390,13 @@ def merge_mined_rows(
     if heldout_rows is not None:
         for row in heldout_rows:
             heldout_ids.add(row.item.id)
-            heldout_shas.add(row.item.content_sha)
+            heldout_shas.add(content_fingerprint(row))
             if row.group:
                 heldout_groups.add(row.group)
 
     merged = list(base_rows)
     seen_ids = {r.item.id for r in merged}
-    seen_shas = {r.item.content_sha for r in merged}
+    seen_shas = {content_fingerprint(r) for r in merged}
     added = 0
     skipped_heldout = 0
 
@@ -385,15 +407,16 @@ def merge_mined_rows(
         if heldout_rows is not None:
             if (
                 row.item.id in heldout_ids
-                or row.item.content_sha in heldout_shas
+                or content_fingerprint(row) in heldout_shas
                 or (row.group and row.group in heldout_groups)
             ):
                 skipped_heldout += 1
                 continue
-        if row.item.id in seen_ids or row.item.content_sha in seen_shas:
+        key = content_fingerprint(row)
+        if row.item.id in seen_ids or key in seen_shas:
             continue
         seen_ids.add(row.item.id)
-        seen_shas.add(row.item.content_sha)
+        seen_shas.add(key)
         merged.append(row)
         added += 1
 
