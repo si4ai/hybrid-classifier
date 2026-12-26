@@ -115,7 +115,7 @@ def test_tools_list_names_and_schemas() -> None:
         assert tool["inputSchema"]["additionalProperties"] is False
     by_name = {t["name"]: t for t in tools}
     assert by_name["hc_classify"]["inputSchema"]["required"] == ["config", "classifier"]
-    assert by_name["hc_search"]["inputSchema"]["properties"]["strategy"]["enum"] == ["monte_carlo", "halving"]
+    assert by_name["hc_search"]["inputSchema"]["properties"]["strategy"]["enum"] == ["monte_carlo", "halving", "grid", "hyperband", "bayesian", "evolutionary", "bandit", "local_search"]
     assert by_name["hc_collate"]["inputSchema"]["required"] == ["inputs"]
 
 
@@ -208,7 +208,7 @@ def test_missing_tool_name_is_invalid_params() -> None:
         ("hc_classify", {"config": CONFIG}, "classifier"),
         ("hc_classify", {"config": CONFIG, "classifier": "rco_concepts"}, "needs 'text'"),
         ("hc_classify", {"config": CONFIG, "classifier": "rco_concepts", "text": "x", "txt": "y"}, "unknown argument"),
-        ("hc_search", {"config": CONFIG, "classifier": "rco_concepts", "input": LABELED, "strategy": "grid"}, "monte_carlo"),
+        ("hc_search", {"config": CONFIG, "classifier": "rco_concepts", "input": LABELED, "strategy": "no_such_strategy"}, "monte_carlo"),
         ("hc_loop", {"config": CONFIG, "classifier": "rco_concepts", "input": LABELED, "trainer": "svm"}, "prototype"),
         ("hc_collate", {"inputs": []}, "inputs"),
     ],

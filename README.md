@@ -115,7 +115,7 @@ flowchart TB
 | hierarchical / cascade head | `task = "cascade"` (alias `hierarchical`), coarse-to-fine stages | `labels = ["sports/soccer", "sports/tennis", "tech/phones"]` (coarse/fine paths) | live | selective hybrid fit: escalate mainly at the top routing gate |
 | anomaly / outlier detector | `task = "anomaly"` (aliases `outlier`, `novelty`), centroid anomaly score | train on normal rows (`labels = []`); flag rows far from the normal centroid | live | usually local-only: `judge.mode = "off"` or rare outlier review; pure statistical signals rarely gain from LLM latency |
 | pairwise similarity | `task = "pairwise"` (aliases `similarity`, `pair`), one positive label | `left` and `right` fields, or `left || right` text | live | strong hybrid fit: borderline pair scores benefit from LLM judgment |
-| parallel search engine | `hc search` (monte carlo or successive halving) and cross-env `hc collate` | `--out-bundle` trial telemetry, then `hc collate` | live | not a task recipe: ranks recipe trials |
+| parallel search engine | `hc search` (8 strategies: `monte_carlo`, `halving`, `grid`, `hyperband`, `bayesian`, `evolutionary`, `bandit`, `local_search`) and cross-env `hc collate` | `--out-bundle` trial telemetry, then `hc collate` | live | not a task recipe: ranks recipe trials |
 | dashboard | `hc serve` live operations dashboard | `GET /dashboard`, `GET /api/dashboard/summary`, `GET /api/dashboard/runs`, `GET /api/dashboard/resources` | live (0.2.0) | read-only view of runs, presets, predictions, and resources |
 
 ## Key capabilities (Phase 1)
@@ -326,7 +326,9 @@ Docker and MCP are added in 0.2.0 (see "Docker images and MCP server (0.2.0)").
   exit 2 and a JSON error. A relative configured miner path resolves against the config file
   directory. `--miner-log` also feeds estimator loops, where mined rows are kept
   when they carry the numeric target.
-- **Parallel search (`hc search`) and cross-env `hc collate`:** `monte_carlo` or `halving`
+- **Parallel search (`hc search`) and cross-env `hc collate`:** one of 8 strategies
+  (`monte_carlo`, `halving`, `grid`, `hyperband`, `bayesian`, `evolutionary`, `bandit`,
+  `local_search`; see `hc search --help` for a one-line guide to each)
   runs recipe trials in parallel (worker count capped by `runtime.max_workers`), reports
   bootstrap confidence intervals, a pareto frontier, and a challenger-versus-incumbent
   decision. `--out-bundle` writes an env-stamped trial bundle; `hc collate` merges bundles

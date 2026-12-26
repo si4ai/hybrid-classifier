@@ -412,12 +412,27 @@ class SearchStrategyRegistry:
 def default_search_registry() -> SearchStrategyRegistry:
     """build a registry pre-populated with builtin search strategies."""
 
+    from hybrid_classifier.search.bandit import BanditStrategy
+    from hybrid_classifier.search.bayesian import BayesianStrategy
+    from hybrid_classifier.search.evolutionary import EvolutionaryStrategy
+    from hybrid_classifier.search.grid import GridStrategy
     from hybrid_classifier.search.halving import SuccessiveHalvingStrategy
+    from hybrid_classifier.search.hyperband import HyperbandStrategy
+    from hybrid_classifier.search.local_search import LocalSearchStrategy
     from hybrid_classifier.search.monte_carlo import MonteCarloStrategy
 
     reg = SearchStrategyRegistry()
-    reg.register(MonteCarloStrategy())
-    reg.register(SuccessiveHalvingStrategy())
+    for strategy in (
+        MonteCarloStrategy(),
+        SuccessiveHalvingStrategy(),
+        GridStrategy(),
+        HyperbandStrategy(),
+        BayesianStrategy(),
+        EvolutionaryStrategy(),
+        BanditStrategy(),
+        LocalSearchStrategy(),
+    ):
+        reg.register(strategy)
     return reg
 
 

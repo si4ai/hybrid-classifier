@@ -96,7 +96,16 @@ def test_invalid_choice_lists_choices(capsys: pytest.CaptureFixture[str]) -> Non
         cli_main(["search", "--strategy", "nope"])
     assert exc.value.code == 2
     err = _err(capsys)
-    assert err["valid_options"] == ["monte_carlo", "halving"]
+    assert err["valid_options"] == [
+        "monte_carlo",
+        "halving",
+        "grid",
+        "hyperband",
+        "bayesian",
+        "evolutionary",
+        "bandit",
+        "local_search",
+    ]
     assert err["argument"] == "--strategy"
 
 
