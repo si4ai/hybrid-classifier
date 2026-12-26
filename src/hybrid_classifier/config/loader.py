@@ -141,6 +141,7 @@ def _parse_classifier(
                     )
 
     enc_raw = table.get("encoder", {})
+    lora_targets_raw = enc_raw.get("lora_target_modules", ("query", "value"))
     encoder = EncoderConfig(
         type=str(enc_raw.get("type", "hash_projection")),
         encoder_id=str(enc_raw.get("encoder_id", "hash-proj-v1")),
@@ -149,6 +150,21 @@ def _parse_classifier(
         dtype=str(enc_raw.get("dtype", "float32")),
         dims=int(enc_raw.get("dims", 128)),
         model_name=str(enc_raw.get("model_name", "")),
+        strategy=str(enc_raw.get("strategy", "projection_finetune")),
+        base_encoder=str(enc_raw.get("base_encoder", "hash_projection")),
+        input_dims=int(enc_raw.get("input_dims", 256)),
+        epochs=int(enc_raw.get("epochs", 15)),
+        learning_rate=float(enc_raw.get("learning_rate", 0.05)),
+        l2=float(enc_raw.get("l2", 0.001)),
+        margin=float(enc_raw.get("margin", 0.25)),
+        pairs_per_example=int(enc_raw.get("pairs_per_example", 4)),
+        lora_r=int(enc_raw.get("lora_r", 8)),
+        lora_alpha=int(enc_raw.get("lora_alpha", 16)),
+        lora_dropout=float(enc_raw.get("lora_dropout", 0.05)),
+        lora_target_modules=tuple(str(m) for m in lora_targets_raw),
+        batch_size=int(enc_raw.get("batch_size", 16)),
+        seed=int(enc_raw.get("seed", 0)),
+        checkpoint_dir=str(enc_raw.get("checkpoint_dir", "")),
     )
 
     feat_raw = table.get("features", {})

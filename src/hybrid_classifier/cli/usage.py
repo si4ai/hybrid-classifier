@@ -232,6 +232,29 @@ GUIDES: dict[str, CommandGuide] = {
         ),
         precedence=SEARCH_PRECEDENCE,
     ),
+    "hc augment": CommandGuide(
+        example=(
+            f"{_cfg('augment')} --classifier rco_concepts "
+            "--confusion-pair auth:session --dry-run"
+        ),
+        examples=(
+            f"{_cfg('augment')} --classifier rco_concepts "
+            "--confusion-pair auth:session --dry-run",
+            f"{_cfg('augment')} --classifier rco_concepts "
+            f"--weak-class auth --train {LABELED_EXAMPLE} --kind hard_negative "
+            "--kind boundary --count 3 --output synthetic.train.jsonl --dry-run",
+        ),
+        defaults=(
+            "--kind defaults to hard_negative (choices: hard_negative, paraphrase, boundary).",
+            "--count defaults to 3 examples per target and kind.",
+            "--seed defaults to 0.",
+            "--dry-run is off unless given (live mode uses the classifier [judge] endpoint and model).",
+        ),
+        notes=(
+            "every generated row is tagged source=synthetic_hard_negative, verified=false, "
+            "and split_policy=train_only; synthetic rows are rejected from eval/test splits.",
+        ),
+    ),
 }
 
 
