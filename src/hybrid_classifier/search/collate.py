@@ -9,6 +9,7 @@ from hybrid_classifier.search.protocol import (
     ObjectiveSpec,
     TrialResult,
 )
+from hybrid_classifier.search.complementarity import analyze_complementarity
 from hybrid_classifier.search.stats import evaluate_promotion, select_pareto_frontier
 
 
@@ -137,7 +138,25 @@ def collate_search_bundles(
             margin=active_margin,
         ).to_dict()
 
-    return {
+    complementarity = analyze_complementarity(eval_pool)
+    test_evaluations: list[dict[str, Any]] = []
+    error_analysis: dict[str, Any] | None = None
+    for bundle in bundles:
+        summary = bundle.get("summary", {})
+        if not isinstance(summary, Mapping):
+            continue
+        if isinstance(summary.get("test_evaluation"), Mapping):
+            test_evaluations.append(
+                {
+                    "env_id": str(summary.get("env_id", bundle.get("envelope", {}).get("env_id", "env-default"))),
+                    "strategy": summary.get("strategy"),
+                    "test_evaluation": dict(summary["test_evaluation"]),
+                }
+            )
+        if error_analysis is None and isinstance(summary.get("error_analysis"), Mapping):
+            error_analysis = dict(summary["error_analysis"])
+
+    out: dict[str, Any] = {
         "total_search_trials": len(trials),
         "ranked_trials": len(ranked_points),
         "frontier_count": len(frontier_points),
@@ -146,4 +165,10 @@ def collate_search_bundles(
         "pareto_frontier": [p.to_dict() for p in frontier_points],
         "leaderboard": leaderboard,
         "best_challenger": best_challenger_decision,
+        "complementarity": complementarity,
     }
+    if test_evaluations:
+        out["test_evaluations"] = test_evaluations
+    if error_analysis is not None:
+        out["error_analysis"] = error_analysis
+    return out

@@ -614,6 +614,12 @@ def _build_loop_or_report(build_loop: Any, catalog: ClassifierCatalog, args: arg
             "heldout_fraction": args.heldout_fraction,
             "seed": args.seed,
         }
+        task_name = _strategy_for(catalog, args.classifier).name
+        if task_name in ("classifier", "binary"):
+            options["val_fraction"] = float(getattr(args, "val_fraction", 0.0) or 0.0)
+            if getattr(args, "calibration", None) is not None:
+                options["calibration_method"] = args.calibration
+            options["top_misses"] = int(getattr(args, "top_misses", 0) or 0)
     elif getattr(args, "loop_command", None) == "run":
         options = {"heldout_fraction": args.heldout_fraction, "seed": args.seed}
     try:
@@ -646,6 +652,7 @@ def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
     catalog = ClassifierCatalog(cfg)
     rows = load_rows_jsonl(args.input)
     heldout = load_rows_jsonl(args.heldout) if args.heldout else None
+    val_rows = load_rows_jsonl(args.val) if getattr(args, "val", None) else None
     from hybrid_classifier.loop.pipeline import build_loop
 
     try:
@@ -665,7 +672,10 @@ def _cmd_loop_run_inner(args: argparse.Namespace) -> int:
         return 0
     pipeline = loop
     try:
-        result = pipeline.run(rows, heldout)
+        if val_rows is not None:
+            result = pipeline.run(rows, heldout, val_rows)
+        else:
+            result = pipeline.run(rows, heldout)
     except (ValueError, StaleBaselineError, ManifestHashMismatchError) as exc:
         emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
@@ -730,13 +740,20 @@ def _cmd_collate(args: argparse.Namespace) -> int:
     except (CorruptAuditLineError, FileNotFoundError) as exc:
         emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
         return 2
-    serialized = json.dumps(merged, indent=2, sort_keys=True) + "\n"
+    fmt = getattr(args, "format", "json") or "json"
+    if fmt == "markdown":
+        from hybrid_classifier.search.complementarity import format_collate_markdown
+
+        serialized = format_collate_markdown(merged)
+    else:
+        serialized = json.dumps(merged, indent=2, sort_keys=True) + "\n"
     if args.output:
         atomic_write_text(args.output, serialized)
         print(
             json.dumps(
                 {
                     "output": args.output,
+                    "format": fmt,
                     "bundle_count": merged["bundle_count"],
                     "record_count": merged["record_count"],
                     "environments": merged["environments"],
@@ -779,13 +796,29 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         return 0
     items, gold = _load_jsonl_items(args.input)
     metrics = catalog.evaluate(args.classifier, items, gold, profiles=profiles)
-    print(
-        json.dumps(
-            {pname: asdict(m) for pname, m in metrics.items()},
-            indent=2,
-            sort_keys=True,
-        )
-    )
+    payload: dict[str, Any] = {pname: asdict(m) for pname, m in metrics.items()}
+    top_misses = int(getattr(args, "top_misses", 0) or 0)
+    if top_misses > 0:
+        from hybrid_classifier.loop.error_analysis import collect_top_misses
+
+        spec = cfg.classifiers[args.classifier]
+        active = profiles or (spec.default_profile,)
+        preds = catalog.predict(args.classifier, items, profiles=active, allow_judge=False)
+        ea_by_profile: dict[str, Any] = {}
+        for pname in active:
+            ea = collect_top_misses(
+                items,
+                preds,
+                gold,
+                profile_name=pname,
+                operating_profile=spec.profiles.get(pname),
+                split="eval",
+                top_k=top_misses,
+                include_text=bool(spec.features.include_text),
+            )
+            ea_by_profile[pname] = ea.to_dict()
+        payload["error_analysis"] = ea_by_profile
+    print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
 
 
@@ -892,6 +925,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Profile name (repeatable).",
     )
+    p_eval.add_argument(
+        "--top-misses",
+        type=int,
+        default=0,
+        help="optional top-k worst false positives and false negatives to dump per profile (default 0).",
+    )
     p_eval.set_defaults(func=_cmd_eval)
 
     p_mon = sub.add_parser("monitor", help="Print a system resource snapshot and bottleneck.")
@@ -917,8 +956,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--config", required=True, help="Path to TOML config.")
     p_run.add_argument("--classifier", required=True, help="Named classifier.")
     p_run.add_argument("--input", required=True, help="Labeled JSONL (train pool, or all rows).")
+    from hybrid_classifier.calibration import CALIBRATION_METHODS
+
     p_run.add_argument(
-        "--heldout", default=None, help="Optional explicit held-out JSONL (must be disjoint)."
+        "--val",
+        default=None,
+        help="optional explicit validation JSONL for calibration and band tuning (keeps --heldout untouched as final test gate).",
+    )
+    p_run.add_argument(
+        "--val-fraction",
+        type=float,
+        default=0.0,
+        help="optional deterministic stratified validation fraction carved from train when --val is not supplied (default 0.0).",
+    )
+    p_run.add_argument(
+        "--heldout", default=None, help="Optional explicit held-out/test JSONL (must be disjoint)."
+    )
+    p_run.add_argument(
+        "--calibration",
+        default=None,
+        choices=list(CALIBRATION_METHODS),
+        help=(
+            "probability calibration fitted on val (never train or test): "
+            "none, temperature, platt, or isotonic."
+        ),
+    )
+    p_run.add_argument(
+        "--top-misses",
+        type=int,
+        default=0,
+        help="optional top-k worst false positives and false negatives to dump on held-out/test (default 0).",
     )
     p_run.add_argument(
         "--trainer",
@@ -979,7 +1046,13 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Input JSONL file, bundle JSON file, or directory (repeatable).",
     )
-    p_col.add_argument("--output", default=None, help="Optional output JSON path (atomic write).")
+    p_col.add_argument("--output", default=None, help="Optional output path (atomic write).")
+    p_col.add_argument(
+        "--format",
+        default="json",
+        choices=["json", "markdown"],
+        help="output format (default json; markdown renders leaderboard, complementarity, and top misses).",
+    )
     p_col.set_defaults(func=_cmd_collate)
 
     from hybrid_classifier.search.cli import register_search_subcommand

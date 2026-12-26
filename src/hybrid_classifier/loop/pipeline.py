@@ -19,6 +19,8 @@ from hybrid_classifier.loop.curate import (
     adapt_rows,
     merge_mined_rows,
 )
+from hybrid_classifier.calibration.protocol import compute_calibration_metrics
+from hybrid_classifier.loop.error_analysis import collect_top_misses
 from hybrid_classifier.loop.evaluate import HeldoutEvaluation, HeldoutEvaluator
 from hybrid_classifier.loop.promote import GateDecision, PromotionGate, PromotionStore
 from hybrid_classifier.loop.train import LinearLogisticTrainer, Trainer
@@ -66,6 +68,8 @@ class LoopResult:
     telemetry: list[dict[str, Any]] = field(default_factory=list)
     envelope: dict[str, Any] = field(default_factory=dict)
     protocol_violations: dict[str, int] = field(default_factory=dict)
+    prob_calibration: dict[str, Any] | None = None
+    error_analysis: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -83,9 +87,12 @@ class LoopPipeline:
         gate: PromotionGate | None = None,
         monitor: ResourceMonitor | None = None,
         heldout_fraction: float = 0.25,
+        val_fraction: float = 0.0,
         seed: int = 0,
         miners: Sequence[Any] | None = None,
         miner_limit: int = 200,
+        calibration_method: str | None = None,
+        top_misses: int = 0,
     ) -> None:
         if classifier not in catalog.config.classifiers:
             raise KeyError(f"Unknown classifier {classifier!r}")
@@ -112,7 +119,14 @@ class LoopPipeline:
         )
         self.gate = gate or default_gate
         self.monitor = monitor or SystemResourceMonitor(probe_gpu=False)
-        self.curate = CurateStage(heldout_fraction=heldout_fraction, seed=seed)
+        self.curate = CurateStage(heldout_fraction=heldout_fraction, val_fraction=val_fraction, seed=seed)
+        self.calibration_method = (
+            str(calibration_method)
+            if calibration_method is not None
+            else str(self.spec.calibration.method)
+        )
+        self.calibration_bins = int(self.spec.calibration.bins)
+        self.top_misses = max(0, int(top_misses))
         self.encoder_key = _make_encoder_key(self.spec.encoder)
         self.store = ArtifactStore(catalog.config.runtime.artifact_dir, classifier)
         self.lock = ClassifierLock(catalog.config.runtime.state_dir, classifier)
@@ -191,6 +205,7 @@ class LoopPipeline:
         self,
         rows: Sequence[LabeledRow],
         heldout_rows: Sequence[LabeledRow] | None = None,
+        val_rows: Sequence[LabeledRow] | None = None,
     ) -> LoopResult:
         run_id = uuid.uuid4().hex[:12]
         self._telemetry = []
@@ -228,13 +243,14 @@ class LoopPipeline:
             effective_rows, mined_added, mined_skipped_heldout = merge_mined_rows(
                 rows, collected, heldout_rows=heldout_rows
             )
-        split: CuratedSplit = self.curate.run(self.classifier, effective_rows, heldout_rows)
+        split: CuratedSplit = self.curate.run(self.classifier, effective_rows, heldout_rows, val_rows)
         self._record("curate", t0)
 
         # Apply the configured feature adapter after splitting so train,
         # calibrate, and held-out evaluation encode the same text hc predict serves.
         adapter = self._feature_adapter()
         train_rows = adapt_rows(adapter, split.train)
+        val_rows_adapted = adapt_rows(adapter, split.val) if split.has_val else []
         heldout_rows_raw = list(split.heldout)
 
         # Stage 2: train on the train split only.
@@ -259,8 +275,16 @@ class LoopPipeline:
             labels=self.spec.labels,
             n_folds=5,
             seed=self.curate.seed,
+            calibration_method=self.calibration_method,
+            calibration_bins=self.calibration_bins,
         )
-        tuned, calibration = calibrator.run(head, self.spec.profiles, train_rows)
+        tuned, calibration = calibrator.run(
+            head,
+            self.spec.profiles,
+            train_rows,
+            val_rows=val_rows_adapted or None,
+        )
+        prob_calibrator = calibrator.last_prob_calibrator
         self._record("calibrate", t0)
 
         # Stage 4: held-out evaluation of candidate and incumbent.
@@ -274,8 +298,56 @@ class LoopPipeline:
             feature_adapter=adapter,
         )
         candidate_eval = evaluator.evaluate(
-            head, tuned, heldout_rows_raw, profile_names, model="candidate"
+            head,
+            tuned,
+            heldout_rows_raw,
+            profile_names,
+            model="candidate",
+            calibrator=prob_calibrator,
         )
+        cand_preds = evaluator.predict(
+            head,
+            tuned,
+            heldout_rows_raw,
+            profile_names,
+            calibrator=prob_calibrator,
+        )
+        raw_preds = evaluator.predict(
+            head,
+            tuned,
+            heldout_rows_raw,
+            profile_names,
+            calibrator=None,
+        )
+        heldout_gold = [list(r.labels) for r in heldout_rows_raw]
+        test_cal_metrics = compute_calibration_metrics(
+            [p.scores for p in cand_preds],
+            heldout_gold,
+            method=prob_calibrator.name,
+            raw_scores=[p.scores for p in raw_preds],
+            n_bins=self.calibration_bins,
+        )
+        prob_calibration_summary: dict[str, Any] = {
+            "method": prob_calibrator.name,
+            "fit_split": "val" if split.has_val else ("train_oof" if prob_calibrator.name != "none" else "none"),
+            "params": prob_calibrator.to_dict(),
+            "heldout": test_cal_metrics.to_dict(),
+        }
+        if calibrator.last_calibration_metrics is not None:
+            prob_calibration_summary["fit_metrics"] = calibrator.last_calibration_metrics.to_dict()
+        error_analysis_dict: dict[str, Any] | None = None
+        if self.top_misses > 0:
+            ea = collect_top_misses(
+                heldout_rows_raw,
+                cand_preds,
+                heldout_gold,
+                profile_name=gate_profile,
+                operating_profile=tuned.get(gate_profile),
+                split="test" if split.has_val else "heldout",
+                top_k=self.top_misses,
+                include_text=bool(self.spec.features.include_text),
+            )
+            error_analysis_dict = ea.to_dict()
         inc_version, inc_head, inc_profiles = self._incumbent()
         incumbent_eval: HeldoutEvaluation | None = None
         if inc_head is not None and inc_profiles is not None:
@@ -326,7 +398,9 @@ class LoopPipeline:
             trainer=self.trainer.name,
             split={
                 "method": split.split_method,
+                "val_split_method": split.val_split_method,
                 "train_items": len(split.train),
+                "val_items": len(split.val),
                 "heldout_items": len(split.heldout),
                 "dropped_duplicates": split.dropped_duplicates,
                 "mined_items": mined_added,
@@ -340,6 +414,8 @@ class LoopPipeline:
             telemetry=[t.to_dict() for t in self._telemetry],
             envelope=envelope.to_dict(),
             protocol_violations=self.promotions.violations.snapshot(),
+            prob_calibration=prob_calibration_summary,
+            error_analysis=error_analysis_dict,
         )
         self._audit(result)
         return result

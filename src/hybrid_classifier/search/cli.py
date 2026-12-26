@@ -7,6 +7,7 @@ import json
 import sys
 from typing import Any
 
+from hybrid_classifier.calibration import CALIBRATION_METHODS
 from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.loop.curate import CurateStage, load_rows_jsonl
 from hybrid_classifier.search.protocol import default_search_registry
@@ -92,10 +93,12 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
 
         rows = load_rows_jsonl(args.input)
         heldout = load_rows_jsonl(args.heldout) if args.heldout else None
+        val_rows = load_rows_jsonl(args.val) if getattr(args, "val", None) else None
         split = CurateStage(
             heldout_fraction=args.heldout_fraction,
+            val_fraction=float(getattr(args, "val_fraction", 0.0) or 0.0),
             seed=args.seed,
-        ).run(args.classifier, rows, heldout)
+        ).run(args.classifier, rows, heldout, val_rows)
 
         registry = default_search_registry()
         strategy = registry.get(args.strategy)
@@ -111,6 +114,8 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
             confidence_level=space.confidence_level,
             bootstrap_resamples=space.bootstrap_resamples,
             primary_metric=space.objectives[0].metric,
+            calibration_method=getattr(args, "calibration", None),
+            top_misses=int(getattr(args, "top_misses", 0) or 0),
         )
         runner = ParallelSearchRunner(
             evaluator=evaluator,
@@ -167,9 +172,38 @@ def register_search_subcommand(subparsers: Any) -> None:
     p_search.add_argument("--classifier", required=True, help="named classifier.")
     p_search.add_argument("--input", required=True, help="labeled JSONL dataset.")
     p_search.add_argument(
+        "--val",
+        default=None,
+        help="optional explicit validation JSONL for search ranking and calibration (keeps --heldout untouched as final test gate).",
+    )
+    p_search.add_argument(
+        "--val-fraction",
+        type=float,
+        default=0.0,
+        help="optional deterministic stratified validation fraction carved from train when --val is not supplied (default 0.0).",
+    )
+    p_search.add_argument(
         "--heldout",
         default=None,
-        help="optional explicit held-out JSONL (must be disjoint).",
+        help="optional explicit held-out/test JSONL (must be disjoint).",
+    )
+    p_search.add_argument(
+        "--calibration",
+        default=None,
+        choices=list(CALIBRATION_METHODS),
+        help=(
+            "probability calibration fitted on val (never train or test): "
+            "none = raw probabilities; "
+            "temperature = scalar temperature scaling; "
+            "platt = logistic sigmoid calibration; "
+            "isotonic = monotonic PAVA isotonic regression."
+        ),
+    )
+    p_search.add_argument(
+        "--top-misses",
+        type=int,
+        default=0,
+        help="optional top-k worst false positives and false negatives to dump for the winning recipe (default 0).",
     )
     p_search.add_argument(
         "--space",
