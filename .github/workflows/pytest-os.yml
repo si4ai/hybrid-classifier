@@ -1,0 +1,46 @@
+# manual os-specific pytest workflow via si4ai/.github.
+name: pytest-os
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "target os runner to execute"
+        type: choice
+        required: false
+        default: all
+        options:
+          - all
+          - windows
+          - macos
+          - linux_arm64
+      scope:
+        description: "full runs all os-applicable tests at head; selected intersects base..head"
+        type: choice
+        required: false
+        default: full
+        options:
+          - full
+          - selected
+      python_versions:
+        description: "json array of python versions"
+        type: string
+        required: false
+        default: '["3.10", "3.13"]'
+
+permissions:
+  contents: read
+
+jobs:
+  pytest_os:
+    permissions:
+      contents: read
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@86c8d0199e066e45e4a4dea4524d9508fc7305a2
+    with:
+      python_versions: ${{ inputs.python_versions }}
+      install_cmd: 'pip install -e ".[dev]"'
+      pytest_args: "-n 1"
+      force_full: ${{ inputs.scope == 'full' }}
+      run_windows: ${{ inputs.os == 'all' || inputs.os == 'windows' }}
+      run_macos: ${{ inputs.os == 'all' || inputs.os == 'macos' }}
+      run_linux_arm64: ${{ inputs.os == 'all' || inputs.os == 'linux_arm64' }}
