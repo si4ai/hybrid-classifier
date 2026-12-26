@@ -105,6 +105,18 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
         env_id = args.env_id or cfg.runtime.env_id or default_env_id()
         host_class = args.host_class
 
+        cli_profile = getattr(args, "profile", None)
+        if cli_profile is not None:
+            if cli_profile not in cls_cfg.profiles:
+                raise ValueError(
+                    f"unknown profile {cli_profile!r}; available: {sorted(cls_cfg.profiles)}"
+                )
+            target_profile: str | None = str(cli_profile)
+        elif cls_cfg.default_profile in space.profiles:
+            target_profile = cls_cfg.default_profile
+        else:
+            target_profile = None
+
         evaluator = ClassifierTrialEvaluator(
             classifier_cfg=cls_cfg,
             split=split,
@@ -116,6 +128,7 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
             primary_metric=space.objectives[0].metric,
             calibration_method=getattr(args, "calibration", None),
             top_misses=int(getattr(args, "top_misses", 0) or 0),
+            target_profile=target_profile,
         )
         runner = ParallelSearchRunner(
             evaluator=evaluator,
@@ -198,6 +211,11 @@ def register_search_subcommand(subparsers: Any) -> None:
             "platt = logistic sigmoid calibration; "
             "isotonic = monotonic PAVA isotonic regression."
         ),
+    )
+    p_search.add_argument(
+        "--profile",
+        default=None,
+        help="optional operating profile for primary ranking and test evaluation (defaults to classifier default_profile).",
     )
     p_search.add_argument(
         "--top-misses",

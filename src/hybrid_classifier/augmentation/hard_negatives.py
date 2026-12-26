@@ -19,7 +19,7 @@ import json
 import os
 from pathlib import Path
 import socket
-from typing import Any, Callable, Iterable, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence, runtime_checkable
 import urllib.error
 import urllib.request
 
@@ -139,13 +139,20 @@ def is_synthetic_row(row: LabeledRow) -> bool:
 
 
 def assert_no_synthetic_in_eval(
-    rows: Sequence[LabeledRow],
+    rows: Sequence[LabeledRow | Mapping[str, Any]],
     *,
     split_name: str = "eval",
 ) -> None:
     """hard invariant: synthetic rows must never appear in eval, heldout, or test splits."""
 
-    offenders = [row.item.id for row in rows if is_synthetic_row(row)]
+    offenders: list[str] = []
+    for row in rows:
+        if isinstance(row, LabeledRow):
+            if is_synthetic_row(row):
+                offenders.append(row.item.id)
+        elif isinstance(row, Mapping):
+            if is_synthetic_record(dict(row)):
+                offenders.append(str(row.get("id", "")))
     if offenders:
         raise SyntheticInEvalError(
             f"synthetic rows are forbidden in {split_name!r} split "

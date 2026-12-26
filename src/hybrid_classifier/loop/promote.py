@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import json
 from typing import Any, Callable, Mapping, Sequence
 
+from hybrid_classifier.calibration.protocol import ProbabilityCalibrator
 from hybrid_classifier.loop.evaluate import HeldoutEvaluation
 from hybrid_classifier.models import OperatingProfile
 from hybrid_classifier.protocols import HeadStrategy
@@ -289,10 +290,16 @@ class PromotionStore:
         *,
         manifest_extra: Mapping[str, Any] | None = None,
         profiles_payload: Mapping[str, Any] | None = None,
+        calibrator: ProbabilityCalibrator | None = None,
     ) -> str:
         """W1+W2: stage candidate in .staging and publish vNNNN without touching current."""
 
-        staging_dir, file_hashes = self.store.stage_version(head, profiles, profiles_payload=profiles_payload)
+        staging_dir, file_hashes = self.store.stage_version(
+            head,
+            profiles,
+            profiles_payload=profiles_payload,
+            calibrator=calibrator,
+        )
         gate_info = (manifest_extra or {}).get("gate")
         gate_passed = True
         if isinstance(gate_info, Mapping) and gate_info.get("promote") is False:
@@ -379,10 +386,16 @@ class PromotionStore:
         *,
         manifest_extra: Mapping[str, Any] | None = None,
         profiles_payload: Mapping[str, Any] | None = None,
+        calibrator: ProbabilityCalibrator | None = None,
     ) -> str:
         """W6: stage, publish non-loop train version, swap current, and record in history."""
 
-        staging_dir, file_hashes = self.store.stage_version(head, profiles, profiles_payload=profiles_payload)
+        staging_dir, file_hashes = self.store.stage_version(
+            head,
+            profiles,
+            profiles_payload=profiles_payload,
+            calibrator=calibrator,
+        )
         with self._lock_ctx():
             history, seq = self._reconcile_unlocked(keep_temps={staging_dir.name})
             current_before = self.store.read_current_target()

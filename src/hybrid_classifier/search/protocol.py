@@ -225,6 +225,7 @@ class TrialResult:
     error: str | None = None
     calibration: dict[str, Any] = field(default_factory=dict)
     error_signature: dict[str, Any] = field(default_factory=dict)
+    profile_metrics: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def to_telemetry_record(self) -> dict[str, Any]:
         """serialize as an env-stamped telemetry record with no raw item payloads."""
@@ -248,6 +249,11 @@ class TrialResult:
             rec["calibration"] = dict(self.calibration)
         if self.error_signature:
             rec["error_signature"] = dict(self.error_signature)
+        if self.profile_metrics:
+            rec["profile_metrics"] = {
+                str(p): {str(k): round(float(v), 6) for k, v in sorted(m.items())}
+                for p, m in sorted(self.profile_metrics.items())
+            }
         return rec
 
     def to_dict(self) -> dict[str, Any]:
@@ -279,6 +285,13 @@ class TrialResult:
             error=None if raw.get("error") is None else str(raw["error"]),
             calibration=dict(raw.get("calibration", {})) if isinstance(raw.get("calibration"), Mapping) else {},
             error_signature=dict(raw.get("error_signature", {})) if isinstance(raw.get("error_signature"), Mapping) else {},
+            profile_metrics={
+                str(p): {str(k): float(v) for k, v in dict(m).items()}
+                for p, m in dict(raw.get("profile_metrics", {})).items()
+                if isinstance(m, Mapping)
+            }
+            if isinstance(raw.get("profile_metrics"), Mapping)
+            else {},
         )
 
 
@@ -364,6 +377,10 @@ class SearchReport:
     calibration_method: str = "none"
     test_evaluation: dict[str, Any] | None = None
     error_analysis: dict[str, Any] | None = None
+    n_train: int | None = None
+    n_val: int | None = None
+    n_test: int | None = None
+    n_deduped: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -382,6 +399,14 @@ class SearchReport:
             "promotion": self.promotion.to_dict() if self.promotion is not None else None,
             "resource_snapshot": dict(self.resource_snapshot),
         }
+        if self.n_train is not None:
+            out["n_train"] = int(self.n_train)
+        if self.n_val is not None:
+            out["n_val"] = int(self.n_val)
+        if self.n_test is not None:
+            out["n_test"] = int(self.n_test)
+        if self.n_deduped is not None:
+            out["n_deduped"] = int(self.n_deduped)
         if self.test_evaluation is not None:
             out["test_evaluation"] = dict(self.test_evaluation)
         if self.error_analysis is not None:

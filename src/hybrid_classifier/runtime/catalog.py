@@ -8,6 +8,7 @@ import threading
 from typing import Any, Sequence
 
 from hybrid_classifier.calibration.bands import BandCalibrator, compute_oof_scores
+from hybrid_classifier.calibration.protocol import ProbabilityCalibrator
 from hybrid_classifier.config.schema import (
     CatalogConfig,
     ClassifierConfig,
@@ -166,6 +167,7 @@ class VerifiedSnapshot:
     version: str
     head: HeadStrategy
     profiles: dict[str, OperatingProfile]
+    calibrator: ProbabilityCalibrator | None = None
 
 
 class ClassifierHandle:
@@ -186,6 +188,7 @@ class ClassifierHandle:
         head: HeadStrategy,
         profiles: dict[str, OperatingProfile],
         artifact_version: str,
+        calibrator: ProbabilityCalibrator | None = None,
         violations: ViolationRegistry | None = None,
     ) -> None:
         self.config = config
@@ -200,6 +203,7 @@ class ClassifierHandle:
         self.head = head
         self.profiles = profiles
         self.artifact_version = artifact_version
+        self.calibrator = calibrator
         self.violations = violations or ViolationRegistry()
         self._snapshot_lock = threading.Lock()
         self._snapshots: dict[str, VerifiedSnapshot] = {}
@@ -208,8 +212,9 @@ class ClassifierHandle:
                 version=artifact_version,
                 head=head,
                 profiles=dict(profiles),
+                calibrator=calibrator,
             )
-        self._scorer = self._make_scorer(head, profiles, artifact_version)
+        self._scorer = self._make_scorer(head, profiles, artifact_version, calibrator=calibrator)
 
     def _make_scorer(
         self,
@@ -217,6 +222,7 @@ class ClassifierHandle:
         profiles: dict[str, OperatingProfile],
         artifact_version: str,
         *,
+        calibrator: ProbabilityCalibrator | None = None,
         ledger: SqliteBudgetLedger | None = None,
         judge_all_labels: bool | None = None,
     ) -> SinglePassScorer:
@@ -242,6 +248,7 @@ class ClassifierHandle:
             max_retries=self.config.judge.max_retries,
             judge_all_labels=use_all,
             all_labels=self.config.labels,
+            calibrator=calibrator,
         )
 
     def _resolve_snapshot_r1(self) -> VerifiedSnapshot | None:
@@ -263,15 +270,17 @@ class ClassifierHandle:
             return cached
         try:
             ver, head, profiles = self.artifacts.load_version_verified(version)
+            calibrator = self.artifacts.load_calibrator(ver)
         except ManifestHashMismatchError:
             self.violations.record("manifest_hash_mismatch")
             raise
-        snap = VerifiedSnapshot(version=ver, head=head, profiles=profiles)
+        snap = VerifiedSnapshot(version=ver, head=head, profiles=profiles, calibrator=calibrator)
         with self._snapshot_lock:
             self._snapshots[ver] = snap
             self.artifact_version = ver
             self.head = head
             self.profiles = profiles
+            self.calibrator = calibrator
         return snap
 
     def predict(
@@ -290,6 +299,7 @@ class ClassifierHandle:
                     self.head,
                     self.profiles,
                     self.artifact_version,
+                    calibrator=self.calibrator,
                     ledger=ledger,
                     judge_all_labels=judge_all_labels,
                 )
@@ -309,6 +319,7 @@ class ClassifierHandle:
             snap.head,
             snap.profiles,
             snap.version,
+            calibrator=snap.calibrator,
             ledger=ledger,
             judge_all_labels=judge_all_labels,
         )
@@ -463,8 +474,10 @@ class ClassifierCatalog:
 
     def _load_classifier_handle(self, spec: ClassifierConfig, parts: HandleParts) -> ClassifierHandle:
         store = parts.store
+        calibrator: ProbabilityCalibrator | None = None
         if store.current_version() is not None:
             version, head, profiles = store.load_current()
+            calibrator = store.load_calibrator(version)
         else:
             head = LinearLogisticHead(
                 learning_rate=spec.head.learning_rate,
@@ -487,6 +500,7 @@ class ClassifierCatalog:
             head=head,
             profiles=profiles,
             artifact_version=version,
+            calibrator=calibrator,
             violations=self.violations,
         )
 
