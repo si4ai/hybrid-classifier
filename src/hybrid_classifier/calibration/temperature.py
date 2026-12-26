@@ -1,9 +1,9 @@
-"""Scalar temperature scaling calibrator for probability outputs."""
+"""scalar temperature scaling calibrator for probability outputs."""
 
 from __future__ import annotations
 
 import math
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 
 def _clamp_prob(p: float) -> float:
@@ -23,12 +23,14 @@ def _sigmoid(z: float) -> float:
 
 
 class TemperatureCalibrator:
-    """Fits a positive scalar temperature T minimizing binary log-loss on OOF scores."""
+    """fits a positive scalar temperature T minimizing binary log-loss on validation scores."""
+
+    name = "temperature"
 
     def __init__(self, temperature: float = 1.0) -> None:
         if temperature <= 0.0:
             raise ValueError("temperature must be positive")
-        self.temperature = temperature
+        self.temperature = float(temperature)
 
     def fit(
         self,
@@ -69,3 +71,10 @@ class TemperatureCalibrator:
 
     def transform(self, scores: Sequence[dict[str, float]]) -> list[dict[str, float]]:
         return [self.transform_row(row) for row in scores]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"method": self.name, "temperature": round(float(self.temperature), 6)}
+
+    @classmethod
+    def from_dict(cls, raw: Mapping[str, Any]) -> "TemperatureCalibrator":
+        return cls(temperature=float(raw.get("temperature", 1.0)))

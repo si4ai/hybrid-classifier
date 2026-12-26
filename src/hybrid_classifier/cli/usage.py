@@ -164,6 +164,9 @@ GUIDES: dict[str, CommandGuide] = {
             "--heldout-fraction defaults to 0.25.",
             "--seed defaults to 0.",
             "--heldout defaults to a group split of --input.",
+            "--val-fraction defaults to 0.0; set > 0 or pass --val for a 3-way train/val/test split.",
+            "--calibration defaults to config calibration.method (none; choices: none, temperature, platt, isotonic).",
+            "--top-misses defaults to 0.",
         ),
     ),
     "hc loop rollback": CommandGuide(
@@ -190,7 +193,7 @@ GUIDES: dict[str, CommandGuide] = {
     "hc collate": CommandGuide(
         example="hc collate --input workstation.json --input cloud.json --output merged.json",
         examples=("hc collate --input workstation.json --input cloud.json --output merged.json",),
-        defaults=("--output defaults to stdout.",),
+        defaults=("--output defaults to stdout.", "--format defaults to json (choices: json, markdown)."),
         precedence="precedence: hc collate reads no .toml config.",
     ),
     "hc mcp": CommandGuide(
@@ -228,6 +231,9 @@ GUIDES: dict[str, CommandGuide] = {
             "--workers defaults to 2.",
             "--seed defaults to 0.",
             "--heldout-fraction defaults to 0.25.",
+            "--val-fraction defaults to 0.0; set > 0 or pass --val for a 3-way train/val/test split.",
+            "--calibration defaults to config calibration.method (none; choices: none, temperature, platt, isotonic).",
+            "--top-misses defaults to 0.",
             "--host-class defaults to workstation.",
         ),
         precedence=SEARCH_PRECEDENCE,
@@ -461,6 +467,9 @@ def enrich_error(payload: dict[str, Any], argv: Sequence[str]) -> dict[str, Any]
     elif "expected" in folded and "preset" in folded:
         out["kind"] = "config"
         out["valid_options"] = ["recall", "balanced", "precision"]
+    elif "calibration" in folded and ("unknown" in folded or "choose one of" in folded):
+        out["kind"] = "config"
+        out["valid_options"] = ["none", "temperature", "platt", "isotonic"]
     elif command != "hc collate" and (
         "toml" in folded or "invalid value" in folded or "expected" in folded
     ):

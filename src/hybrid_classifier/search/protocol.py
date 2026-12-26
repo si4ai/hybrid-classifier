@@ -222,11 +222,13 @@ class TrialResult:
     resource_snapshot: dict[str, Any] = field(default_factory=dict)
     spec: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
+    calibration: dict[str, Any] = field(default_factory=dict)
+    error_signature: dict[str, Any] = field(default_factory=dict)
 
     def to_telemetry_record(self) -> dict[str, Any]:
         """serialize as an env-stamped telemetry record with no raw item payloads."""
 
-        return {
+        rec: dict[str, Any] = {
             "record_kind": "search_trial",
             "trial_id": self.trial_id,
             "config_key": self.config_key,
@@ -241,6 +243,11 @@ class TrialResult:
             "spec": dict(self.spec),
             "error": self.error,
         }
+        if self.calibration:
+            rec["calibration"] = dict(self.calibration)
+        if self.error_signature:
+            rec["error_signature"] = dict(self.error_signature)
+        return rec
 
     def to_dict(self) -> dict[str, Any]:
         return self.to_telemetry_record()
@@ -269,6 +276,8 @@ class TrialResult:
             resource_snapshot=dict(raw.get("resource_snapshot", {})),
             spec=dict(raw.get("spec", {})),
             error=None if raw.get("error") is None else str(raw["error"]),
+            calibration=dict(raw.get("calibration", {})) if isinstance(raw.get("calibration"), Mapping) else {},
+            error_signature=dict(raw.get("error_signature", {})) if isinstance(raw.get("error_signature"), Mapping) else {},
         )
 
 
@@ -350,14 +359,20 @@ class SearchReport:
     pareto_frontier: tuple[ParetoPoint, ...]
     promotion: PromotionDecision | None
     resource_snapshot: dict[str, Any] = field(default_factory=dict)
+    split_mode: str = "train_heldout"
+    calibration_method: str = "none"
+    test_evaluation: dict[str, Any] | None = None
+    error_analysis: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "strategy": self.strategy,
             "classifier": self.classifier,
             "env_id": self.env_id,
             "host_class": self.host_class,
             "seed": self.seed,
+            "split_mode": self.split_mode,
+            "calibration_method": self.calibration_method,
             "total_trials": self.total_trials,
             "completed_trials": self.completed_trials,
             "failed_trials": self.failed_trials,
@@ -366,6 +381,11 @@ class SearchReport:
             "promotion": self.promotion.to_dict() if self.promotion is not None else None,
             "resource_snapshot": dict(self.resource_snapshot),
         }
+        if self.test_evaluation is not None:
+            out["test_evaluation"] = dict(self.test_evaluation)
+        if self.error_analysis is not None:
+            out["error_analysis"] = dict(self.error_analysis)
+        return out
 
 
 @runtime_checkable

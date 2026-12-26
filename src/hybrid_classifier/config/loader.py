@@ -20,6 +20,7 @@ from hybrid_classifier.config.schema import (
     EncoderCacheConfig,
     EncoderConfig,
     FeatureAdapterConfig,
+    CalibrationConfig,
     HeadConfig,
     JudgeConfig,
     MinerConfig,
@@ -168,6 +169,17 @@ def _parse_classifier(
         l2=float(head_raw.get("l2", 0.01)),
     )
 
+    cal_raw = table.get("calibration", {})
+    if isinstance(cal_raw, str):
+        calibration = CalibrationConfig(method=cal_raw)
+    elif isinstance(cal_raw, dict):
+        calibration = CalibrationConfig(
+            method=str(cal_raw.get("method", "none")),
+            bins=int(cal_raw.get("bins", 10)),
+        )
+    else:
+        calibration = CalibrationConfig()
+
     judge_raw = table.get("judge", {})
     max_tok_win = judge_raw.get("max_tokens_per_window")
     max_tok = judge_raw.get("max_tokens")
@@ -253,6 +265,7 @@ def _parse_classifier(
         encoder=encoder,
         features=features,
         head=head,
+        calibration=calibration,
         judge=judge,
         preload=bool(table.get("preload", False)),
         task=task,
