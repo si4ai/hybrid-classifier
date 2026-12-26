@@ -32,6 +32,18 @@ from hybrid_classifier.telemetry.violations import (
 )
 
 
+def _parse_jsonl_line(path: str | Path, line_number: int, line: str) -> Any:
+    """parse one JSONL line, naming the file and 1-based line on a JSON syntax error."""
+    try:
+        return json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"invalid JSONL in {path} at line {line_number}: {exc.msg} "
+            f"(column {exc.colno}); each non-empty line must be one JSON object, "
+            'for example {"id": "1", "text": "example text", "labels": ["a"]}'
+        ) from exc
+
+
 def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
     items: list[Item] = []
     labels: list[list[str]] = []
@@ -39,7 +51,7 @@ def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
         line = line.strip()
         if not line:
             continue
-        row = json.loads(line)
+        row = _parse_jsonl_line(path, idx, line)
         item_id = str(row.get("id", f"row-{idx}"))
         meta = dict(row.get("metadata", {}))
         if "text" in row:
@@ -91,7 +103,7 @@ def _load_jsonl_targets(path: str | Path, target: str) -> tuple[list[Item], list
         line = line.strip()
         if not line:
             continue
-        row = json.loads(line)
+        row = _parse_jsonl_line(path, idx, line)
         items.append(
             Item(
                 id=str(row.get("id", f"row-{idx}")),
