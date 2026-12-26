@@ -170,6 +170,22 @@ class SinglePassScorer:
             judge_all_labels=judge_all_labels,
         )
 
+    def _escalation_profile(self, requested: Sequence[str]) -> str | None:
+        """profile whose gray zone decides Judge escalation, or None for the legacy union.
+
+        A single requested profile is the active operating profile. When several
+        profiles are requested, the classifier's default_profile is the active
+        operating profile if it is among them. Otherwise no single operating
+        profile is identifiable and escalation falls back to the union of the
+        requested profiles.
+        """
+
+        if len(requested) == 1:
+            return requested[0]
+        if self.default_profile in requested:
+            return self.default_profile
+        return None
+
     def score_from_scores(
         self,
         items: Sequence[Item],
@@ -218,7 +234,17 @@ class SinglePassScorer:
                     escalating_profiles.append(p_name)
 
             local_decisions.append(per_profile_dec)
-            if gray_labels_union:
+            # escalate only when the active operating profile is gray. Requesting
+            # several profiles for reporting must not let an inactive profile's
+            # gray zone (for example a precision profile that is gray on every
+            # item) force a Judge call for an item the operating profile resolved.
+            gate_profile = self._escalation_profile(requested)
+            if gate_profile is not None:
+                gate_dec = per_profile_dec[gate_profile]
+                gate_gray = tuple(lbl for lbl, d in gate_dec.items() if d == "gray")
+                if gate_gray:
+                    gray_union_by_idx[idx] = ((gate_profile,), gate_gray)
+            elif gray_labels_union:
                 gray_union_by_idx[idx] = (tuple(escalating_profiles), tuple(gray_labels_union))
 
         # Second pass: deduplicated Judge escalation across profiles.

@@ -13,7 +13,7 @@ from hybrid_classifier.config.schema import ClassifierConfig
 from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
 from hybrid_classifier.heads.prototype import PrototypeHead
-from hybrid_classifier.loop.curate import CuratedSplit, LabeledRow
+from hybrid_classifier.loop.curate import CuratedSplit, LabeledRow, adapt_rows
 from hybrid_classifier.loop.evaluate import gray_zone_rate
 from hybrid_classifier.models import OperatingProfile, Prediction, ThresholdBand
 from hybrid_classifier.monitor.system_monitor import SystemResourceMonitor
@@ -95,8 +95,11 @@ def _build_encoder(spec: TrialSpec, default_cfg: ClassifierConfig) -> EncoderAda
     if enc_type == "sentence_transformer":
         from hybrid_classifier.encoders.sentence_transformer import SentenceTransformerEncoder
 
+        encoder_id = str(enc.get("encoder_id", default_cfg.encoder.encoder_id))
+        model_name = enc.get("model_name") or default_cfg.encoder.model_name or encoder_id
         return SentenceTransformerEncoder(
-            encoder_id=str(enc.get("encoder_id", default_cfg.encoder.encoder_id)),
+            str(model_name),
+            encoder_id=encoder_id,
             revision=str(enc.get("revision", default_cfg.encoder.revision)),
             device=str(enc.get("device", default_cfg.encoder.device)),
             dtype=str(enc.get("dtype", default_cfg.encoder.dtype)),
@@ -170,10 +173,16 @@ class ClassifierTrialEvaluator:
         self.bootstrap_resamples = bootstrap_resamples
         self.primary_metric = primary_metric
         self._encoder_cache = EncoderCache(max_batch_size=64, embedding_cache=True)
+        from hybrid_classifier.runtime.catalog import _build_feature_adapter
+
+        self._feature_adapter = _build_feature_adapter(classifier_cfg.features)
+        # adapt once per evaluator so every trial encodes the same text hc predict serves.
+        self._adapted_train = adapt_rows(self._feature_adapter, split.train)
+        self._adapted_heldout = adapt_rows(self._feature_adapter, split.heldout)
 
     def evaluate(self, spec: TrialSpec) -> TrialResult:
-        train_rows = _subsample_rows(self.split.train, spec.data_fraction, spec.seed)
-        heldout_rows = list(self.split.heldout)
+        train_rows = _subsample_rows(self._adapted_train, spec.data_fraction, spec.seed)
+        heldout_rows = list(self._adapted_heldout)
 
         encoder = _build_encoder(spec, self.classifier_cfg)
         head = _build_head(spec, self.classifier_cfg)
@@ -273,6 +282,23 @@ class ClassifierTrialEvaluator:
             spec=spec.to_dict(),
             error=None,
         )
+
+
+def _operating_preferred_error(evaluator: Any) -> str:
+    """preferred_error of the classifier's configured operating (default) profile.
+
+    recall profiles prefer false positives (recall-biased), precision profiles
+    prefer false negatives (precision-biased), balanced profiles are equal.
+    Evaluators without a classifier config keep the historical precision-biased gate.
+    """
+
+    cfg = getattr(evaluator, "classifier_cfg", None)
+    if cfg is None:
+        return "false_negative"
+    prof = cfg.profiles.get(cfg.default_profile)
+    if prof is None:
+        return "false_negative"
+    return str(prof.preferred_error)
 
 
 class ParallelSearchRunner:
@@ -376,18 +402,31 @@ class ParallelSearchRunner:
         frontier_only = [p for p in pareto_points if p.is_frontier]
 
         promotion = None
-        if frontier_only:
-            by_id = {r.trial_id: r for r in final_pool}
-            best_challenger = by_id[frontier_only[0].trial_id]
-            promotion = evaluate_promotion(
-                best_challenger,
-                incumbent,
-                metric=space.objectives[0].metric,
-                margin=space.promotion_margin,
-                confidence_level=space.confidence_level,
-                resamples=space.bootstrap_resamples,
-                seed=seed,
-            )
+        if completed:
+            # The reported best trial is the completed trial with the best primary
+            # objective at any rung (for halving, an earlier rung can score higher
+            # than the final rung). Gate that trial so the promotion delta matches it.
+            primary = space.objectives[0]
+            scored = [r for r in completed if primary.metric in r.metrics]
+
+            def _best_key(r: TrialResult) -> tuple[float, int, str]:
+                val = float(r.metrics[primary.metric])
+                ordered = -val if primary.direction == "max" else val
+                return (ordered, -r.rung, r.trial_id)
+
+            if scored:
+                best_challenger = min(scored, key=_best_key)
+                preferred_error = _operating_preferred_error(self.evaluator)
+                promotion = evaluate_promotion(
+                    best_challenger,
+                    incumbent,
+                    metric=primary.metric,
+                    margin=space.promotion_margin,
+                    confidence_level=space.confidence_level,
+                    resamples=space.bootstrap_resamples,
+                    seed=seed,
+                    preferred_error=preferred_error,
+                )
 
         run_snap = asdict(
             self.monitor.snapshot(stage="search_complete", classifier=space.classifier)

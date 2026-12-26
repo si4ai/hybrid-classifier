@@ -12,7 +12,13 @@ import uuid
 
 from hybrid_classifier.config.schema import ClassifierConfig
 from hybrid_classifier.loop.calibrate import CalibrateStage
-from hybrid_classifier.loop.curate import CuratedSplit, CurateStage, LabeledRow, merge_mined_rows
+from hybrid_classifier.loop.curate import (
+    CuratedSplit,
+    CurateStage,
+    LabeledRow,
+    adapt_rows,
+    merge_mined_rows,
+)
 from hybrid_classifier.loop.evaluate import HeldoutEvaluation, HeldoutEvaluator
 from hybrid_classifier.loop.promote import GateDecision, PromotionGate, PromotionStore
 from hybrid_classifier.loop.train import LinearLogisticTrainer, Trainer
@@ -143,6 +149,16 @@ class LoopPipeline:
                 self.encoder_key, lambda: _build_encoder(self.spec.encoder)
             )
 
+    def _feature_adapter(self) -> Any:
+        """configured [classifiers.<name>.features] adapter, honoring a catalog override."""
+
+        override = self.catalog._feature_adapters_override.get(self.classifier)
+        if override is not None:
+            return override
+        from hybrid_classifier.runtime.catalog import _build_feature_adapter
+
+        return _build_feature_adapter(self.spec.features)
+
     def _incumbent(self) -> tuple[str | None, HeadStrategy | None, dict[str, OperatingProfile] | None]:
         version = self.store.read_current_target()
         if version is None:
@@ -215,14 +231,20 @@ class LoopPipeline:
         split: CuratedSplit = self.curate.run(self.classifier, effective_rows, heldout_rows)
         self._record("curate", t0)
 
+        # Apply the configured feature adapter after splitting so train,
+        # calibrate, and held-out evaluation encode the same text hc predict serves.
+        adapter = self._feature_adapter()
+        train_rows = adapt_rows(adapter, split.train)
+        heldout_rows_raw = list(split.heldout)
+
         # Stage 2: train on the train split only.
         report_progress(stage="train", progress_pct=30, stage_detail="encoding and fitting the candidate head")
         t0 = time.perf_counter()
         vectors = self.catalog.encoder_cache.encode_items(
-            self.encoder_key, [r.item for r in split.train]
+            self.encoder_key, [r.item for r in train_rows]
         )
         head = self.trainer.fit(
-            vectors, [list(r.labels) for r in split.train], self.spec.labels
+            vectors, [list(r.labels) for r in train_rows], self.spec.labels
         )
         self._record("train", t0)
 
@@ -238,7 +260,7 @@ class LoopPipeline:
             n_folds=5,
             seed=self.curate.seed,
         )
-        tuned, calibration = calibrator.run(head, self.spec.profiles, split.train)
+        tuned, calibration = calibrator.run(head, self.spec.profiles, train_rows)
         self._record("calibrate", t0)
 
         # Stage 4: held-out evaluation of candidate and incumbent.
@@ -249,9 +271,10 @@ class LoopPipeline:
             encoder_key=self.encoder_key,
             encoder_cache=self.catalog.encoder_cache,
             labels=self.spec.labels,
+            feature_adapter=adapter,
         )
         candidate_eval = evaluator.evaluate(
-            head, tuned, split.heldout, profile_names, model="candidate"
+            head, tuned, heldout_rows_raw, profile_names, model="candidate"
         )
         inc_version, inc_head, inc_profiles = self._incumbent()
         incumbent_eval: HeldoutEvaluation | None = None
@@ -260,7 +283,7 @@ class LoopPipeline:
                 inc_profiles
             )
             incumbent_eval = evaluator.evaluate(
-                inc_head, inc_profiles, split.heldout, inc_names, model="incumbent"
+                inc_head, inc_profiles, heldout_rows_raw, inc_names, model="incumbent"
             )
         self._record("evaluate", t0)
 

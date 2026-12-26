@@ -9,9 +9,9 @@ Gray-zone rate is the fraction of (item, label) pairs that fell inside the profi
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
-from hybrid_classifier.loop.curate import LabeledRow
+from hybrid_classifier.loop.curate import LabeledRow, adapt_rows
 from hybrid_classifier.models import EvalMetrics, Item, OperatingProfile, Prediction
 from hybrid_classifier.protocols import HeadStrategy
 from hybrid_classifier.runtime.scorer import SinglePassScorer, compute_eval_metrics
@@ -80,11 +80,13 @@ class HeldoutEvaluator:
         encoder_key: EncoderKey,
         encoder_cache: EncoderCache,
         labels: Sequence[str],
+        feature_adapter: Any = None,
     ) -> None:
         self.classifier = classifier
         self.encoder_key = encoder_key
         self.encoder_cache = encoder_cache
         self.labels = tuple(labels)
+        self.feature_adapter = feature_adapter
 
     def predict(
         self,
@@ -103,7 +105,9 @@ class HeldoutEvaluator:
             judge=None,
             escalation_mode="off",
         )
-        items: list[Item] = [r.item for r in rows]
+        # Apply the configured feature adapter here, matching hc predict, so a
+        # direct caller of the evaluator does not score unadapted text.
+        items: list[Item] = [r.item for r in adapt_rows(self.feature_adapter, rows)]
         return scorer.score_items(items, profiles=tuple(profile_names), allow_judge=False)
 
     def evaluate(

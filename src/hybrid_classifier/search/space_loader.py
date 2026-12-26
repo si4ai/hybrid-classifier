@@ -70,6 +70,7 @@ def default_search_space_for_classifier(cfg: ClassifierConfig) -> SearchSpace:
     base_enc = {
         "type": cfg.encoder.type,
         "encoder_id": cfg.encoder.encoder_id,
+        "model_name": cfg.encoder.model_name,
         "revision": cfg.encoder.revision,
         "device": cfg.encoder.device,
         "dtype": cfg.encoder.dtype,

@@ -97,7 +97,7 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
             split=split,
             env_id=env_id,
             host_class=host_class,
-            probe_gpu=False,
+            probe_gpu=True,
             confidence_level=space.confidence_level,
             bootstrap_resamples=space.bootstrap_resamples,
             primary_metric=space.objectives[0].metric,
@@ -108,7 +108,7 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
             max_workers_cap=cfg.runtime.max_workers,
             env_id=env_id,
             host_class=host_class,
-            probe_gpu=False,
+            probe_gpu=True,
         )
         report = runner.run(
             space,

@@ -37,11 +37,80 @@ def compute_manifest_sha256(manifest: Mapping[str, Any]) -> str:
 
 
 def _fsync_file(path: Path) -> None:
-    fd = os.open(str(path), os.O_RDONLY)
+    # Windows os.fsync requires a writable handle (otherwise errno 9 EBADF).
+    flags = os.O_RDWR if _is_windows() else os.O_RDONLY
+    fd = os.open(str(path), flags)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _is_junction(path: Path) -> bool:
+    """true when path is a Windows directory junction (Python 3.12+ reports it)."""
+
+    check = getattr(os.path, "isjunction", None)
+    if check is None:
+        return False
+    try:
+        return bool(check(path))
+    except OSError:
+        return False
+
+
+def _is_link_like(path: Path) -> bool:
+    return path.is_symlink() or _is_junction(path)
+
+
+def _remove_link(path: Path) -> None:
+    """remove a symlink or directory junction without touching its target."""
+
+    if _is_junction(path):
+        os.rmdir(path)
+    else:
+        path.unlink()
+
+
+def _make_dir_link(target_name: str, link_path: Path, root: Path) -> None:
+    """point link_path at sibling directory target_name.
+
+    POSIX and Windows with symlink privilege use os.symlink. Windows without
+    admin rights or Developer Mode falls back to a directory junction, which
+    needs no privilege and which os.readlink resolves like a symlink.
+    """
+
+    if not _is_windows():
+        os.symlink(target_name, link_path)
+        return
+    try:
+        os.symlink(target_name, link_path, target_is_directory=True)
+        return
+    except OSError:
+        pass
+    import _winapi
+
+    _winapi.CreateJunction(str((root / target_name).resolve()), str(link_path))  # type: ignore[attr-defined]
+
+
+def _replace_link(tmp_link: Path, current_link: Path) -> None:
+    """atomically move tmp_link onto current_link.
+
+    Windows refuses os.replace when current_link is an existing directory
+    junction (WinError 5). In that case remove the old junction (rmdir drops
+    the link, not its target) and rename the new one in.
+    """
+
+    try:
+        os.replace(tmp_link, current_link)
+    except PermissionError:
+        if not _is_windows() or not _is_link_like(current_link):
+            raise
+        _remove_link(current_link)
+        os.rename(tmp_link, current_link)
 
 
 def _load_head(v_dir: Path) -> HeadStrategy:
@@ -116,7 +185,7 @@ class ArtifactStore:
         versions = [
             p.name
             for p in self.root.iterdir()
-            if p.is_dir() and not p.is_symlink() and p.name.startswith("v") and p.name[1:].isdigit()
+            if p.is_dir() and not _is_link_like(p) and p.name.startswith("v") and p.name[1:].isdigit()
         ]
         return sorted(versions, key=lambda v: int(v[1:]))
 
@@ -156,14 +225,14 @@ class ArtifactStore:
             )
         self.root.mkdir(parents=True, exist_ok=True)
         tmp_link = self.root / f".current.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}"
-        os.symlink(version, tmp_link)
+        _make_dir_link(version, tmp_link, self.root)
         try:
-            os.replace(tmp_link, self.current_link)
+            _replace_link(tmp_link, self.current_link)
             fsync_directory(self.root)
         except Exception:
-            if tmp_link.is_symlink() or tmp_link.exists():
+            if _is_link_like(tmp_link) or tmp_link.exists():
                 try:
-                    tmp_link.unlink()
+                    _remove_link(tmp_link)
                 except OSError:
                     pass
             raise
@@ -203,7 +272,9 @@ class ArtifactStore:
                     should_remove = True
             if should_remove:
                 try:
-                    if child.is_dir() and not child.is_symlink():
+                    if _is_link_like(child):
+                        _remove_link(child)
+                    elif child.is_dir():
                         shutil.rmtree(child)
                     else:
                         child.unlink()
