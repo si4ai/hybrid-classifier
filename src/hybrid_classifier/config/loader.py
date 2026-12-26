@@ -62,13 +62,26 @@ def _parse_presets(raw_presets: dict[str, Any]) -> dict[PresetKind, PresetDefini
     return merged
 
 
+def _profiles_table(name: str, table: dict[str, Any]) -> dict[str, Any]:
+    """return classifiers.<name>.profiles, rejecting a non-table value with a fix hint."""
+    raw = table.get("profiles", {})
+    if not isinstance(raw, dict):
+        got = "a list" if isinstance(raw, list) else f"a {type(raw).__name__} value"
+        raise ValueError(
+            f"classifiers.{name}.profiles must be a TOML table (not {got}); "
+            f"define each profile as a table [classifiers.{name}.profiles.<profile>], "
+            f"for example [classifiers.{name}.profiles.balanced] with preset = 'balanced'"
+        )
+    return dict(raw)
+
+
 def _parse_estimator_profiles(
     name: str,
     table: dict[str, Any],
     default_profile: str,
     active_profiles: tuple[str, ...],
 ) -> dict[str, EstimatorProfile]:
-    raw_profiles = dict(table.get("profiles", {}))
+    raw_profiles = _profiles_table(name, table)
     for needed in (default_profile, *active_profiles):
         if needed not in raw_profiles:
             if needed in BUILTIN_ESTIMATOR_PRESETS:
@@ -100,7 +113,7 @@ def _parse_classifier(
     presets: dict[PresetKind, PresetDefinition],
 ) -> ClassifierConfig:
     labels = tuple(str(x) for x in table.get("labels", ()))
-    raw_profiles = dict(table.get("profiles", {}))
+    raw_profiles = _profiles_table(name, table)
     task = str(table.get("task", table.get("mode", "classifier")))
     if "task" in table and "mode" in table and str(table["task"]) != str(table["mode"]):
         raise ValueError(f"classifier {name!r} sets conflicting task and mode")

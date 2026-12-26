@@ -461,7 +461,12 @@ def enrich_error(payload: dict[str, Any], argv: Sequence[str]) -> dict[str, Any]
     elif "expected" in folded and "preset" in folded:
         out["kind"] = "config"
         out["valid_options"] = ["recall", "balanced", "precision"]
-    elif "toml" in folded or "invalid value" in folded or "expected" in folded:
+    elif command != "hc collate" and (
+        "toml" in folded or "invalid value" in folded or "expected" in folded
+    ):
+        # hc collate reads no .toml config, so its corrupt-line errors (for example
+        # "expected JSON object per line", or an input path containing "toml")
+        # keep the hc collate example and help.
         out["kind"] = "config"
         out["example"] = f"hc validate-config --config {config_path or CONFIG_EXAMPLE}"
         out["help"] = "hc validate-config --help"
