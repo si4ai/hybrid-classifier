@@ -129,6 +129,7 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
             calibration_method=getattr(args, "calibration", None),
             top_misses=int(getattr(args, "top_misses", 0) or 0),
             target_profile=target_profile,
+            presets=cfg.presets,
         )
         runner = ParallelSearchRunner(
             evaluator=evaluator,
@@ -144,6 +145,7 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
             max_trials=args.trials,
             seed=args.seed,
             out_bundle=args.out_bundle,
+            artifact_dir=cfg.runtime.artifact_dir,
         )
     except (ValueError, KeyError, FileNotFoundError) as exc:
         from hybrid_classifier.cli import usage as cli_usage

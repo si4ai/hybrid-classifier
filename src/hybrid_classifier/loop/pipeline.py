@@ -264,7 +264,8 @@ class LoopPipeline:
         )
         self._record("train", t0)
 
-        # Stage 3: calibrate profiles on train scores only.
+        # Stage 3: calibrate profiles on val scores when a val split exists,
+        # otherwise on group-aware out-of-fold train scores (never held-out).
         report_progress(stage="calibrate", progress_pct=50, stage_detail="calibrating profile bands")
         t0 = time.perf_counter()
         calibrator = CalibrateStage(

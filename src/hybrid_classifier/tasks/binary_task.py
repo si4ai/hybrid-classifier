@@ -39,6 +39,7 @@ from typing import Any, Sequence
 
 from hybrid_classifier.calibration.bands import BandCalibrator, compute_oof_scores
 from hybrid_classifier.calibration.temperature import TemperatureCalibrator
+from hybrid_classifier.encoders.finetune import FineTunedEncoder
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
 from hybrid_classifier.judges.openai_compatible import build_judge_prompt
 from hybrid_classifier.loop.evaluate import HeldoutEvaluator
@@ -242,6 +243,16 @@ class BinaryTask(TaskStrategy):
         adapted_items = inner.feature_adapter.adapt_items(items)
         cfg = inner.config
         with inner.lock.acquire():
+            encoder = catalog.encoder_cache.get_encoder(inner.encoder_key)
+            if isinstance(encoder, FineTunedEncoder):
+                # match catalog._train_classifier: fit the fine-tuned encoder on
+                # the training rows (saving checkpoint_dir) before encoding.
+                encoder.fit(
+                    [it.text for it in adapted_items],
+                    gold,
+                    labels,
+                )
+                catalog.encoder_cache.invalidate_embeddings(inner.encoder_key)
             vectors = catalog.encoder_cache.encode_items(inner.encoder_key, adapted_items)
             head = LinearLogisticHead(
                 learning_rate=cfg.head.learning_rate,
