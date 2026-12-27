@@ -64,6 +64,12 @@ class EncoderConfig:
     batch_size: int = 16
     seed: int = 0
     checkpoint_dir: str = ""
+    backend: str = ""
+    model_path: str = ""
+    onnx_path: str = ""
+    quantization: str = "fp32"
+    pooling: str = "auto"
+    intra_op_num_threads: int = 0
 
 
 @dataclass(frozen=True)

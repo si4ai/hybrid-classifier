@@ -1258,6 +1258,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_augment_subcommand(sub)
 
+    from hybrid_classifier.encoders.onnx_export import register_export_onnx_subcommand
+
+    register_export_onnx_subcommand(sub)
+
     p_mcp = sub.add_parser(
         "mcp",
         help="Run the MCP stdio server (JSON-RPC 2.0) exposing hc tools to agents.",
