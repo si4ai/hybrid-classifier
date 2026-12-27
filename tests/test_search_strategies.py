@@ -352,6 +352,7 @@ l2 = [0.005, 0.02]
             "--seed", "3",
             "--env-id", f"env-{name.replace('_', '-')}",
             "--out-bundle", str(bundle),
+            "--json",
         ],
         text=True,
         capture_output=True,

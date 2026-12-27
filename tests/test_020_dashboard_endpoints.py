@@ -110,7 +110,7 @@ def served(tmp_path: Path):
 
 def _search(cfg: Path, tmp_path: Path) -> None:
     rc = cli_main(
-        ["search", "--config", str(cfg), "--classifier", "demo", "--input", str(tmp_path / "train.jsonl"), "--trials", "3"]
+        ["search", "--config", str(cfg), "--classifier", "demo", "--input", str(tmp_path / "train.jsonl"), "--trials", "3", "--json"]
     )
     assert rc == 0
 
@@ -333,12 +333,12 @@ def test_train_loop_and_search_emit_stage_progress(served, monkeypatch: pytest.M
     data = str(tmp_path / "train.jsonl")
     seen = _observe_progress(monkeypatch)
 
-    assert cli_main(["train", "--config", str(cfg), "--classifier", "demo", "--input", data]) == 0
+    assert cli_main(["train", "--config", str(cfg), "--classifier", "demo", "--input", data, "--json"]) == 0
     train_stages = [m["stage"] for m in seen if m["kind"] == "train"]
     assert {"load", "encode", "train", "publish"} <= set(train_stages)
 
     seen.clear()
-    assert cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", data]) == 0
+    assert cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", data, "--json"]) == 0
     loop_stages = [m["stage"] for m in seen if m["kind"] == "loop"]
     assert {"curate", "train", "calibrate", "evaluate", "promote"} <= set(loop_stages)
 

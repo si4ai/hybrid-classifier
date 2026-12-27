@@ -292,8 +292,7 @@ l2 = 0.01
             "--calibration",
             "platt",
             "--out-bundle",
-            str(bundle_path),
-        ]
+            str(bundle_path), "--json"]
     )
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
@@ -328,8 +327,7 @@ l2 = 0.01
             "--profile",
             "balanced",
             "--calibration",
-            "platt",
-        ]
+            "platt", "--json"]
     )
     assert rc2 == 0
     payload2 = json.loads(capsys.readouterr().out)
@@ -365,8 +363,7 @@ def test_search_emits_explicit_split_counts_and_dedup_count(
             "--workers",
             "1",
             "--out-bundle",
-            str(bundle_path),
-        ]
+            str(bundle_path), "--json"]
     )
     assert rc == 0
     out = json.loads(capsys.readouterr().out)

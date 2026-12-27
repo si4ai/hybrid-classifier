@@ -148,6 +148,33 @@ hc monitor
 pytest -n 1
 ```
 
+### output format: markdown or JSON
+
+Agent-facing commands print compact markdown by default, which is the more
+token-efficient form when an agent reads the whole output: `validate-config`,
+`list`, `train`, `classify`, `predict`, `eval`, `monitor`, `loop run`,
+`loop rollback`, `budget status`, `search`, `augment`, and `collate`.
+Scripts that slice the output ask for JSON instead. JSON keeps the same keys
+and schema as before and is printed on one compact line.
+
+- `--format md` (alias `--format markdown`) or `--md`: compact markdown.
+- `--format json` or `--json`: compact one-line JSON.
+- The flags work before the command (`hc --json list ...`), after the
+  subcommand (`hc list ... --json`), and between a group and its subcommand
+  (`hc loop --json run ...`). Naming two different formats exits 2 with a JSON
+  usage error.
+- `hc serve` prints its ready line as compact JSON by default and accepts
+  `--md`. `hc mcp` stays JSON-RPC 2.0 and takes no format flags; MCP tools
+  always return JSON.
+- Errors stay one JSON object on stderr in both formats.
+- `hc collate --output FILE` writes the file in the selected format, so pass
+  `--json` when the merged file must be JSON.
+
+```bash
+hc predict --config examples/hybrid-classifier.toml --classifier rco_concepts --text 'http api route'
+hc predict --config examples/hybrid-classifier.toml --classifier rco_concepts --text 'http api route' --json
+```
+
 See `docs/ARCHITECTURE.md` and `docs/building-a-classifier.md` for the full design and roadmap,
 and `docs/protocol/three-layer-loop.md` for the SPIN-verified 0.2.1 three-layer loop diagrams.
 
@@ -218,7 +245,7 @@ merged JSON includes `search_summary` with the cross-environment `leaderboard` a
 ```bash
 docker run --rm --gpus all -v "$PWD:/work" hc:cuda search   --config examples/hybrid-classifier.toml --classifier rco_concepts   --input examples/rco_concepts.labeled.jsonl --env-id cloud-gpu --host-class gcp   --out-bundle runs/cloud-gpu.json
 docker run --rm -v "$PWD:/work" hc:cpu search   --config examples/hybrid-classifier.toml --classifier rco_concepts   --input examples/rco_concepts.labeled.jsonl --env-id cpu-vm --host-class aws   --out-bundle runs/cpu-vm.json
-hc collate --input runs/cloud-gpu.json --input runs/cpu-vm.json --output runs/merged.json
+hc collate --input runs/cloud-gpu.json --input runs/cpu-vm.json --output runs/merged.json --json
 ```
 
 ### MCP server (`hc mcp`)
@@ -314,10 +341,10 @@ id, label, true and predicted labels, score, threshold, and margin. The local
 `hc search` and `hc loop run` output includes text snippets unless
 `features.include_text = false`; bundles written by `hc search --out-bundle` and
 the merged `hc collate` output always strip snippets (`include_text` = false).
-`hc collate --format markdown` renders the leaderboard, error complementarity, and top misses.
+`hc collate` renders the leaderboard, error complementarity, and top misses as markdown by default; pass `--json` for the merged JSON.
 
 ```bash
-hc collate --input workstation.json --input cloud.json --output merged.json
+hc collate --input workstation.json --input cloud.json --output merged.json --json
 hc collate --input workstation.json --input cloud.json --format markdown
 ```
 
@@ -518,7 +545,7 @@ hc loop run --config miners.toml --classifier triage --input train.jsonl \
 hc search --config examples/hybrid-classifier.toml --classifier rco_concepts \
   --input examples/rco_concepts.labeled.jsonl --strategy monte_carlo \
   --trials 4 --workers 2 --env-id env-workstation --out-bundle workstation.json
-hc collate --input workstation.json --input cloud.json --output collated_search.json
+hc collate --input workstation.json --input cloud.json --output collated_search.json --json
 ```
 
 ```toml

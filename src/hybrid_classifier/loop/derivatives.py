@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
 from hybrid_classifier.config.presets import BUILTIN_PRESETS, PresetKind
@@ -37,6 +39,104 @@ class CycleMetricPoint:
             raise ValueError("cycle must be >= 1")
         if self.compute_hours < 0.0:
             raise ValueError("compute_hours must be >= 0.0")
+        if self.dataset_version < 0:
+            raise ValueError("dataset_version must be >= 0")
+        if not self.eval_hash or not str(self.eval_hash).strip():
+            raise ValueError("eval_hash must be non-empty")
+        if self.gray_zone_rate is not None and not (0.0 <= self.gray_zone_rate <= 1.0):
+            raise ValueError(
+                f"gray_zone_rate must be in [0.0, 1.0], got {self.gray_zone_rate}"
+            )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CycleMetricPoint:
+        """deserialize one cycle metric point from a JSON object."""
+        required = (
+            "cycle",
+            "metric_name",
+            "metric_value",
+            "compute_hours",
+            "dataset_version",
+            "eval_hash",
+        )
+        missing = [k for k in required if k not in data or data[k] is None]
+        if missing:
+            raise ValueError(f"cycle metric point missing required field(s): {missing}")
+        return cls(
+            cycle=int(data["cycle"]),
+            metric_name=str(data["metric_name"]),
+            metric_value=float(data["metric_value"]),
+            compute_hours=float(data["compute_hours"]),
+            dataset_version=int(data["dataset_version"]),
+            eval_hash=str(data["eval_hash"]),
+            train_metric=(
+                float(data["train_metric"])
+                if data.get("train_metric") is not None
+                else None
+            ),
+            gray_zone_rate=(
+                float(data["gray_zone_rate"])
+                if data.get("gray_zone_rate") is not None
+                else None
+            ),
+            min_class_support=(
+                int(data["min_class_support"])
+                if data.get("min_class_support") is not None
+                else None
+            ),
+        )
+
+
+def load_cycle_history(path: str | Path) -> list[CycleMetricPoint]:
+    """load cycle metric points from a JSON list, JSON object, or JSONL file."""
+
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"cycle history file not found: {file_path}")
+    raw = file_path.read_text(encoding="utf-8").strip()
+    if not raw:
+        return []
+    records: list[Mapping[str, Any]]
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        records = []
+        for idx, line in enumerate(raw.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                obj = json.loads(stripped)
+            except ValueError as exc:
+                raise ValueError(
+                    f"invalid JSON in {file_path} at line {idx}: {exc}"
+                ) from exc
+            if not isinstance(obj, Mapping):
+                raise ValueError(
+                    f"expected JSON object in {file_path} at line {idx}"
+                )
+            records.append(obj)
+    else:
+        if isinstance(parsed, list):
+            if not all(isinstance(item, Mapping) for item in parsed):
+                raise ValueError(f"every entry in {file_path} must be a JSON object")
+            records = list(parsed)
+        elif isinstance(parsed, Mapping):
+            container = parsed.get("history")
+            if container is None:
+                container = parsed.get("cycles")
+            if not isinstance(container, list) or not all(
+                isinstance(item, Mapping) for item in container
+            ):
+                raise ValueError(
+                    f"JSON object in {file_path} must contain a list under 'history' or 'cycles'"
+                )
+            records = list(container)
+        else:
+            raise ValueError(
+                f"expected JSON list, JSON object with 'history'/'cycles', or JSONL in {file_path}"
+            )
+    return [CycleMetricPoint.from_dict(rec) for rec in records]
 
 
 @dataclass(frozen=True)
@@ -53,6 +153,8 @@ class CycleProgress:
     compute_hours: float
     dataset_version: int
     eval_hash: str
+    gray_zone_rate: float | None = None
+    delta_gray_zone_rate: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +168,8 @@ class CycleProgress:
             "compute_hours": self.compute_hours,
             "dataset_version": self.dataset_version,
             "eval_hash": self.eval_hash,
+            "gray_zone_rate": self.gray_zone_rate,
+            "delta_gray_zone_rate": self.delta_gray_zone_rate,
         }
 
 
@@ -89,19 +193,78 @@ class LoopGateDecision:
         }
 
 
+def _validate_and_order_history(
+    history: Sequence[CycleMetricPoint],
+    *,
+    allow_split_drift: bool = False,
+    sort_by_cycle: bool = True,
+) -> list[CycleMetricPoint]:
+    """validate cycle uniqueness, ordering, and split consistency across history."""
+
+    if not history:
+        return []
+
+    seen_cycles: set[int] = set()
+    for pt in history:
+        if pt.cycle in seen_cycles:
+            raise ValueError(f"duplicate cycle number {pt.cycle} in cycle history")
+        seen_cycles.add(pt.cycle)
+
+    if sort_by_cycle:
+        ordered = sorted(history, key=lambda pt: pt.cycle)
+    else:
+        ordered = list(history)
+        for prev, curr in zip(ordered, ordered[1:]):
+            if curr.cycle <= prev.cycle:
+                raise ValueError(
+                    f"cycle history is not strictly ordered by ascending cycle number "
+                    f"(saw cycle {prev.cycle} before cycle {curr.cycle})"
+                )
+
+    first = ordered[0]
+    for pt in ordered[1:]:
+        if pt.metric_name != first.metric_name:
+            raise ValueError(
+                f"inconsistent metric_name across cycles: cycle {first.cycle} has "
+                f"{first.metric_name!r}, cycle {pt.cycle} has {pt.metric_name!r}"
+            )
+        if not allow_split_drift:
+            if pt.eval_hash != first.eval_hash:
+                raise ValueError(
+                    f"inconsistent eval_hash across cycles: cycle {first.cycle} has "
+                    f"{first.eval_hash!r}, cycle {pt.cycle} has {pt.eval_hash!r}; "
+                    "pass allow_split_drift=True to compare across splits"
+                )
+            if pt.dataset_version != first.dataset_version:
+                raise ValueError(
+                    f"inconsistent dataset_version across cycles: cycle {first.cycle} has "
+                    f"{first.dataset_version}, cycle {pt.cycle} has {pt.dataset_version}; "
+                    "pass allow_split_drift=True to compare across dataset versions"
+                )
+    return ordered
+
+
 def compute_cycle_progress(
     history: Sequence[CycleMetricPoint],
     *,
     eps_hours: float = 1e-6,
+    allow_split_drift: bool = False,
+    sort_by_cycle: bool = True,
 ) -> list[CycleProgress]:
     """compute 1st derivative, gain per compute-hour, and 2nd derivative across cycles."""
 
     if eps_hours <= 0.0:
         raise ValueError("eps_hours must be > 0.0")
+    ordered = _validate_and_order_history(
+        history,
+        allow_split_drift=allow_split_drift,
+        sort_by_cycle=sort_by_cycle,
+    )
     out: list[CycleProgress] = []
     prev_metric: float | None = None
     prev_delta: float | None = None
-    for pt in history:
+    prev_gray: float | None = None
+    for pt in ordered:
         delta: float | None = None
         rate: float | None = None
         accel: float | None = None
@@ -116,6 +279,12 @@ def compute_cycle_progress(
             if pt.train_metric is not None
             else None
         )
+        gray_val = round(pt.gray_zone_rate, 6) if pt.gray_zone_rate is not None else None
+        delta_gray = (
+            round(pt.gray_zone_rate - prev_gray, 6)
+            if pt.gray_zone_rate is not None and prev_gray is not None
+            else None
+        )
         out.append(
             CycleProgress(
                 cycle=pt.cycle,
@@ -128,10 +297,14 @@ def compute_cycle_progress(
                 compute_hours=pt.compute_hours,
                 dataset_version=pt.dataset_version,
                 eval_hash=pt.eval_hash,
+                gray_zone_rate=gray_val,
+                delta_gray_zone_rate=delta_gray,
             )
         )
         prev_metric = pt.metric_value
         prev_delta = delta
+        if pt.gray_zone_rate is not None:
+            prev_gray = pt.gray_zone_rate
     return out
 
 
@@ -141,19 +314,41 @@ def evaluate_cycle_gate(
     target_metric: float,
     min_delta: float = 0.0,
     min_class_support: int = 5,
-    max_flat_cycles: int = 2,
+    max_flat_cycles: int = 1,
+    max_gray_zone_rate: float | None = None,
     shadow_verified: bool = False,
     diverse_exploration_exhausted: bool = True,
     eps_hours: float = 1e-6,
+    allow_split_drift: bool = False,
+    sort_by_cycle: bool = True,
 ) -> LoopGateDecision:
-    """evaluate cycle derivatives and data health to emit a structured gate decision."""
+    """evaluate cycle derivatives and data health to emit a structured gate decision.
+
+    max_flat_cycles defaults to 1 to match the single-flat-cycle (delta <= min_delta)
+    stop-and-debug policy once exploration is exhausted; callers may configure a higher
+    window when multi-cycle patience is desired.
+    """
 
     if not history:
         raise ValueError("history must contain at least one CycleMetricPoint")
     if max_flat_cycles < 1:
         raise ValueError("max_flat_cycles must be >= 1")
-    series = compute_cycle_progress(history, eps_hours=eps_hours)
-    latest_pt = history[-1]
+    if max_gray_zone_rate is not None and not (0.0 <= max_gray_zone_rate <= 1.0):
+        raise ValueError(
+            f"max_gray_zone_rate must be in [0.0, 1.0], got {max_gray_zone_rate}"
+        )
+    ordered = _validate_and_order_history(
+        history,
+        allow_split_drift=allow_split_drift,
+        sort_by_cycle=sort_by_cycle,
+    )
+    series = compute_cycle_progress(
+        ordered,
+        eps_hours=eps_hours,
+        allow_split_drift=allow_split_drift,
+        sort_by_cycle=False,
+    )
+    latest_pt = ordered[-1]
     latest = series[-1]
     gap = round(target_metric - latest.metric_value, 6)
     reasons: list[str] = []
@@ -174,7 +369,24 @@ def evaluate_cycle_gate(
             gap_to_target=gap,
         )
 
-    # 2. promotion gates: live promotion once shadow is verified, else shadow promotion.
+    # 2. gray-zone ceiling gate: surface excessive unresolved gray-zone rate before promotion.
+    if (
+        max_gray_zone_rate is not None
+        and latest_pt.gray_zone_rate is not None
+        and latest_pt.gray_zone_rate > max_gray_zone_rate
+    ):
+        reasons.append(
+            f"gray_zone_rate={latest_pt.gray_zone_rate:.4f} exceeds ceiling {max_gray_zone_rate:.4f}"
+        )
+        return LoopGateDecision(
+            action="paused_for_debug",
+            reasons=tuple(reasons),
+            progress=latest,
+            target_metric=target_metric,
+            gap_to_target=gap,
+        )
+
+    # 3. promotion gates: live promotion once shadow is verified, else shadow promotion.
     clears_target = latest.metric_value >= target_metric
     positive_gain = latest.delta_metric is not None and latest.delta_metric > min_delta
     if shadow_verified and (clears_target or positive_gain):
@@ -202,7 +414,7 @@ def evaluate_cycle_gate(
             gap_to_target=gap,
         )
 
-    # 3. stop-and-debug gate: pause track c only when flat/regressed after exploration.
+    # 4. stop-and-debug gate: pause track c when flat/regressed after exploration.
     recent_deltas = [p.delta_metric for p in series[-max_flat_cycles:] if p.delta_metric is not None]
     regressed = latest.delta_metric is not None and latest.delta_metric < -abs(min_delta)
     flat_streak = (
@@ -215,8 +427,10 @@ def evaluate_cycle_gate(
                 f"metric regressed by {latest.delta_metric:+.4f} on cycle {latest.cycle}"
             )
         if flat_streak:
+            cycle_word = "cycle" if max_flat_cycles == 1 else "cycles"
             reasons.append(
-                f"metric flat for {max_flat_cycles} consecutive cycles (min_delta={min_delta})"
+                f"metric flat for {max_flat_cycles} consecutive {cycle_word} "
+                f"(min_delta={min_delta})"
             )
         if latest.acceleration is not None and latest.acceleration < 0.0:
             reasons.append(f"negative acceleration ({latest.acceleration:+.4f})")

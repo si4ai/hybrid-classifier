@@ -149,7 +149,7 @@ def _cli_dataset(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 def test_cli_train_include_text_false_empty_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg, train, _ = _cli_dataset(tmp_path)
-    rc = main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(train)])
+    rc = main(["train", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--json"])
     out = capsys.readouterr()
     assert rc == 0, out.err
     assert json.loads(out.out)["train_items"] == 16
@@ -159,7 +159,7 @@ def test_cli_search_include_text_false_empty_text(tmp_path: Path, capsys: pytest
     cfg, train, held = _cli_dataset(tmp_path)
     rc = main(
         ["search", "--config", str(cfg), "--classifier", "demo", "--input", str(train),
-         "--heldout", str(held), "--trials", "2"]
+         "--heldout", str(held), "--trials", "2", "--json"]
     )
     out = capsys.readouterr()
     assert rc == 0, out.err
@@ -170,7 +170,7 @@ def test_cli_loop_run_include_text_false_empty_text(tmp_path: Path, capsys: pyte
     cfg, train, held = _cli_dataset(tmp_path)
     rc = main(
         ["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(train),
-         "--heldout", str(held)]
+         "--heldout", str(held), "--json"]
     )
     out = capsys.readouterr()
     assert rc == 0, out.err
@@ -184,7 +184,7 @@ def test_cli_loop_run_empty_text_real_leak_still_rejected(tmp_path: Path, capsys
     _write_jsonl(held, leaked)
     rc = main(
         ["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(train),
-         "--heldout", str(held)]
+         "--heldout", str(held), "--json"]
     )
     assert rc == 2
     assert "leak" in capsys.readouterr().err

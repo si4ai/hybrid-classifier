@@ -232,6 +232,7 @@ l2 = [0.005, 0.02]
                 host_class,
                 "--out-bundle",
                 str(out_bundle),
+                "--json",
             ],
             text=True,
             capture_output=True,
@@ -261,7 +262,7 @@ l2 = [0.005, 0.02]
     cmd = [sys.executable, "-m", "hybrid_classifier.cli.main", "collate"]
     for bp in bundle_paths:
         cmd.extend(["--input", str(bp)])
-    cmd.extend(["--output", str(collated_out)])
+    cmd.extend(["--output", str(collated_out), "--json"])
     proc_col = subprocess.run(cmd, text=True, capture_output=True, check=True)
     assert json.loads(proc_col.stdout)["bundle_count"] == 4
     written = json.loads(collated_out.read_text(encoding="utf-8"))

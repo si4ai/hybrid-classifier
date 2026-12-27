@@ -7,7 +7,7 @@ from dataclasses import asdict, replace
 import random
 import time
 from pathlib import Path
-from typing import Any, Protocol, Sequence, runtime_checkable
+from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
 from hybrid_classifier.calibration import (
     BandCalibrator,
@@ -17,7 +17,7 @@ from hybrid_classifier.calibration import (
     make_calibrator,
 )
 from hybrid_classifier.calibration.bands import apply_gray_controls
-from hybrid_classifier.config.presets import BUILTIN_PRESETS
+from hybrid_classifier.config.presets import BUILTIN_PRESETS, PresetDefinition
 from hybrid_classifier.config.schema import ClassifierConfig
 from hybrid_classifier.encoders.finetune import (
     FineTuneConfig,
@@ -40,6 +40,11 @@ from hybrid_classifier.monitor.system_monitor import SystemResourceMonitor
 from hybrid_classifier.protocols import EncoderAdapter, HeadStrategy
 from hybrid_classifier.runtime.encoder_cache import EncoderCache, EncoderKey
 from hybrid_classifier.runtime.scorer import SinglePassScorer, compute_eval_metrics
+from hybrid_classifier.search.champion import (
+    ChampionArtifact,
+    FittedCandidate,
+    persist_champion,
+)
 from hybrid_classifier.search.protocol import (
     SearchReport,
     SearchSpace,
@@ -201,16 +206,22 @@ def _tune_calibrated_profiles(
     *,
     fit_split: str,
     skip_profile: str | None = None,
+    presets: Mapping[str, PresetDefinition] | None = None,
 ) -> dict[str, OperatingProfile]:
-    """re-tune profile (low, high) bands on calibrated scores so posteriors stay aligned."""
+    """re-tune profile (low, high) bands on calibrated scores so posteriors stay aligned.
 
+    presets are the loaded catalog presets (TOML [presets.*] overrides merged over
+    the built-ins), matching loop.calibrate.CalibrateStage; None uses the built-ins.
+    """
+
+    preset_table = presets if presets is not None else BUILTIN_PRESETS
     source_prefix = f"calibrated:{fit_split}"
     tuned: dict[str, OperatingProfile] = {}
     for name, prof in profiles.items():
         if skip_profile is not None and name == skip_profile:
             tuned[name] = prof
             continue
-        preset = BUILTIN_PRESETS.get(prof.preset, BUILTIN_PRESETS["balanced"])
+        preset = preset_table.get(prof.preset, BUILTIN_PRESETS["balanced"])
         band_cal = BandCalibrator(
             precision_floor=preset.precision_floor if preset.precision_floor is not None else 0.45,
             recall_floor=preset.recall_floor if preset.recall_floor is not None else 0.60,
@@ -277,9 +288,13 @@ class ClassifierTrialEvaluator:
         calibration_bins: int | None = None,
         top_misses: int = 0,
         target_profile: str | None = None,
+        presets: Mapping[str, PresetDefinition] | None = None,
     ) -> None:
         self.classifier_cfg = classifier_cfg
         self.split = split
+        self.presets: Mapping[str, PresetDefinition] = (
+            dict(presets) if presets is not None else dict(BUILTIN_PRESETS)
+        )
         self.env_id = env_id or default_env_id()
         self.host_class = host_class
         self.monitor = SystemResourceMonitor(probe_gpu=probe_gpu)
@@ -316,6 +331,9 @@ class ClassifierTrialEvaluator:
         self._adapted_heldout = adapt_rows(self._feature_adapter, split.heldout)
         self._raw_val = list(split.val) if split.has_val else []
         self._raw_heldout = list(split.heldout)
+        # per-item outcomes of the last 3-way test evaluation, used to gate
+        # promotion on held-out test instead of validation.
+        self.last_test_outcomes: tuple[float, ...] = ()
 
     def _fit_candidate(
         self,
@@ -384,15 +402,28 @@ class ClassifierTrialEvaluator:
                 else:
                     calibrator = NoopCalibrator()
                     fit_split = "none_fallback"
+        band_scores: list[dict[str, float]] | None = None
+        band_gold: list[list[str]] = []
+        band_split = fit_split
         if calibrator.name != "none" and cal_fit_raw:
-            cal_fit_scores = calibrator.transform(cal_fit_raw)
+            band_scores = calibrator.transform(cal_fit_raw)
+            band_gold = cal_fit_gold
+        elif self.calibration_method == "none":
+            # --calibration none skips probability calibration only; bands are
+            # still tuned on the same fit split (val, else train OOF, else
+            # in-sample train) instead of leaving the raw config bands.
+            band_scores, band_gold, band_split = self._band_fit_scores(
+                spec, cache, enc_key, head, train_rows, train_vecs, train_gold
+            )
+        if band_scores:
             explicit_band = "low" in spec.hyperparams or "high" in spec.hyperparams
             profiles = _tune_calibrated_profiles(
                 profiles,
-                cal_fit_scores,
-                cal_fit_gold,
-                fit_split=fit_split,
+                band_scores,
+                band_gold,
+                fit_split=band_split,
                 skip_profile=profile_name if explicit_band else None,
+                presets=self.presets,
             )
         operating_profile = (
             self.target_profile
@@ -400,6 +431,53 @@ class ClassifierTrialEvaluator:
             else profile_name
         )
         return enc_key, head, profiles, operating_profile, calibrator, fit_split
+
+    def _band_fit_scores(
+        self,
+        spec: TrialSpec,
+        cache: EncoderCache,
+        enc_key: EncoderKey,
+        head: HeadStrategy,
+        train_rows: Sequence[LabeledRow],
+        train_vecs: Any,
+        train_gold: Sequence[list[str]],
+    ) -> tuple[list[dict[str, float]], list[list[str]], str]:
+        """raw scores for band tuning when probability calibration is off."""
+
+        if self.split.has_val:
+            val_vecs = cache.encode_items(enc_key, [r.item for r in self._adapted_val])
+            return (
+                head.predict_scores(val_vecs),
+                [list(r.labels) for r in self._adapted_val],
+                "val",
+            )
+        trainer = _build_trainer_for_spec(spec, self.classifier_cfg)
+        oof_scores, folds_used = compute_oof_scores(
+            train_vecs,
+            train_gold,
+            self.classifier_cfg.labels,
+            [r.group_key for r in train_rows],
+            trainer,
+            n_splits=5,
+            seed=spec.seed,
+        )
+        if oof_scores and folds_used >= 2:
+            return list(oof_scores), [list(g) for g in train_gold], "train_oof"
+        return head.predict_scores(train_vecs), [list(g) for g in train_gold], "train"
+
+    def fit_champion(self, spec: TrialSpec) -> FittedCandidate:
+        """refit one recipe exactly as its trial did, keeping the encoder for persistence."""
+
+        enc_key, head, profiles, profile_name, calibrator, fit_split = self._fit_candidate(spec)
+        encoder = self._encoder_cache.get_encoder(enc_key)
+        return FittedCandidate(
+            encoder=encoder,
+            head=head,
+            profiles=profiles,
+            profile_name=profile_name,
+            calibrator=calibrator,
+            fit_split=fit_split,
+        )
 
     def evaluate(self, spec: TrialSpec) -> TrialResult:
         eval_rows = list(self._adapted_val) if self.split.has_val else list(self._adapted_heldout)
@@ -580,6 +658,7 @@ class ClassifierTrialEvaluator:
             allow_judge=False,
         )
         gold = [list(r.labels) for r in target_rows]
+        self.last_test_outcomes = ()
 
         error_analysis_dict: dict[str, Any] | None = None
         if k > 0:
@@ -621,6 +700,7 @@ class ClassifierTrialEvaluator:
                 ev = p_ev
                 gzr = p_gzr
         assert ev is not None
+        self.last_test_outcomes = _per_item_f1(preds, gold, profile_name)
         cal_metrics = compute_calibration_metrics(
             [p.scores for p in preds],
             gold,
@@ -671,6 +751,50 @@ def _operating_preferred_error(evaluator: Any) -> str:
     if prof is None:
         return "false_negative"
     return str(prof.preferred_error)
+
+
+def _heldout_gate_challenger(
+    challenger: TrialResult,
+    test_evaluation: Mapping[str, Any],
+    test_outcomes: Sequence[float],
+    *,
+    metric: str,
+    confidence_level: float,
+    resamples: int,
+    seed: int,
+) -> TrialResult:
+    """copy of the winning trial whose gate metric, CI, and outcomes come from held-out test.
+
+    The CI is anchored on the held-out point estimate with the bootstrap
+    half-width of the held-out per-item F1, the same construction trials use.
+    """
+
+    test_metrics = dict(test_evaluation.get("metrics", {}))
+    value = float(test_metrics.get(metric, test_metrics.get("micro_f1", 0.0)))
+    outcomes = tuple(float(x) for x in test_outcomes)
+    metrics = dict(challenger.metrics)
+    metrics[metric] = value
+    ci = dict(challenger.ci)
+    if outcomes:
+        item_ci = bootstrap_ci(
+            outcomes,
+            confidence_level=confidence_level,
+            resamples=resamples,
+            seed=seed,
+            metric="item_f1",
+        )
+        half_lo = max(0.0, item_ci.estimate - item_ci.lower)
+        half_hi = max(0.0, item_ci.upper - item_ci.estimate)
+        ci[metric] = replace(
+            item_ci,
+            metric=metric,
+            estimate=value,
+            lower=max(0.0, value - half_lo),
+            upper=min(1.0, value + half_hi),
+        )
+    else:
+        ci.pop(metric, None)
+    return replace(challenger, metrics=metrics, ci=ci, per_item_outcomes=outcomes)
 
 
 class ParallelSearchRunner:
@@ -747,6 +871,7 @@ class ParallelSearchRunner:
         seed: int = 0,
         incumbent: TrialResult | None = None,
         out_bundle: str | Path | None = None,
+        artifact_dir: str | Path | None = None,
     ) -> SearchReport:
         all_results: list[TrialResult] = []
         specs_by_id: dict[str, TrialSpec] = {}
@@ -806,6 +931,9 @@ class ParallelSearchRunner:
 
         test_evaluation: dict[str, Any] | None = None
         error_analysis: dict[str, Any] | None = None
+        winner_spec = (
+            specs_by_id.get(best_challenger.trial_id) if best_challenger is not None else None
+        )
         if (
             best_challenger is not None
             and best_challenger.trial_id in specs_by_id
@@ -813,6 +941,75 @@ class ParallelSearchRunner:
         ):
             test_evaluation, error_analysis = self.evaluator.evaluate_selected(
                 specs_by_id[best_challenger.trial_id]
+            )
+
+        promotion_split = "val" if str(getattr(self.evaluator, "split_mode", "")) == "train_val_test" else "heldout"
+        if (
+            promotion is not None
+            and best_challenger is not None
+            and test_evaluation is not None
+            and promotion_split == "val"
+        ):
+            # 3-way split: trials rank on val, so gate promotion on the winner's
+            # untouched held-out test metrics instead of its validation metrics.
+            gate_challenger = _heldout_gate_challenger(
+                best_challenger,
+                test_evaluation,
+                getattr(self.evaluator, "last_test_outcomes", ()),
+                metric=space.objectives[0].metric,
+                confidence_level=space.confidence_level,
+                resamples=space.bootstrap_resamples,
+                seed=seed,
+            )
+            gate_incumbent = incumbent
+            if (
+                incumbent is not None
+                and incumbent.trial_id in specs_by_id
+                and hasattr(self.evaluator, "evaluate_selected")
+            ):
+                # score the incumbent on the same held-out test rows as the winner.
+                inc_test, _ = self.evaluator.evaluate_selected(
+                    specs_by_id[incumbent.trial_id], top_misses=0
+                )
+                if inc_test is not None:
+                    gate_incumbent = _heldout_gate_challenger(
+                        incumbent,
+                        inc_test,
+                        getattr(self.evaluator, "last_test_outcomes", ()),
+                        metric=space.objectives[0].metric,
+                        confidence_level=space.confidence_level,
+                        resamples=space.bootstrap_resamples,
+                        seed=seed,
+                    )
+            heldout_decision = evaluate_promotion(
+                gate_challenger,
+                gate_incumbent,
+                metric=space.objectives[0].metric,
+                margin=space.promotion_margin,
+                confidence_level=space.confidence_level,
+                resamples=space.bootstrap_resamples,
+                seed=seed,
+                preferred_error=_operating_preferred_error(self.evaluator),
+            )
+            promotion = replace(
+                heldout_decision,
+                reason=f"{heldout_decision.reason} (gate split: held-out test)",
+            )
+            promotion_split = "test"
+
+        champion: ChampionArtifact | None = None
+        if (
+            artifact_dir is not None
+            and best_challenger is not None
+            and winner_spec is not None
+            and hasattr(self.evaluator, "fit_champion")
+        ):
+            champion = persist_champion(
+                artifact_dir=artifact_dir,
+                classifier=space.classifier,
+                spec=winner_spec,
+                fitted=self.evaluator.fit_champion(winner_spec),
+                seed=seed,
             )
 
         split_mode = str(getattr(self.evaluator, "split_mode", "train_heldout"))
@@ -847,6 +1044,8 @@ class ParallelSearchRunner:
             n_val=n_val,
             n_test=n_test,
             n_deduped=n_deduped,
+            champion_artifact=champion.to_dict() if champion is not None else None,
+            promotion_split=promotion_split if promotion is not None else None,
         )
 
         if out_bundle is not None:
@@ -884,6 +1083,10 @@ class ParallelSearchRunner:
                 summary["n_deduped"] = n_deduped
             if test_evaluation is not None:
                 summary["test_evaluation"] = dict(test_evaluation)
+            if champion is not None:
+                summary["champion_artifact"] = champion.to_dict()
+            if report.promotion_split is not None:
+                summary["promotion_split"] = report.promotion_split
             if error_analysis is not None:
                 # telemetry bundles never store raw text snippets.
                 summary["error_analysis"] = strip_error_analysis_text(error_analysis)

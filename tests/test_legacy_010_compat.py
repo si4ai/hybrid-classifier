@@ -61,7 +61,7 @@ def _legacy_store(tmp_path: Path, cfg_path: Path) -> tuple[ArtifactStore, Path]:
     """train with 0.1.1, then rewrite v0001 into the exact 0.1.0 manifest shape."""
 
     rows = _write_rows(tmp_path / "seed.jsonl")
-    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows)]) == 0
+    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows), "--json"]) == 0
     root = tmp_path / "artifacts" / "demo"
     manifest_path = root / "v0001" / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -117,7 +117,7 @@ def test_legacy_010_cli_predict_train_loop_and_serve(
     capsys.readouterr()
     rows = tmp_path / "seed.jsonl"
 
-    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "http api"]) == 0
+    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "http api", "--json"]) == 0
     pred = json.loads(capsys.readouterr().out)
     assert pred[0]["artifact_version"] == "v0001"
 
@@ -128,7 +128,7 @@ def test_legacy_010_cli_predict_train_loop_and_serve(
         server.server_close()
 
     # hc train loads current first; it must succeed and publish a hashed v0002.
-    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows)]) == 0
+    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["version"] == "v0002"
     v2 = json.loads((store.root / "v0002" / "manifest.json").read_text(encoding="utf-8"))
     assert isinstance(v2.get("manifest_sha256"), str) and len(v2["manifest_sha256"]) == 64
@@ -136,13 +136,13 @@ def test_legacy_010_cli_predict_train_loop_and_serve(
     store.verify_version("v0002")
 
     assert (
-        main(["loop", "rollback", "--config", str(cfg_path), "--classifier", "demo", "--to-version", "v0001"])
+        main(["loop", "rollback", "--config", str(cfg_path), "--classifier", "demo", "--to-version", "v0001", "--json"])
         == 0
     )
     capsys.readouterr()
     assert store.current_version() == "v0001"
 
-    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "css ui"]) == 0
+    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "css ui", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)[0]["artifact_version"] == "v0001"
 
 
@@ -155,7 +155,7 @@ def test_legacy_010_loop_run_succeeds(tmp_path: Path, capsys: pytest.CaptureFixt
         shutil.copy(EXAMPLE_INPUT, data)
     else:
         _write_rows(data)
-    rc = main(["loop", "run", "--config", str(cfg_path), "--classifier", "demo", "--input", str(data)])
+    rc = main(["loop", "run", "--config", str(cfg_path), "--classifier", "demo", "--input", str(data), "--json"])
     out = capsys.readouterr()
     assert rc == 0, out
     assert store.current_version() is not None
@@ -167,19 +167,19 @@ def test_legacy_010_default_rollback_to_legacy_version(
     cfg_path = _write_config(tmp_path)
     store, _ = _legacy_store(tmp_path, cfg_path)
     rows = tmp_path / "seed.jsonl"
-    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows)]) == 0
+    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows), "--json"]) == 0
     assert store.current_version() == "v0002"
     capsys.readouterr()
-    assert main(["loop", "rollback", "--config", str(cfg_path), "--classifier", "demo"]) == 0
+    assert main(["loop", "rollback", "--config", str(cfg_path), "--classifier", "demo", "--json"]) == 0
     assert store.current_version() == "v0001"
-    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "api"]) == 0
+    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "api", "--json"]) == 0
 
 
 @pytest.mark.parametrize("bad", ["", "0" * 64, "not-a-hash", 123, ["x"]])
 def test_hashed_artifact_with_bad_manifest_sha256_fails_closed(tmp_path: Path, bad: object) -> None:
     cfg_path = _write_config(tmp_path)
     rows = _write_rows(tmp_path / "seed.jsonl")
-    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows)]) == 0
+    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows), "--json"]) == 0
     store = ArtifactStore(tmp_path / "artifacts", "demo")
     manifest_path = store.root / "v0001" / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -188,13 +188,13 @@ def test_hashed_artifact_with_bad_manifest_sha256_fails_closed(tmp_path: Path, b
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
     with pytest.raises(ManifestHashMismatchError):
         store.verify_version("v0001")
-    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "api"]) == 2
+    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "api", "--json"]) == 2
 
 
 def test_hashed_artifact_stripped_digest_fails_closed(tmp_path: Path) -> None:
     cfg_path = _write_config(tmp_path)
     rows = _write_rows(tmp_path / "seed.jsonl")
-    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows)]) == 0
+    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows), "--json"]) == 0
     store = ArtifactStore(tmp_path / "artifacts", "demo")
     manifest_path = store.root / "v0001" / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -208,7 +208,7 @@ def test_hashed_artifact_stripped_digest_fails_closed(tmp_path: Path) -> None:
 def test_hashed_artifact_tampered_file_fails_closed(tmp_path: Path) -> None:
     cfg_path = _write_config(tmp_path)
     rows = _write_rows(tmp_path / "seed.jsonl")
-    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows)]) == 0
+    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows), "--json"]) == 0
     store = ArtifactStore(tmp_path / "artifacts", "demo")
     head_path = store.root / "v0001" / "head.json"
     head_path.write_text(head_path.read_text(encoding="utf-8") + " ", encoding="utf-8")

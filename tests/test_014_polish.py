@@ -25,7 +25,7 @@ from tests import test_task_ranker as ranker_t
 
 
 def _predict_json(capsys, cfg: Path, name: str, text: str) -> dict:
-    assert main(["predict", "--config", str(cfg), "--classifier", name, "--text", text, "--no-judge"]) == 0
+    assert main(["predict", "--config", str(cfg), "--classifier", name, "--text", text, "--no-judge", "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
     assert len(rows) == 1
     return rows[0]
@@ -36,7 +36,7 @@ def test_cli_predict_surfaces_ranker_fields(tmp_path: Path, capsys) -> None:
     items, gold = ranker_t._rows(120, 1, ambiguous=12)
     train = tmp_path / "train.jsonl"
     ranker_t._write_jsonl(train, items, gold)
-    assert main(["train", "--config", str(cfg), "--classifier", "router", "--input", str(train)]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "router", "--input", str(train), "--json"]) == 0
     capsys.readouterr()
     row = _predict_json(capsys, cfg, "router", ranker_t.WORDS["route.billing"])
     assert row["task"] == "ranker"
@@ -49,7 +49,7 @@ def test_cli_predict_surfaces_ranker_fields(tmp_path: Path, capsys) -> None:
 
 def test_cli_predict_surfaces_binary_score(tmp_path: Path, capsys) -> None:
     cfg, train, _ = binary_t._write_cli_files(tmp_path)
-    assert main(["train", "--config", str(cfg), "--classifier", "spam", "--input", str(train)]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "spam", "--input", str(train), "--json"]) == 0
     capsys.readouterr()
     text = json.loads(train.read_text(encoding="utf-8").splitlines()[0])["text"]
     row = _predict_json(capsys, cfg, "spam", text)
@@ -60,7 +60,7 @@ def test_cli_predict_surfaces_binary_score(tmp_path: Path, capsys) -> None:
 
 def test_cli_predict_surfaces_multiclass_top1_and_margin(tmp_path: Path, capsys) -> None:
     cfg, train, held = multiclass_t._write_files(tmp_path)
-    assert main(["train", "--config", str(cfg), "--classifier", "triage", "--input", str(train)]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "triage", "--input", str(train), "--json"]) == 0
     capsys.readouterr()
     text = json.loads(held.read_text(encoding="utf-8").splitlines()[0])["text"]
     row = _predict_json(capsys, cfg, "triage", text)
@@ -72,7 +72,7 @@ def test_cli_predict_surfaces_multiclass_top1_and_margin(tmp_path: Path, capsys)
 
 def test_cli_predict_surfaces_anomaly_score(tmp_path: Path, capsys) -> None:
     cfg, train = anomaly_t._write_cli_files(tmp_path)
-    assert main(["train", "--config", str(cfg), "--classifier", "det", "--input", str(train)]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "det", "--input", str(train), "--json"]) == 0
     capsys.readouterr()
     text = json.loads(train.read_text(encoding="utf-8").splitlines()[0])["text"]
     row = _predict_json(capsys, cfg, "det", text)
@@ -83,7 +83,7 @@ def test_cli_predict_surfaces_anomaly_score(tmp_path: Path, capsys) -> None:
 
 def test_cli_predict_surfaces_cascade_stage_details(tmp_path: Path, capsys) -> None:
     cfg, train = cascade_t._write_cli_files(tmp_path)
-    assert main(["train", "--config", str(cfg), "--classifier", "hier", "--input", str(train)]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "hier", "--input", str(train), "--json"]) == 0
     capsys.readouterr()
     text = json.loads(train.read_text(encoding="utf-8").splitlines()[0])["text"]
     row = _predict_json(capsys, cfg, "hier", text)
@@ -173,9 +173,9 @@ def test_ranker_loop_cli_reports_gate_decision(tmp_path: Path, capsys) -> None:
     items, gold = ranker_t._rows(160, 1, ambiguous=8)
     train = tmp_path / "train.jsonl"
     ranker_t._write_jsonl(train, items, gold)
-    assert main(["loop", "run", "--config", str(cfg), "--classifier", "router", "--input", str(train)]) == 0
+    assert main(["loop", "run", "--config", str(cfg), "--classifier", "router", "--input", str(train), "--json"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["decision"] == "promote"
     assert out["gate"]["metric"] == "top1_accuracy"
     assert out["split"]["heldout_items"] > 0
-    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "router"]) in (0, 2)
+    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "router", "--json"]) in (0, 2)
