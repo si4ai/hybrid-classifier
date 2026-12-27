@@ -31,12 +31,12 @@ def _out(capsys) -> tuple[str, str]:
 
 def test_binary_daemon_url_cli_output_matches_local(tmp_path: Path, capsys) -> None:
     cfg, train, _ = binary_t._write_cli_files(tmp_path)
-    assert main(["train", "--config", str(cfg), "--classifier", "spam", "--input", str(train), "--calibrate-bands"]) == 0
+    assert main(["train", "--config", str(cfg), "--classifier", "spam", "--input", str(train), "--calibrate-bands", "--json"]) == 0
     _out(capsys)
     text = json.loads(train.read_text(encoding="utf-8").splitlines()[0])["text"]
     base = ["--config", str(cfg), "--classifier", "spam", "--text", text,
             "--profile", "recall", "--profile", "balanced", "--profile", "precision", "--no-judge"]
-    assert main(["predict", *base]) == 0
+    assert main(["predict", *base, "--json"]) == 0
     local = json.loads(_out(capsys)[0])
     assert local[0]["task"] == "binary"
     assert local[0]["positive_label"] == "spam"
@@ -46,7 +46,7 @@ def test_binary_daemon_url_cli_output_matches_local(tmp_path: Path, capsys) -> N
     runner = DaemonRunner(build_server(catalog, host="127.0.0.1", port=0)).start()
     try:
         for command in ("predict", "classify"):
-            assert main([command, *base, "--daemon-url", runner.url]) == 0
+            assert main([command, *base, "--daemon-url", runner.url, "--json"]) == 0
             remote = json.loads(_out(capsys)[0])
             assert remote == local
             assert remote[0]["task"] == "binary"
@@ -110,7 +110,7 @@ def test_multiclass_loop_gate_rejects_regressed_candidate_and_rolls_back(tmp_pat
 
 def test_multiclass_loop_cli_reports_gate_and_rollback(tmp_path: Path, capsys) -> None:
     cfg, train, held = multiclass_t._write_files(tmp_path)
-    run = ["loop", "run", "--config", str(cfg), "--classifier", "triage", "--input", str(train)]
+    run = ["loop", "run", "--config", str(cfg), "--classifier", "triage", "--input", str(train), "--json"]
     assert main(run) == 0
     first = json.loads(_out(capsys)[0])
     for key in ("decision", "candidate_version", "incumbent_version", "current_version", "gate", "split", "protocol_violations"):
@@ -120,7 +120,7 @@ def test_multiclass_loop_cli_reports_gate_and_rollback(tmp_path: Path, capsys) -
     v1 = first["current_version"]
 
     # only one promoted version: rollback is refused with exit 2
-    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "triage"]) == 2
+    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "triage", "--json"]) == 2
     assert "no previously promoted version" in _out(capsys)[1]
 
     assert main(run) == 0
@@ -130,7 +130,7 @@ def test_multiclass_loop_cli_reports_gate_and_rollback(tmp_path: Path, capsys) -
     v2 = second["current_version"]
     assert v2 != v1
 
-    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "triage"]) == 0
+    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "triage", "--json"]) == 0
     rolled = json.loads(_out(capsys)[0])
     assert rolled["decision"] == "rollback"
     assert rolled["current_version"] == v1
@@ -140,10 +140,10 @@ def test_multiclass_alias_loop_rollback_no_traceback(tmp_path: Path, capsys) -> 
     cfg, train, held = multiclass_t._write_files(tmp_path)
     text = cfg.read_text(encoding="utf-8").replace('task = "multiclass"', 'task = "multi_class"')
     cfg.write_text(text, encoding="utf-8")
-    assert main(["loop", "run", "--config", str(cfg), "--classifier", "triage", "--input", str(train)]) == 0
+    assert main(["loop", "run", "--config", str(cfg), "--classifier", "triage", "--input", str(train), "--json"]) == 0
     out = json.loads(_out(capsys)[0])
     assert out["task"] == "multiclass" and out["decision"] == "promote"
-    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "triage"]) == 2
+    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "triage", "--json"]) == 2
     assert "traceback" not in _out(capsys)[1].lower()
 
 

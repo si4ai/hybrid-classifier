@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from typing import Any
 
+from hybrid_classifier.actions.protocol import LoopLifecycleEvent
+from hybrid_classifier.actions.webhook import (
+    add_webhook_cli_args,
+    build_webhook_adapter_from_args,
+)
 from hybrid_classifier.calibration import CALIBRATION_METHODS
+from hybrid_classifier.cli.output import emit
 from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.loop.curate import CurateStage, load_rows_jsonl
 from hybrid_classifier.search.protocol import default_search_registry
@@ -68,6 +73,7 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
 
     report_progress(stage="plan", progress_pct=0, stage_detail="loading search space and rows")
     try:
+        webhook_adapter = build_webhook_adapter_from_args(args)
         cfg = load_config(args.config)
         if args.classifier not in cfg.classifiers:
             raise ValueError(f"unknown classifier {args.classifier!r}")
@@ -162,7 +168,34 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
         except Exception:
             pass
     _record_search_learning(cfg.runtime.state_dir, args.classifier, report, len(split.train))
-    print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    report_dict = report.to_dict()
+    if webhook_adapter is not None:
+        promo = report_dict.get("promotion") or {}
+        best = report_dict.get("best_trial") or {}
+        best_metrics = best.get("metrics") or {}
+        test_f1 = best_metrics.get("test_micro_f1", best_metrics.get("micro_f1"))
+        delta_est = promo.get("delta_estimate")
+        artifact_path = str(
+            report_dict.get("artifact_path")
+            or promo.get("artifact_path")
+            or ""
+        )
+        ev = LoopLifecycleEvent(
+            event_type="candidate_ready" if promo.get("promote") else "wave_finished",
+            classifier=str(args.classifier),
+            test_micro_f1=float(test_f1) if isinstance(test_f1, (int, float)) else None,
+            delta=float(delta_est) if isinstance(delta_est, (int, float)) else None,
+            split_hash=str(getattr(split, "split_hash", "") or ""),
+            artifact_path=artifact_path,
+            metrics={
+                "completed_trials": report.completed_trials,
+                "failed_trials": report.failed_trials,
+                "total_trials": report.total_trials,
+            },
+        )
+        receipt = webhook_adapter.dispatch(ev)
+        report_dict["webhook_receipt"] = receipt.to_dict()
+    emit(report_dict, args)
     if report.total_trials > 0 and report.completed_trials == 0:
         errors = sorted({str(t.error) for t in report.trials if t.error})
         from hybrid_classifier.cli import usage as cli_usage
@@ -275,6 +308,7 @@ def register_search_subcommand(subparsers: Any) -> None:
         default=None,
         help="optional path to write env-stamped trial telemetry bundle JSON.",
     )
+    add_webhook_cli_args(p_search)
     p_search.set_defaults(func=cmd_search)
 
 

@@ -295,8 +295,7 @@ def test_loop_run_detects_leak_via_cli(tmp_path: Path, capsys: pytest.CaptureFix
             "--input",
             str(tmp_path / "train.jsonl"),
             "--heldout",
-            str(tmp_path / "heldout.jsonl"),
-        ]
+            str(tmp_path / "heldout.jsonl"), "--json"]
     )
     assert code == 2
     assert "leak" in capsys.readouterr().err
@@ -317,8 +316,7 @@ def test_cli_loop_run_and_rollback(tmp_path: Path, capsys: pytest.CaptureFixture
                 "--input",
                 str(tmp_path / "all.jsonl"),
                 "--trainer",
-                "prototype",
-            ]
+                "prototype", "--json"]
         )
         == 0
     )
@@ -326,7 +324,7 @@ def test_cli_loop_run_and_rollback(tmp_path: Path, capsys: pytest.CaptureFixture
     assert out["decision"] in {"promote", "reject"}
     assert [t["stage"] for t in out["telemetry"]] == list(STAGE_ORDER)
     with pytest.raises(SystemExit) as exc:
-        main(["loop", "--help"])
+        main(["loop", "--help", "--json"])
     assert exc.value.code == 0
 
 
@@ -344,7 +342,7 @@ def _flipped(rows: list[dict[str, object]]) -> list[dict[str, object]]:
 
 def _rollback_cli(cfg_path: Path, *extra: str) -> int:
     return main(
-        ["loop", "rollback", "--config", str(cfg_path), "--classifier", "demo", *extra]
+        ["loop", "rollback", "--config", str(cfg_path), "--classifier", "demo", *extra, "--json"]
     )
 
 
