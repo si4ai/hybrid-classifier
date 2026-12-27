@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from hybrid_classifier.cli.main import main
-from hybrid_classifier.config.loader import load_config_dict
+from hybrid_classifier.config.loader import load_config, load_config_dict
 from hybrid_classifier.encoders import onnx_export
 from hybrid_classifier.encoders.onnx_sentence import OnnxSentenceEncoder, prepare_tokenizer, wants_onnx
 from hybrid_classifier.encoders.sentence_transformer import SentenceTransformerEncoder
@@ -517,21 +517,30 @@ def test_real_onnx_installed_tokenizers_encode_identically() -> None:
     assert len(ids) <= 512
 
 
+def _toml_path(path: Path) -> str:
+    """quote a path as a toml basic string (json escapes match toml for backslash and quote).
+
+    windows paths contain backslashes, which an unescaped toml basic string reads
+    as escapes (a backslash followed by u is an invalid hex value).
+    """
+    return json.dumps(str(path))
+
+
 def _cli_config(tmp_path: Path, model_dir: Path) -> Path:
     cfg = tmp_path / "onnx.toml"
     cfg.write_text(
         "\n".join(
             [
                 "[runtime]",
-                f'artifact_dir = "{tmp_path / "artifacts"}"',
-                f'state_dir = "{tmp_path / "state"}"',
+                f"artifact_dir = {_toml_path(tmp_path / 'artifacts')}",
+                f"state_dir = {_toml_path(tmp_path / 'state')}",
                 "",
                 "[classifiers.st]",
                 'labels = ["a", "b"]',
                 "",
                 "[classifiers.st.encoder]",
                 'type = "onnx_sentence"',
-                f'model_path = "{model_dir}"',
+                f"model_path = {_toml_path(model_dir)}",
                 "",
                 "[classifiers.st.head]",
                 'type = "linear_logistic"',
@@ -578,6 +587,19 @@ def test_cli_predict_encoder_load_failure_exits_2_json(tmp_path: Path) -> None:
     assert chr(84) + "raceback" not in proc.stderr
     payload = json.loads(proc.stderr.strip().splitlines()[-1])
     assert "encoder load failed" in payload["error"]
+
+
+def test_cli_config_keeps_windows_backslash_paths_valid_toml(tmp_path: Path) -> None:
+    """a windows-style path with backslashes must round-trip through the cli config toml.
+
+    on linux a backslash is an ordinary filename character, so a model dir named
+    with backslashes reproduces the windows failure (invalid hex value) here.
+    """
+    model_dir = tmp_path / "win\\Users\\runneradmin\\missing"
+    cfg = _cli_config(tmp_path, model_dir)
+    loaded = load_config(cfg).classifiers["st"].encoder.model_path
+    assert loaded == str(model_dir)
+    assert "\\" in loaded
 
 
 def test_cli_predict_missing_model_keeps_exit_2_json(tmp_path: Path) -> None:
