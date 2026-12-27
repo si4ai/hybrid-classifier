@@ -58,6 +58,8 @@ jobs:
       python_versions: '["3.10", "3.13"]'
       install_cmd: 'pip install -e ".[dev]"'
       pytest_args: "-n 1"
+      # macos pytest runs off-peak in macos-check.yml, never in ci_gate
+      run_macos: false
 
   package:
     name: package
