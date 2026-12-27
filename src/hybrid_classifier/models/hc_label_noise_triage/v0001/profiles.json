@@ -1,0 +1,41 @@
+{
+  "balanced": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.5,
+      "low": 0.5,
+      "source": "cycle3:stack_flag:locked_val"
+    },
+    "gray_fallback": "undecided",
+    "name": "balanced",
+    "preferred_error": "equal",
+    "preset": "balanced",
+    "rationale": "accept iff stack_flag_1; band 0.5/0.5 leaves no gray between the two token scores."
+  },
+  "precision": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.5,
+      "low": 0.5,
+      "source": "cycle3:stack_flag:locked_val"
+    },
+    "gray_fallback": "reject",
+    "name": "precision",
+    "preferred_error": "false_negative",
+    "preset": "precision",
+    "rationale": "same stack_flag decision; precision-biased fallback unused because gray is empty."
+  },
+  "recall": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.5,
+      "low": 0.5,
+      "source": "cycle3:stack_flag:locked_val"
+    },
+    "gray_fallback": "accept",
+    "name": "recall",
+    "preferred_error": "false_positive",
+    "preset": "recall",
+    "rationale": "same stack_flag decision; recall-biased fallback unused because gray is empty."
+  }
+}

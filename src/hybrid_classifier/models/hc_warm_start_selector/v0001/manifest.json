@@ -1,0 +1,40 @@
+{
+  "allow_judge": false,
+  "calibration": "temperature",
+  "calibration_fit_split": "val",
+  "classifier": "hc_warm_start_selector",
+  "encoder": {
+    "device": "cpu",
+    "dims": 256,
+    "dtype": "float32",
+    "encoder_id": "hash-proj-v1",
+    "revision": "1",
+    "type": "hash_projection"
+  },
+  "files": {
+    "calibrator.json": "9fd748f6de86cf3a3270b6cc9739abf8f72c9d2b4b1c539962fe938feec1f5db",
+    "head.json": "15b251301e391a616754a481c3dcdf84d522d5f69891cc4bc3d8e9b81ce9babf",
+    "profiles.json": "6a814a4fc9d3edaffebe6ffc12ee0577050274bfd78e06f405965c46fc775b3e"
+  },
+  "head_type": "linear_logistic",
+  "hyperparams": {
+    "epochs": 40,
+    "l2": 0.01,
+    "learning_rate": 0.1
+  },
+  "labels": [
+    "strong_start"
+  ],
+  "manifest_sha256": "af2cb184f01f21d237e0a2ec2a47b8bf9859a042d4d271b26699bce1221c5400",
+  "profiles": [
+    "balanced",
+    "precision",
+    "recall"
+  ],
+  "seed": 42,
+  "shadow_only": true,
+  "source": "hc search grid temperature winner grid-r0-t015-d264b0 cycle1 hc_warm_start_selector",
+  "status": "promoted",
+  "trial_id": "grid-r0-t015-d264b0",
+  "version": "v0001"
+}

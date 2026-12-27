@@ -1,0 +1,46 @@
+{
+  "allow_judge": false,
+  "calibration": "platt",
+  "calibration_fit_split": "val",
+  "classifier": "hc_judge_router",
+  "encoder": {
+    "device": "cpu",
+    "dims": 512,
+    "dtype": "float32",
+    "encoder_id": "hash-proj-v1",
+    "revision": "1",
+    "type": "hash_projection"
+  },
+  "files": {
+    "calibrator.json": "d89e29e4d308d6957aaf4986778d7a822942e870cf2ed360c34e6d2e046abb17",
+    "head.json": "abf94db2b07c4b140ae4abfb26528a219aeb7fecfe090611fc5c88ae819f0bfa",
+    "profiles.json": "35af23e060809e93f5ee7e7f2f76f623e60f28c8cedb35db4193536900c342a6"
+  },
+  "head": {
+    "epochs": 80,
+    "l2": 0.005,
+    "learning_rate": 0.1,
+    "type": "linear_logistic"
+  },
+  "head_type": "linear_logistic",
+  "hyperparams": {
+    "epochs": 40,
+    "l2": 0.0005,
+    "learning_rate": 0.05
+  },
+  "labels": [
+    "likely_wrong"
+  ],
+  "manifest_sha256": "e9e9de0a5fb210eb6b745ef8710db0db820559cf81986a547af25c15ca2def5b",
+  "profiles": [
+    "balanced",
+    "precision",
+    "recall"
+  ],
+  "seed": 42,
+  "shadow_only": true,
+  "source": "hc search grid platt winner grid-r0-t024-ee9e82 cycle7_v2 15-classifier fleet",
+  "status": "candidate",
+  "trial_id": "grid-r0-t024-ee9e82",
+  "version": "v0001"
+}

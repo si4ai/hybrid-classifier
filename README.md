@@ -29,8 +29,17 @@ current mode (live vs shadow vs training), and where each runs:
 | `agent-efficiency-dashboard` (`aed`) | `aed_cli_error_quality` | shadow | bundled shadow | `aed sessions` CLI error quality scoring |
 | `agent-efficiency-dashboard` (`aed`) | `aed_rework_attribution` | shadow | bundled shadow | `aed sessions` rework attribution |
 | `agent-efficiency-dashboard` (`aed`) | `aed_task_complexity` | shadow | bundled shadow | `aed sessions` task complexity scoring |
-| `hybrid-classifier` (`hc`) | `hc_judge_router` | In training | internal meta-classifier | escalation / judge routing loop |
-| `hybrid-classifier` (`hc`) | `hc_label_noise_triage` | In training | internal meta-classifier | dataset label-noise curation loop |
+| `hybrid-classifier` (`hc`) | `hc_judge_router` | shadow | bundled `v0001` | judge routing path in `hc predict` and `hc classify` (log only) |
+| `hybrid-classifier` (`hc`) | `hc_label_noise_triage` | shadow | bundled `v0001` | `hc eval` label triage (log only) |
+| `hybrid-classifier` (`hc`) | `hc_warm_start_selector` | shadow | bundled `v0001` | `hc search` trial results (log only) |
+
+Self-hosted meta-classifiers ship inside the `hc` package under
+`src/hybrid_classifier/models/<name>/v0001/` and run in shadow mode only. Shadow
+logging is off by default; set `HC_META_SHADOW_LOG=<path.jsonl>` to append one
+shadow row per observed item or trial. Shadow rows never change live routing,
+labeling, or search order, and a missing artifact or feature only skips the row.
+`hc_judge_router` scores rows whose item metadata carries the training feature
+text under `hc_judge_router_features`; other rows are logged as skipped.
 
 ### 0.2.3 additions
 
