@@ -15,7 +15,11 @@ from hybrid_classifier.calibration import CALIBRATION_METHODS
 from hybrid_classifier.cli.output import emit
 from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.loop.curate import CurateStage, load_rows_jsonl
-from hybrid_classifier.search.protocol import default_search_registry
+from hybrid_classifier.loop.slicing import (
+    format_slice_breakdown_markdown,
+    load_slice_baseline,
+)
+from hybrid_classifier.search.protocol import ObjectiveSpec, default_search_registry
 from hybrid_classifier.search.runner import ClassifierTrialEvaluator, ParallelSearchRunner
 from hybrid_classifier.search.space_loader import (
     default_search_space_for_classifier,
@@ -123,6 +127,26 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
         else:
             target_profile = None
 
+        cli_objective = getattr(args, "objective", None)
+        if cli_objective:
+            direction = "min" if cli_objective in ("latency_ms", "gray_zone_rate", "judge_cost", "ece", "brier_score") else "max"
+            from dataclasses import replace as _replace
+
+            other_objs = tuple(o for o in space.objectives if o.metric != cli_objective)
+            space = _replace(
+                space,
+                objectives=(ObjectiveSpec(metric=str(cli_objective), direction=direction),) + other_objs,
+            )
+
+        slice_by = getattr(args, "slice_by", None)
+        baseline_path = getattr(args, "baseline", None)
+        baseline_map = (
+            load_slice_baseline(baseline_path, profile=target_profile or cls_cfg.default_profile)
+            if baseline_path
+            else None
+        )
+        regression_margin = float(getattr(args, "regression_margin", 0.0) or 0.0)
+
         evaluator = ClassifierTrialEvaluator(
             classifier_cfg=cls_cfg,
             split=split,
@@ -136,6 +160,9 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
             top_misses=int(getattr(args, "top_misses", 0) or 0),
             target_profile=target_profile,
             presets=cfg.presets,
+            slice_by=slice_by,
+            baseline_by_slice=baseline_map,
+            regression_margin=regression_margin,
         )
         runner = ParallelSearchRunner(
             evaluator=evaluator,
@@ -195,7 +222,14 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
         )
         receipt = webhook_adapter.dispatch(ev)
         report_dict["webhook_receipt"] = receipt.to_dict()
-    emit(report_dict, args)
+    markdown: str | None = None
+    if evaluator.last_slice_breakdown is not None:
+        from hybrid_classifier.cli.output import render_markdown
+
+        base_md = render_markdown(report_dict)
+        slice_md = format_slice_breakdown_markdown(evaluator.last_slice_breakdown)
+        markdown = base_md + "\n\n" + slice_md
+    emit(report_dict, args, markdown=markdown)
     if report.total_trials > 0 and report.completed_trials == 0:
         errors = sorted({str(t.error) for t in report.trials if t.error})
         from hybrid_classifier.cli import usage as cli_usage
@@ -307,6 +341,27 @@ def register_search_subcommand(subparsers: Any) -> None:
         "--out-bundle",
         default=None,
         help="optional path to write env-stamped trial telemetry bundle JSON.",
+    )
+    p_search.add_argument(
+        "--slice-by",
+        default=None,
+        help="optional item metadata field (e.g. source) for per-slice evaluation breakdown.",
+    )
+    p_search.add_argument(
+        "--baseline",
+        default=None,
+        help="optional JSON file of baseline per-slice micro_f1 values for regression flagging.",
+    )
+    p_search.add_argument(
+        "--regression-margin",
+        type=float,
+        default=0.0,
+        help="minimum drop below baseline micro_f1 to flag a slice regression (default 0.0).",
+    )
+    p_search.add_argument(
+        "--objective",
+        default=None,
+        help="override primary search objective (e.g. micro_f1, macro_f1, roc_auc, full_recall_precision).",
     )
     add_webhook_cli_args(p_search)
     p_search.set_defaults(func=cmd_search)

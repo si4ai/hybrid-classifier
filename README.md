@@ -7,6 +7,43 @@ It runs a fast local classifier for high-confidence items and escalates only unc
 concurrently while evaluating multiple operating profiles (`recall`, `balanced`, `precision`,
 or custom) in a single embedding and scoring pass.
 
+## Classifiers across the si4ai ecosystem
+
+Summary of classifiers built on `hybrid-classifier` across si4ai repositories, their
+current mode (live vs shadow vs training), and where each runs:
+
+| Repository | Classifier | Mode | Model / Version | Where it runs |
+| --- | --- | --- | --- | --- |
+| `repo-context-optimizer` (`rco`) | `rco_suspects` | Shadow | `v0004` | `rco` CLI suspect scoring |
+| `repo-context-optimizer` (`rco`) | `rco_concepts` | Shadow | `bge-base` (native `hc`) | `rco map --for` and concept tagging |
+| `the-mill` | `mill_topics` | Shadow | `v0002` | Cloud office message / room topic tagging |
+| `the-mill` | `mill_wake` | In training | candidate shadow | Cloud office wake-filter pipeline |
+| `agent-efficiency-dashboard` (`aed`) | `aed_priors_triage` | Shadow | bundled shadow | `aed sessions` priors review |
+| `agent-efficiency-dashboard` (`aed`) | `aed_priors_dup_conflict` | Shadow | bundled shadow | `aed sessions` priors duplicate/conflict detection |
+| `agent-efficiency-dashboard` (`aed`) | `aed_memory_decay` | Shadow | bundled shadow | `aed sessions` memory decay scoring |
+| `agent-efficiency-dashboard` (`aed`) | `aed_turn_steering` | Shadow | bundled shadow | `aed sessions` turn-steering analysis |
+| `agent-efficiency-dashboard` (`aed`) | `aed_semantic_thrash` | Shadow | bundled shadow | `aed sessions` semantic thrash detection |
+| `agent-efficiency-dashboard` (`aed`) | `aed_skill_relevance` | Shadow | bundled shadow | `aed sessions` skill relevance scoring |
+| `agent-efficiency-dashboard` (`aed`) | `aed_cli_error_quality` | Shadow | bundled shadow | `aed sessions` CLI error quality scoring |
+| `agent-efficiency-dashboard` (`aed`) | `aed_rework_attribution` | Shadow | bundled shadow | `aed sessions` rework attribution |
+| `agent-efficiency-dashboard` (`aed`) | `aed_task_complexity` | Shadow | bundled shadow | `aed sessions` task complexity scoring |
+| `hybrid-classifier` (`hc`) | `hc_judge_router` | In training | internal meta-classifier | Escalation / judge routing loop |
+| `hybrid-classifier` (`hc`) | `hc_label_noise_triage` | In training | internal meta-classifier | Dataset label-noise curation loop |
+
+### 0.2.3 additions
+
+- **Per-slice evaluation and regression flagging:** `hc eval --slice-by <meta_field>` and
+  `hc search --slice-by <meta_field>` emit per-slice metrics next to pooled numbers
+  (Markdown default, `--json` for scripts) and flag any slice regressing below `--baseline`.
+- **Per-source operating thresholds with grouped-OOF fallback:** profiles support
+  `source_field`, `[...profiles.<p>.sources.<src>]`, `source_oof_fallback_min_positives`
+  (default `10`), `source_oof_percentile`, and `tail_block_max_score`.
+- **Ranking search objectives:** `hc search --objective roc_auc` and
+  `--objective full_recall_precision` are computed natively with zero external dependencies.
+- **Deterministic wave verification and atomic ledger updates:** `hc wave-verify` checks
+  locked split and baseline SHA-256 hashes, runs `hc collate`, atomically updates one loop
+  key in `ledger.json`, and regenerates `ledger.md`.
+
 ## Architecture and self-improvement loop
 
 The diagram shows the full vision for `hybrid-classifier`. Nodes drawn solid green are live; nodes drawn dashed amber are planned.

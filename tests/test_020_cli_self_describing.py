@@ -29,6 +29,7 @@ COMMANDS = [
     ["budget"],
     ["budget", "status"],
     ["collate"],
+    ["wave-verify"],
     ["search"],
     ["augment"],
     ["mcp"],
