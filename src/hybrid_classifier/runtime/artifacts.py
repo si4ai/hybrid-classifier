@@ -147,6 +147,14 @@ def _serialize_profiles(profiles: Mapping[str, OperatingProfile]) -> dict[str, A
             "gray_fallback": prof.gray_fallback,
             "preferred_error": prof.preferred_error,
             "rationale": prof.rationale,
+            "source_field": prof.source_field,
+            "source_bands": {
+                src: {"low": b.low, "high": b.high, "source": b.source}
+                for src, b in prof.source_bands.items()
+            },
+            "source_oof_fallback_min_positives": prof.source_oof_fallback_min_positives,
+            "source_oof_percentile": prof.source_oof_percentile,
+            "tail_block_max_score": prof.tail_block_max_score,
         }
     return profiles_payload
 
@@ -160,6 +168,10 @@ def _deserialize_profiles(raw_profiles: Mapping[str, Any]) -> dict[str, Operatin
             lbl: ThresholdBand(low=b["low"], high=b["high"], source=b.get("source", "artifact"))
             for lbl, b in item.get("class_bands", {}).items()
         }
+        source_bands = {
+            src: ThresholdBand(low=b["low"], high=b["high"], source=b.get("source", "artifact"))
+            for src, b in item.get("source_bands", {}).items()
+        }
         profiles[name] = OperatingProfile(
             name=item["name"],
             preset=item["preset"],
@@ -168,6 +180,13 @@ def _deserialize_profiles(raw_profiles: Mapping[str, Any]) -> dict[str, Operatin
             gray_fallback=item.get("gray_fallback", "undecided"),
             preferred_error=item.get("preferred_error", "equal"),
             rationale=item.get("rationale", ""),
+            source_field=item.get("source_field"),
+            source_bands=source_bands,
+            source_oof_fallback_min_positives=int(
+                item.get("source_oof_fallback_min_positives", 10)
+            ),
+            source_oof_percentile=item.get("source_oof_percentile"),
+            tail_block_max_score=item.get("tail_block_max_score"),
         )
     return profiles
 

@@ -217,12 +217,18 @@ class SinglePassScorer:
             gray_labels_union: list[str] = []
             seen_gray: set[str] = set()
 
+            item_meta = items[idx].metadata
             for p_name in requested:
                 prof = self.profiles[p_name]
+                src_val: str | None = None
+                if prof.source_field:
+                    raw_src = item_meta.get(prof.source_field)
+                    if raw_src is not None and str(raw_src) != "":
+                        src_val = str(raw_src)
                 dec_map: dict[str, DecisionKind] = {}
                 prof_has_gray = False
                 for label, prob in row_scores.items():
-                    decision = prof.band_for(label).classify_score(prob)
+                    decision = prof.classify_score_for(label, prob, source=src_val)
                     dec_map[label] = decision
                     if decision == "gray":
                         prof_has_gray = True

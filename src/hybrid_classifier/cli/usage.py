@@ -232,6 +232,21 @@ GUIDES: dict[str, CommandGuide] = {
         ),
         defaults=("--expire is off unless given.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
     ),
+    "hc wave-verify": CommandGuide(
+        example=(
+            "hc wave-verify --loop mill_topics --ledger /tmp/ledger.json "
+            "--split-hash data/split.jsonl=0b5ab2d74eb372b4 --collate-input bundles/wave1.json"
+        ),
+        examples=(
+            "hc wave-verify --loop mill_topics --ledger ledger.json --hashes-file locks.json --collate-input bundles/wave1.json",
+            "hc wave-verify --loop mill_topics --ledger ledger.json --split-hash split.jsonl=0b5ab2d74eb372b4 --update-json @update.json",
+        ),
+        defaults=(
+            "verifies split and baseline sha256 hashes (exact 64-hex or 8+ hex prefix), runs hc collate, atomically updates one loop key in ledger.json, and regenerates ledger.md.",
+            "output defaults to compact JSON; pass --md for markdown; exits nonzero (2) with code=hash_mismatch on any mismatch.",
+        ),
+        precedence="precedence: --split-hash and --baseline-hash flags override keys from --hashes-file.",
+    ),
     "hc collate": CommandGuide(
         example="hc collate --input workstation.json --input cloud.json --output merged.json",
         examples=("hc collate --input workstation.json --input cloud.json --output merged.json",),
