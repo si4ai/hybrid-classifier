@@ -12,6 +12,15 @@ from hybrid_classifier.protocols import EncoderAdapter
 EncoderKey = tuple[str, str, str, str]
 
 
+class EncoderLoadError(ValueError):
+    """an encoder failed while it was being built or preloaded.
+
+    a ValueError subclass, so the cli boundary reports it as the standard
+    exit-2 json error instead of letting a library exception (for example an
+    AttributeError from an incompatible dependency) escape as a traceback.
+    """
+
+
 @dataclass
 class _EncoderEntry:
     encoder: EncoderAdapter
@@ -45,8 +54,17 @@ class EncoderCache:
             if entry is not None:
                 entry.refcount += 1
                 return entry.encoder
-            encoder = factory()
-            encoder.preload()
+            try:
+                encoder = factory()
+                encoder.preload()
+            except Exception as exc:
+                # errors the cli already reports as exit-2 json keep their type and text
+                if isinstance(exc, (ValueError, KeyError, FileNotFoundError)):
+                    raise
+                detail = str(exc).strip() or type(exc).__name__
+                raise EncoderLoadError(
+                    f"encoder load failed ({type(exc).__name__}): {detail}"
+                ) from exc
             self._entries[key] = _EncoderEntry(
                 encoder=encoder,
                 refcount=1,

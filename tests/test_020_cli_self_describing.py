@@ -32,6 +32,7 @@ COMMANDS = [
     ["wave-verify"],
     ["search"],
     ["augment"],
+    ["export-onnx"],
     ["mcp"],
 ]
 

@@ -296,6 +296,24 @@ GUIDES: dict[str, CommandGuide] = {
         ),
         precedence=SEARCH_PRECEDENCE,
     ),
+    "hc export-onnx": CommandGuide(
+        example="hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx",
+        examples=(
+            "hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx",
+            "hc export-onnx --model BAAI/bge-base-en-v1.5 --output models/bge-base-onnx --quantize int8",
+        ),
+        defaults=(
+            "--quantize defaults to fp32 (matches PyTorch decisions); int8 also writes model.int8.onnx.",
+            "--pooling defaults to auto (sentence-transformers 1_Pooling config, else mean).",
+            "--allow-download is off unless given (local files only).",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",
+        ),
+        precedence="precedence: hc export-onnx reads no .toml config; every setting comes from its flags.",
+        notes=(
+            "needs torch, transformers, and onnx to export; the exported directory is loaded by the onnx extra (pip install 'hybrid-classifier[onnx]').",
+            "use the ONNX backend for cold one-shot CLI inference; keep PyTorch or GPU for a warm hc serve and bulk batches.",
+        ),
+    ),
     "hc augment": CommandGuide(
         example=(
             f"{_cfg('augment')} --classifier rco_concepts "

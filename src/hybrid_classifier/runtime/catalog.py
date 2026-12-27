@@ -22,6 +22,7 @@ from hybrid_classifier.encoders.finetune import (
     VALID_FINETUNE_STRATEGIES,
 )
 from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
+from hybrid_classifier.encoders.onnx_sentence import build_onnx_encoder, wants_onnx
 from hybrid_classifier.encoders.sentence_transformer import SentenceTransformerEncoder
 from hybrid_classifier.features.adapter import (
     DictSignalAdapter,
@@ -59,6 +60,8 @@ def _build_encoder(cfg: EncoderConfig) -> EncoderAdapter:
             dtype=cfg.dtype,
             dims=cfg.dims,
         )
+    if wants_onnx(cfg.type, cfg.backend):
+        return build_onnx_encoder(cfg)
     if cfg.type == "sentence_transformer":
         return SentenceTransformerEncoder(
             cfg.model_name or cfg.encoder_id,
@@ -753,6 +756,15 @@ class ClassifierCatalog:
         handle = self.load(name)
         req = tuple(profiles) if profiles is not None else handle.config.active_profiles
         preds = handle.predict(items, profiles=req, allow_judge=False)
+        # shadow-only hc_label_noise_triage observation (opt-in via HC_META_SHADOW_LOG);
+        # read-only, never raises, and never changes the returned metrics.
+        try:
+            from hybrid_classifier.meta.shadow import observe_label_triage_eval, shadow_enabled
+
+            if shadow_enabled():
+                observe_label_triage_eval(name, items, preds, gold_labels, profile=req[0] if req else None)
+        except Exception:
+            pass
         return {
             p_name: compute_eval_metrics(
                 classifier=name,

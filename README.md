@@ -29,8 +29,17 @@ current mode (live vs shadow vs training), and where each runs:
 | `agent-efficiency-dashboard` (`aed`) | `aed_cli_error_quality` | shadow | bundled shadow | `aed sessions` CLI error quality scoring |
 | `agent-efficiency-dashboard` (`aed`) | `aed_rework_attribution` | shadow | bundled shadow | `aed sessions` rework attribution |
 | `agent-efficiency-dashboard` (`aed`) | `aed_task_complexity` | shadow | bundled shadow | `aed sessions` task complexity scoring |
-| `hybrid-classifier` (`hc`) | `hc_judge_router` | In training | internal meta-classifier | escalation / judge routing loop |
-| `hybrid-classifier` (`hc`) | `hc_label_noise_triage` | In training | internal meta-classifier | dataset label-noise curation loop |
+| `hybrid-classifier` (`hc`) | `hc_judge_router` | shadow | bundled `v0001` | judge routing path in `hc predict` and `hc classify` (log only) |
+| `hybrid-classifier` (`hc`) | `hc_label_noise_triage` | shadow | bundled `v0001` | `hc eval` label triage (log only) |
+| `hybrid-classifier` (`hc`) | `hc_warm_start_selector` | shadow | bundled `v0001` | `hc search` trial results (log only) |
+
+Self-hosted meta-classifiers ship inside the `hc` package under
+`src/hybrid_classifier/models/<name>/v0001/` and run in shadow mode only. Shadow
+logging is off by default; set `HC_META_SHADOW_LOG=<path.jsonl>` to append one
+shadow row per observed item or trial. Shadow rows never change live routing,
+labeling, or search order, and a missing artifact or feature only skips the row.
+`hc_judge_router` scores rows whose item metadata carries the training feature
+text under `hc_judge_router_features`; other rows are logged as skipped.
 
 ### 0.2.3 additions
 
@@ -69,7 +78,7 @@ flowchart TB
 
     subgraph FEAT["2. encoders and domain signal adapters"]
         direction LR
-        ENC["shared warm EncoderCache<br/>HashProjection | SentenceTransformer<br/>(content-hash cache + batching)"]:::live
+        ENC["shared warm EncoderCache<br/>HashProjection | SentenceTransformer<br/>FineTunedEncoder: projection_finetune<br/>| contrastive | lora<br/>(content-hash cache + batching)"]:::live
         FA["FeatureAdapter / SignalProvider seam<br/>pluggable structured signals"]:::live
         DOM["domain signal packs<br/>RCO graph | mill events<br/>doc/PR structure"]:::live
     end
@@ -81,10 +90,10 @@ flowchart TB
             R_EST["estimator<br/>ridge | ridge_ensemble<br/>continuous + ordinal buckets"]:::live
             R_TASKS["task recipes<br/>binary | multiclass | ranker / router<br/>anomaly / outlier | cascade / hierarchical"]:::live
             R_PAIR["pairwise similarity<br/>task = pairwise"]:::live
-            R_SEARCH["parallel search engine<br/>hc search"]:::live
+            R_SEARCH["parallel search engine: hc search<br/>monte_carlo | halving | grid | hyperband<br/>bayesian | evolutionary | bandit | local_search<br/>objectives incl. roc_auc | full_recall_precision<br/>--slice-by per-slice metrics"]:::live
             R_DASH["dashboard<br/>hc serve /dashboard"]:::live
         end
-        PROF["multi-profile gate (1 pass)<br/>recall | balanced | precision<br/>explicit FP/FN tradeoff"]:::live
+        PROF["multi-profile gate (1 pass)<br/>recall | balanced | precision<br/>explicit FP/FN tradeoff<br/>per-source thresholds<br/>+ grouped-OOF fallback"]:::live
     end
 
     subgraph OUT["4. resolution, Judge escalation and actions"]
@@ -99,8 +108,9 @@ flowchart TB
     subgraph MULTI["5. multi-environment fleet and collation"]
         direction LR
         ENVS["simultaneous runners<br/>local GPU workstation | cloud VMs<br/>AWS / GCP / Azure runners"]:::planned
-        BUND["env-stamped telemetry bundles<br/>JSONL scores, Judge spend,<br/>ResourceMonitor snapshots"]:::live
-        COLL["hc collate<br/>cross-env drift, bottleneck,<br/>and pooled loop dataset (no raw payloads)"]:::live
+        BUND["env-stamped search trial bundles<br/>hc search --out-bundle<br/>trial metrics + ResourceMonitor snapshot<br/>(no raw text snippets)"]:::live
+        COLL["hc collate<br/>merge env bundles, per-env counts,<br/>search leaderboard + complementarity"]:::live
+        WAVE["hc wave-verify<br/>locked split + baseline SHA-256 check<br/>hc collate + atomic ledger.json update"]:::live
     end
 
     subgraph LOOP["6. five-stage self-improvement loop (hc loop run)"]
@@ -109,7 +119,8 @@ flowchart TB
         CUR["1. curate<br/>grouped disjoint splits<br/>+ leak check"]:::live
         TRN["2. train<br/>L-BFGS | prototype<br/>ridge | ensemble"]:::live
         CAL["3. calibrate<br/>OOF BandCalibrator or<br/>estimator spread policy"]:::live
-        EVL["4. held-out eval<br/>F1 / MAE / gray rate<br/>+ token savings vs LLM"]:::live
+        EVL["4. held-out eval<br/>F1 / MAE / gray rate<br/>hc eval --slice-by per-slice metrics"]:::live
+        ALLOC["StrategyAllocator (library primitive)<br/>explore | balanced | exploit<br/>exponential backoff + regime reset"]:::live
         PRM["5. promote / rollback<br/>held-out gate -> SHA-256<br/>manifest + atomic current"]:::live
     end
 
@@ -118,22 +129,21 @@ flowchart TB
     MCP --> CLI
     DOM --> FA
     ENC & FA --> R_CLS & R_EST & R_TASKS & R_PAIR & R_SEARCH
-    ENC & FA -.-> R_DASH
     R_CLS & R_EST & R_TASKS & R_PAIR & R_SEARCH --> PROF
-    R_DASH -.-> PROF
 
     PROF -->|"confident"| LOCAL
     PROF -->|"gray zone"| DEDUP --> LEDGER --> JDG
     LOCAL & JDG --> WH_OUT
 
     JDG -->|"verdicts + labels"| CUR
-    LOCAL & JDG --> BUND
-    ENVS -.-> BUND -.-> COLL
-    COLL --> DIST --> CUR
+    R_SEARCH -->|"--out-bundle"| BUND
+    ENVS -.-> BUND
+    BUND --> COLL --> WAVE
+    DIST --> CUR
 
     CUR --> TRN --> CAL --> EVL --> PRM
     PRM -->|"atomic reload"| R_CLS & R_EST & R_TASKS & R_PAIR
-    PRM -.-> R_DASH
+    PRM -->|"loop audit files"| R_DASH
 
     classDef live fill:#e6f4ea,stroke:#1e8e3e,stroke-width:2px,color:#0d3b1e
     classDef planned fill:#fef7e0,stroke:#d97706,stroke-width:2px,stroke-dasharray:5 5,color:#78350f
@@ -414,6 +424,42 @@ strategy = "projection_finetune"
 base_encoder = "hash_projection"
 epochs = 15
 ```
+
+### optional ONNX Runtime encoder (`hc export-onnx`)
+
+Install the optional extra with `pip install 'hybrid-classifier[onnx]'`
+(`onnxruntime`, `tokenizers`, `numpy`; the core package stays dependency-free).
+Export a locally cached encoder once, then point the encoder config at the
+output directory:
+
+```bash
+hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx
+hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx --quantize int8
+```
+
+```toml
+[classifiers.mill_topics.encoder]
+type = "onnx_sentence"
+encoder_id = "bge-small-en-v1.5"
+model_path = "models/bge-small-onnx"
+quantization = "fp32"
+```
+
+`hc export-onnx` writes `model.onnx` (fp32), `tokenizer.json`, and
+`pooling_config.json`, and adds `model.int8.onnx` with `--quantize int8`. It
+exports with `attn_implementation="eager"` and reads local files only unless
+`--allow-download` is given. `type = "sentence_transformer"` with
+`backend = "onnx"` selects the same backend. Other keys: `onnx_path`,
+`pooling` (`auto`, `cls`, or `mean`), and `intra_op_num_threads`.
+`OnnxSentenceEncoder` uses the same pooling and L2 normalization as
+`SentenceTransformerEncoder` and never imports torch.
+
+Tradeoff: ONNX Runtime cuts cold one-shot CLI inference about 4-15x, so use it
+for cold one-shot calls such as `hc predict`. Keep PyTorch or GPU for a warm
+`hc serve` and bulk batches, where torch is as fast or faster and uses less
+memory. fp32 is the default and matched PyTorch decisions exactly in the
+benchmark; int8 is opt-in because it is about 4x smaller on disk but changed
+about 1-8% of decisions.
 
 ### hard-negative generation (`hc augment`)
 

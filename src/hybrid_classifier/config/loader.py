@@ -166,6 +166,12 @@ def _parse_classifier(
         batch_size=int(enc_raw.get("batch_size", 16)),
         seed=int(enc_raw.get("seed", 0)),
         checkpoint_dir=str(enc_raw.get("checkpoint_dir", "")),
+        backend=str(enc_raw.get("backend", "")),
+        model_path=str(enc_raw.get("model_path", "")),
+        onnx_path=str(enc_raw.get("onnx_path", "")),
+        quantization=str(enc_raw.get("quantization", enc_raw.get("quantize", "fp32"))),
+        pooling=str(enc_raw.get("pooling", "auto")),
+        intra_op_num_threads=int(enc_raw.get("intra_op_num_threads", 0)),
     )
 
     feat_raw = table.get("features", {})
