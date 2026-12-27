@@ -381,6 +381,8 @@ class SearchReport:
     n_val: int | None = None
     n_test: int | None = None
     n_deduped: int | None = None
+    champion_artifact: dict[str, Any] | None = None
+    promotion_split: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -411,6 +413,10 @@ class SearchReport:
             out["test_evaluation"] = dict(self.test_evaluation)
         if self.error_analysis is not None:
             out["error_analysis"] = dict(self.error_analysis)
+        if self.champion_artifact is not None:
+            out["champion_artifact"] = dict(self.champion_artifact)
+        if self.promotion_split is not None:
+            out["promotion_split"] = self.promotion_split
         return out
 
 
