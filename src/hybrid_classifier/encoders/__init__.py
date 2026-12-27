@@ -16,6 +16,7 @@ from hybrid_classifier.encoders.finetune import (
     valid_finetune_strategies,
 )
 from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
+from hybrid_classifier.encoders.onnx_sentence import OnnxSentenceEncoder
 from hybrid_classifier.encoders.sentence_transformer import SentenceTransformerEncoder
 
 __all__ = [
@@ -27,6 +28,7 @@ __all__ = [
     "FineTuneStrategy",
     "HashProjectionEncoder",
     "LoraFineTuneStrategy",
+    "OnnxSentenceEncoder",
     "ProjectionFineTuneStrategy",
     "RECOMMENDED_CODE_ENCODERS",
     "SentenceTransformerEncoder",

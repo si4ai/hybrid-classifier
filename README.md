@@ -415,6 +415,42 @@ base_encoder = "hash_projection"
 epochs = 15
 ```
 
+### optional ONNX Runtime encoder (`hc export-onnx`)
+
+Install the optional extra with `pip install 'hybrid-classifier[onnx]'`
+(`onnxruntime`, `tokenizers`, `numpy`; the core package stays dependency-free).
+Export a locally cached encoder once, then point the encoder config at the
+output directory:
+
+```bash
+hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx
+hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx --quantize int8
+```
+
+```toml
+[classifiers.mill_topics.encoder]
+type = "onnx_sentence"
+encoder_id = "bge-small-en-v1.5"
+model_path = "models/bge-small-onnx"
+quantization = "fp32"
+```
+
+`hc export-onnx` writes `model.onnx` (fp32), `tokenizer.json`, and
+`pooling_config.json`, and adds `model.int8.onnx` with `--quantize int8`. It
+exports with `attn_implementation="eager"` and reads local files only unless
+`--allow-download` is given. `type = "sentence_transformer"` with
+`backend = "onnx"` selects the same backend. Other keys: `onnx_path`,
+`pooling` (`auto`, `cls`, or `mean`), and `intra_op_num_threads`.
+`OnnxSentenceEncoder` uses the same pooling and L2 normalization as
+`SentenceTransformerEncoder` and never imports torch.
+
+Tradeoff: ONNX Runtime cuts cold one-shot CLI inference about 4-15x, so use it
+for cold one-shot calls such as `hc predict`. Keep PyTorch or GPU for a warm
+`hc serve` and bulk batches, where torch is as fast or faster and uses less
+memory. fp32 is the default and matched PyTorch decisions exactly in the
+benchmark; int8 is opt-in because it is about 4x smaller on disk but changed
+about 1-8% of decisions.
+
 ### hard-negative generation (`hc augment`)
 
 `hc augment` generates targeted `hard_negative`, `paraphrase`, and `boundary`

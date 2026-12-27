@@ -22,6 +22,7 @@ from hybrid_classifier.encoders.finetune import (
     VALID_FINETUNE_STRATEGIES,
 )
 from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
+from hybrid_classifier.encoders.onnx_sentence import build_onnx_encoder, wants_onnx
 from hybrid_classifier.encoders.sentence_transformer import SentenceTransformerEncoder
 from hybrid_classifier.features.adapter import (
     DictSignalAdapter,
@@ -59,6 +60,8 @@ def _build_encoder(cfg: EncoderConfig) -> EncoderAdapter:
             dtype=cfg.dtype,
             dims=cfg.dims,
         )
+    if wants_onnx(cfg.type, cfg.backend):
+        return build_onnx_encoder(cfg)
     if cfg.type == "sentence_transformer":
         return SentenceTransformerEncoder(
             cfg.model_name or cfg.encoder_id,

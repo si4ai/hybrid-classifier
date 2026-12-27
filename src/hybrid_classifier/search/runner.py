@@ -25,6 +25,7 @@ from hybrid_classifier.encoders.finetune import (
     VALID_FINETUNE_STRATEGIES,
 )
 from hybrid_classifier.encoders.hash_projection import HashProjectionEncoder
+from hybrid_classifier.encoders.onnx_sentence import wants_onnx
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
 from hybrid_classifier.heads.prototype import PrototypeHead
 from hybrid_classifier.loop.curate import CuratedSplit, LabeledRow, adapt_rows
@@ -128,6 +129,27 @@ def _build_encoder(spec: TrialSpec, default_cfg: ClassifierConfig) -> EncoderAda
             dtype=str(enc.get("dtype", default_cfg.encoder.dtype)),
             dims=dims,
         )
+    backend = str(enc.get("backend", default_cfg.encoder.backend))
+    if wants_onnx(enc_type, backend):
+        from dataclasses import replace
+
+        from hybrid_classifier.encoders.onnx_sentence import build_onnx_encoder
+
+        base = default_cfg.encoder
+        merged = replace(
+            base,
+            encoder_id=str(enc.get("encoder_id", base.encoder_id)),
+            revision=str(enc.get("revision", base.revision)),
+            device=str(enc.get("device", base.device)),
+            dtype=str(enc.get("dtype", base.dtype)),
+            model_name=str(enc.get("model_name", base.model_name)),
+            model_path=str(enc.get("model_path", base.model_path)),
+            onnx_path=str(enc.get("onnx_path", base.onnx_path)),
+            quantization=str(enc.get("quantization", enc.get("quantize", base.quantization))),
+            pooling=str(enc.get("pooling", base.pooling)),
+            intra_op_num_threads=int(enc.get("intra_op_num_threads", base.intra_op_num_threads)),
+        )
+        return build_onnx_encoder(merged, dims=dims)
     if enc_type == "sentence_transformer":
         from hybrid_classifier.encoders.sentence_transformer import SentenceTransformerEncoder
 
