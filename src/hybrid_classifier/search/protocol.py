@@ -383,6 +383,7 @@ class SearchReport:
     n_deduped: int | None = None
     champion_artifact: dict[str, Any] | None = None
     promotion_split: str | None = None
+    slice_breakdown: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -417,6 +418,8 @@ class SearchReport:
             out["champion_artifact"] = dict(self.champion_artifact)
         if self.promotion_split is not None:
             out["promotion_split"] = self.promotion_split
+        if self.slice_breakdown is not None:
+            out["slice_breakdown"] = self.slice_breakdown
         return out
 
 

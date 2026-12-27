@@ -73,9 +73,30 @@ class OperatingProfile:
     # global band. See calibration/bands.py for the precision-vs-recall tradeoff.
     min_support_for_band: int | None = None
     max_gray_rate: float | None = None
+    # Optional per-source threshold overrides and tail-block operating-point lock.
+    # See calibration/source_thresholds.py for precision-vs-recall rationale and
+    # grouped-OOF percentile fallback when a source has < min_positives val positives.
+    source_field: str | None = None
+    source_bands: dict[str, ThresholdBand] = field(default_factory=dict)
+    source_oof_fallback_min_positives: int = 10
+    source_oof_percentile: float | None = None
+    tail_block_max_score: float | None = None
 
-    def band_for(self, label: str) -> ThresholdBand:
+    def band_for(self, label: str, *, source: str | None = None) -> ThresholdBand:
+        if source is not None and source in self.source_bands:
+            return self.source_bands[source]
         return self.class_bands.get(label, self.default_band)
+
+    def classify_score_for(
+        self,
+        label: str,
+        score: float,
+        *,
+        source: str | None = None,
+    ) -> Literal["accept", "gray", "reject"]:
+        if self.tail_block_max_score is not None and score <= self.tail_block_max_score:
+            return "reject"
+        return self.band_for(label, source=source).classify_score(score)
 
 
 @dataclass(frozen=True)
