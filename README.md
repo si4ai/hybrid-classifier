@@ -2,6 +2,8 @@
 
 General-purpose, open-source (Apache-2.0) pre-LLM hybrid classifier engine.
 
+Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues
+
 > **New to `hybrid-classifier`?** Follow the hands-on [Build Your Own Classifier Guide](docs/build-your-own-classifier.md) (end-to-end TOML, all 8 task JSONL schemas, `hc train`/`search`/`loop`/`collate`, and `hc serve` shadow mode).
 
 It runs a fast local classifier for high-confidence items and escalates only uncertain
@@ -688,5 +690,3 @@ continuous target instead of assigning labels. See `examples/hybrid-estimator.to
   configured task. `hc serve` serves estimators through `POST /classify`.
 - **Library:** `ClassifierCatalog.train_estimator`, `predict`, and
   `evaluate_estimator`.
-
-Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues
