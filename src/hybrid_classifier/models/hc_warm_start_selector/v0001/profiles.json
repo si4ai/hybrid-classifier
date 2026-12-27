@@ -1,0 +1,41 @@
+{
+  "balanced": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.2,
+      "low": 0.1,
+      "source": "calibrated:val:balanced"
+    },
+    "gray_fallback": "undecided",
+    "name": "balanced",
+    "preferred_error": "equal",
+    "preset": "balanced",
+    "rationale": "balanced operating point for warm-start recipe selection."
+  },
+  "precision": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.25,
+      "low": 0.05,
+      "source": "calibrated:val:precision"
+    },
+    "gray_fallback": "reject",
+    "name": "precision",
+    "preferred_error": "false_negative",
+    "preset": "precision",
+    "rationale": "precision-biased warm-start detection."
+  },
+  "recall": {
+    "class_bands": {},
+    "default_band": {
+      "high": 0.24,
+      "low": 0.04,
+      "source": "calibrated:val:recall"
+    },
+    "gray_fallback": "accept",
+    "name": "recall",
+    "preferred_error": "false_positive",
+    "preset": "recall",
+    "rationale": "recall-biased warm-start detection."
+  }
+}

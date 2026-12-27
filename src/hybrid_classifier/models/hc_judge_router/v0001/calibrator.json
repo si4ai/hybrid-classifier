@@ -1,0 +1,5 @@
+{
+  "intercept": -0.623895,
+  "method": "platt",
+  "slope": 1.497854
+}

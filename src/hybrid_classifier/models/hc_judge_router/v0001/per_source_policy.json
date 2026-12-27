@@ -1,0 +1,159 @@
+{
+  "schema": "hc-judge-router-policy/1",
+  "fit_split": "data_v2/val.jsonl",
+  "artifact_version": "v0001",
+  "manifest_sha256": "f22e2c46ec77eaeec30a3e125bd13a4c0feac7c6ee33dc10ac4ee5f7689948e7",
+  "allow_judge": false,
+  "sources": {
+    "aed_memory_decay": {
+      "mode": "threshold",
+      "low": 0.125,
+      "high": 0.175,
+      "val_router_f1": 0.478,
+      "val_gray_f1": 0.3846,
+      "val_gray_pct": 12.12,
+      "val_n": 198,
+      "val_pos": 41
+    },
+    "aed_priors_dup_conflict": {
+      "mode": "gray_fallback",
+      "low": null,
+      "high": null,
+      "val_router_f1": 0.7879,
+      "val_gray_f1": 0.8125,
+      "val_gray_pct": 30.95,
+      "val_n": 42,
+      "val_pos": 19
+    },
+    "aed_priors_triage": {
+      "mode": "threshold",
+      "low": 0.05,
+      "high": 0.1,
+      "val_router_f1": 0.4074,
+      "val_gray_f1": 0.4,
+      "val_gray_pct": 13.46,
+      "val_n": 52,
+      "val_pos": 11
+    },
+    "aed_proxy_vs_outcome": {
+      "mode": "threshold",
+      "low": 0.125,
+      "high": 0.175,
+      "val_router_f1": 1.0,
+      "val_gray_f1": 0.0,
+      "val_gray_pct": 25.0,
+      "val_n": 4,
+      "val_pos": 1
+    },
+    "aed_rework_attribution": {
+      "mode": "threshold",
+      "low": 0.125,
+      "high": 0.175,
+      "val_router_f1": 0.5152,
+      "val_gray_f1": 0.4906,
+      "val_gray_pct": 25.21,
+      "val_n": 119,
+      "val_pos": 26
+    },
+    "aed_semantic_thrash": {
+      "mode": "threshold",
+      "low": 0.175,
+      "high": 0.225,
+      "val_router_f1": 0.5301,
+      "val_gray_f1": 0.5135,
+      "val_gray_pct": 10.73,
+      "val_n": 177,
+      "val_pos": 43
+    },
+    "aed_skill_relevance": {
+      "mode": "gray_fallback",
+      "low": null,
+      "high": null,
+      "val_router_f1": 0.3077,
+      "val_gray_f1": 0.4,
+      "val_gray_pct": 4.35,
+      "val_n": 23,
+      "val_pos": 4
+    },
+    "aed_task_complexity": {
+      "mode": "threshold",
+      "low": 0.55,
+      "high": 0.6,
+      "val_router_f1": 0.8696,
+      "val_gray_f1": 0.4324,
+      "val_gray_pct": 3.15,
+      "val_n": 127,
+      "val_pos": 90
+    },
+    "aed_turn_steering": {
+      "mode": "gray_fallback",
+      "low": null,
+      "high": null,
+      "val_router_f1": 0.3103,
+      "val_gray_f1": 0.3404,
+      "val_gray_pct": 57.38,
+      "val_n": 61,
+      "val_pos": 12
+    },
+    "hc_label_noise_triage": {
+      "mode": "threshold",
+      "low": 0.05,
+      "high": 0.1,
+      "val_router_f1": 0.3472,
+      "val_gray_f1": 0.0,
+      "val_gray_pct": 24.89,
+      "val_n": 442,
+      "val_pos": 78
+    },
+    "hc_warm_start_selector": {
+      "mode": "threshold",
+      "low": 0.4,
+      "high": 0.45,
+      "val_router_f1": 0.8078,
+      "val_gray_f1": 0.0122,
+      "val_gray_pct": 0.43,
+      "val_n": 460,
+      "val_pos": 250
+    },
+    "mill_topics": {
+      "mode": "threshold",
+      "low": 0.625,
+      "high": 0.675,
+      "val_router_f1": 0.828,
+      "val_gray_f1": 0.8076,
+      "val_gray_pct": 10.53,
+      "val_n": 399,
+      "val_pos": 268
+    },
+    "mill_wake": {
+      "mode": "threshold",
+      "low": 0.3,
+      "high": 0.35,
+      "val_router_f1": 0.7676,
+      "val_gray_f1": 0.0642,
+      "val_gray_pct": 4.4,
+      "val_n": 250,
+      "val_pos": 86
+    },
+    "rco_concepts": {
+      "mode": "threshold",
+      "low": 0.45,
+      "high": 0.5,
+      "val_router_f1": 0.9792,
+      "val_gray_f1": 0.5564,
+      "val_gray_pct": 0.0,
+      "val_n": 98,
+      "val_pos": 94
+    },
+    "rco_suspects": {
+      "mode": "threshold",
+      "low": 0.075,
+      "high": 0.125,
+      "val_router_f1": 0.4444,
+      "val_gray_f1": 0.3889,
+      "val_gray_pct": 17.24,
+      "val_n": 58,
+      "val_pos": 16
+    }
+  }
+}

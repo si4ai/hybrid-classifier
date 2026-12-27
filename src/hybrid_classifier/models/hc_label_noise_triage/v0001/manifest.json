@@ -1,0 +1,33 @@
+{
+  "allow_judge": false,
+  "calibration": "none",
+  "classifier": "hc_label_noise_triage",
+  "encoder": {
+    "device": "cpu",
+    "dims": 256,
+    "dtype": "float32",
+    "encoder_id": "hash-proj-v1",
+    "revision": "1",
+    "type": "hash_projection"
+  },
+  "files": {
+    "head.json": "418fa7084e6e4f034cab19399ba99f41213dcdbc6af048cbc79b31f80176c507",
+    "profiles.json": "660fa77fceb48b9fa49a90c54f297ec2a1f42b5c837caa915127511c893ac26a"
+  },
+  "head_type": "linear_logistic",
+  "input_contract": "text is exactly stack_flag_0 or stack_flag_1 computed from leak-free stacking features",
+  "labels": [
+    "triage_suspect"
+  ],
+  "manifest_sha256": "0911956da2c07497f4ca986b8fc45e85c1d09a2a42df519339faf6b1bb48ae7f",
+  "profiles": [
+    "balanced",
+    "precision",
+    "recall"
+  ],
+  "seed": 42,
+  "shadow_only": true,
+  "source": "cycle3 stack_flag selected on locked val; hc-native encoding of deterministic stacking rule",
+  "status": "candidate",
+  "version": "v0001"
+}
