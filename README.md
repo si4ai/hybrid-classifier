@@ -2,6 +2,8 @@
 
 General-purpose, open-source (Apache-2.0) pre-LLM hybrid classifier engine.
 
+> **New to `hybrid-classifier`?** Follow the hands-on [Build Your Own Classifier Guide](docs/build-your-own-classifier.md) (end-to-end TOML, all 8 task JSONL schemas, `hc train`/`search`/`loop`/`collate`, and `hc serve` shadow mode).
+
 It runs a fast local classifier for high-confidence items and escalates only uncertain
 ("gray-zone") items to an outbound LLM Judge. One process can host multiple named classifiers
 concurrently while evaluating multiple operating profiles (`recall`, `balanced`, `precision`,

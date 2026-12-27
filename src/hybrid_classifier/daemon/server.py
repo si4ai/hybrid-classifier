@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 import threading
 import time
 from typing import Any
@@ -33,13 +34,26 @@ class DaemonService:
         catalog: ClassifierCatalog,
         *,
         monitor: ResourceMonitor | None = None,
+        ledger_path: str | Path | None = None,
+        avg_tokens_per_llm_call: int | None = None,
     ) -> None:
         self.catalog = catalog
         self.monitor = monitor or SystemResourceMonitor(probe_gpu=False)
         self.started_at = time.monotonic()
-        self.predictions = PredictionStats()
+        stats_path = Path(catalog.config.runtime.state_dir) / "dashboard" / "prediction_stats.json"
+        stats_kwargs: dict[str, Any] = {"persist_path": stats_path}
+        if avg_tokens_per_llm_call is not None:
+            stats_kwargs["avg_tokens_per_llm_call"] = avg_tokens_per_llm_call
+        self.predictions = PredictionStats(**stats_kwargs)
         self.dashboard = DashboardRoutes(
-            DashboardProvider(catalog, self.monitor, self.predictions, started_at=self.started_at)
+            DashboardProvider(
+                catalog,
+                self.monitor,
+                self.predictions,
+                started_at=self.started_at,
+                ledger_path=ledger_path,
+                avg_tokens_per_llm_call=avg_tokens_per_llm_call,
+            )
         )
         self._counter_lock = threading.Lock()
         self._requests = 0
@@ -153,12 +167,14 @@ class DaemonService:
                     default_registry().get(
                         self.catalog.config.classifiers[request.classifier_id].task
                     )
+                t0 = time.monotonic()
                 preds = self.catalog.predict(
                     request.classifier_id,
                     list(request.items),
                     profiles=request.profiles,
                     allow_judge=request.allow_judge,
                 )
+                latency_ms = (time.monotonic() - t0) * 1000.0
             except ManifestHashMismatchError as exc:
                 raise wire.ProtocolError(
                     str(exc), status=500, code="artifact_integrity"
@@ -180,7 +196,52 @@ class DaemonService:
             self._count(error=True)
             raise
         self._count(items=len(request.items))
-        self.predictions.record(request.classifier_id, preds)
+        self.predictions.record(
+            request.classifier_id,
+            preds,
+            stage=request.stage,
+            avg_tokens_per_llm_call=request.avg_tokens_per_llm_call,
+            judge_tokens_used=request.judge_tokens_used,
+            latency_ms=latency_ms,
+        )
+        if request.status_quo_labels is not None:
+            default_prof = None
+            spec = self.catalog.config.classifiers.get(request.classifier_id)
+            if spec is not None:
+                default_prof = spec.default_profile
+            for idx, pred in enumerate(preds):
+                sq = request.status_quo_labels[idx]
+                if sq is None:
+                    continue
+                by_profile = getattr(pred, "by_profile", None) or {}
+                prof_key = (
+                    request.profiles[0]
+                    if request.profiles
+                    else (default_prof if default_prof in by_profile else next(iter(by_profile), None))
+                )
+                decision = by_profile.get(prof_key) if prof_key else None
+                pred_set = set(getattr(decision, "accepted_labels", ()) or ())
+                sq_set = set(sq)
+                agreed = pred_set == sq_set
+                winner: str | None = None
+                fn_escape = False
+                if request.outcome_labels is not None and request.outcome_labels[idx] is not None:
+                    truth = set(request.outcome_labels[idx] or ())
+                    if not agreed:
+                        if pred_set == truth and sq_set != truth:
+                            winner = "classifier"
+                        elif sq_set == truth and pred_set != truth:
+                            winner = "status_quo"
+                        else:
+                            winner = "tie"
+                    if truth and not (truth <= pred_set):
+                        fn_escape = True
+                self.predictions.record_shadow_comparison(
+                    request.classifier_id,
+                    agreed=agreed,
+                    outcome_winner=winner,
+                    false_negative_escape=fn_escape,
+                )
         return {
             "classifier_id": request.classifier_id,
             "profiles": list(request.profiles) if request.profiles is not None else None,
@@ -290,12 +351,22 @@ def build_server(
     port: int = 8765,
     monitor: ResourceMonitor | None = None,
     preload: bool = True,
+    ledger_path: str | Path | None = None,
+    avg_tokens_per_llm_call: int | None = None,
 ) -> DaemonHTTPServer:
     """create (but do not start) a daemon server; port 0 picks an ephemeral port."""
 
     if preload:
         catalog.preload()
-    return DaemonHTTPServer((host, port), DaemonService(catalog, monitor=monitor))
+    return DaemonHTTPServer(
+        (host, port),
+        DaemonService(
+            catalog,
+            monitor=monitor,
+            ledger_path=ledger_path,
+            avg_tokens_per_llm_call=avg_tokens_per_llm_call,
+        ),
+    )
 
 
 class DaemonRunner:
