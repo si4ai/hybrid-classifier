@@ -27,9 +27,11 @@ from tests.test_val_calibration_complementarity import _make_dataset, _write_con
 def _search(args: list[str]) -> tuple[int, dict]:
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        code = cli_main(["search", *args])
+        # search prints compact markdown by default since the --format md|json change;
+        # these tests parse the report, so ask for JSON explicitly.
+        code = cli_main(["search", *args, "--json"])
     out = buf.getvalue()
-    return code, json.loads(out) if out.strip().startswith("{") else {"raw": out}
+    return code, json.loads(out)
 
 
 def _demo(tmp_path: Path, *, calibration_method: str = "none", extra: str = "") -> Path:
