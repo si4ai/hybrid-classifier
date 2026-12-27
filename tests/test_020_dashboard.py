@@ -188,4 +188,6 @@ def test_route_table_paths() -> None:
         "/api/dashboard/resources",
         "/api/dashboard/search",
         "/api/dashboard/learning-curves",
+        "/api/dashboard/loops",
+        "/api/dashboard/token-efficiency",
     )
