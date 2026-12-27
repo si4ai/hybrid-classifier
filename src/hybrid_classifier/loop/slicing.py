@@ -80,6 +80,34 @@ def extract_meta_field(metadata: Mapping[str, Any], field_path: str) -> str:
     return str(cur)
 
 
+def _flatten_meta_fields(metadata: Mapping[str, Any], prefix: str = "") -> set[str]:
+    names: set[str] = set()
+    for key, value in metadata.items():
+        name = f"{prefix}{key}"
+        names.add(name)
+        if isinstance(value, Mapping):
+            names |= _flatten_meta_fields(value, prefix=f"{name}.")
+    return names
+
+
+def check_slice_field(items: Sequence[Item], slice_by: str) -> None:
+    """reject a --slice-by field that no row carries, listing the fields rows do carry.
+
+    rows missing the field are allowed (they form the "<missing>" slice) as long as
+    at least one row has it.
+    """
+    if any(extract_meta_field(item.metadata, slice_by) != "<missing>" for item in items):
+        return
+    available: set[str] = set()
+    for item in items:
+        if isinstance(item.metadata, Mapping):
+            available |= _flatten_meta_fields(item.metadata)
+    raise ValueError(
+        f"unknown slice field {slice_by!r}: no row has it in metadata; "
+        f"available metadata fields: {sorted(available)}"
+    )
+
+
 def load_slice_baseline(
     path: str | Path,
     *,

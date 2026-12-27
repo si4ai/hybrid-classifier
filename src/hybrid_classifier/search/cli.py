@@ -30,6 +30,22 @@ from hybrid_classifier.telemetry.bundles import default_env_id
 
 
 SEARCH_UNSUPPORTED_TASKS = ("estimator", "anomaly")
+# metrics every search trial records (see ClassifierTrialEvaluator); --objective must name one.
+SEARCH_OBJECTIVES = (
+    "precision",
+    "recall",
+    "micro_f1",
+    "macro_f1",
+    "item_f1",
+    "roc_auc",
+    "full_recall_precision",
+    "gray_zone_rate",
+    "latency_ms",
+    "judge_cost",
+    "ece",
+    "brier_score",
+)
+SEARCH_MIN_OBJECTIVES = ("latency_ms", "gray_zone_rate", "judge_cost", "ece", "brier_score")
 SEARCH_STRATEGIES = (
     "monte_carlo",
     "halving",
@@ -128,8 +144,12 @@ def _cmd_search_inner(args: argparse.Namespace, journal: Any) -> int:
             target_profile = None
 
         cli_objective = getattr(args, "objective", None)
+        if cli_objective and cli_objective not in SEARCH_OBJECTIVES:
+            raise ValueError(
+                f"unknown search objective {cli_objective!r}; valid objectives: {list(SEARCH_OBJECTIVES)}"
+            )
         if cli_objective:
-            direction = "min" if cli_objective in ("latency_ms", "gray_zone_rate", "judge_cost", "ece", "brier_score") else "max"
+            direction = "min" if cli_objective in SEARCH_MIN_OBJECTIVES else "max"
             from dataclasses import replace as _replace
 
             other_objs = tuple(o for o in space.objectives if o.metric != cli_objective)
@@ -361,7 +381,7 @@ def register_search_subcommand(subparsers: Any) -> None:
     p_search.add_argument(
         "--objective",
         default=None,
-        help="override primary search objective (e.g. micro_f1, macro_f1, roc_auc, full_recall_precision).",
+        help="override primary search objective; one of: " + ", ".join(SEARCH_OBJECTIVES) + ".",
     )
     add_webhook_cli_args(p_search)
     p_search.set_defaults(func=cmd_search)
