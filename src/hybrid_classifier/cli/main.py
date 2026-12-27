@@ -898,6 +898,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     markdown: str | None = None
     if slice_by and preds is not None:
         from hybrid_classifier.loop.slicing import (
+            check_slice_field,
             compute_slice_breakdown,
             format_eval_markdown,
             load_slice_baseline,
@@ -905,6 +906,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
 
         baseline_path = getattr(args, "baseline", None)
         regression_margin = float(getattr(args, "regression_margin", 0.0) or 0.0)
+        check_slice_field(items, str(slice_by))
         sb_objs = {}
         sb_dicts: dict[str, Any] = {}
         for pname in active:

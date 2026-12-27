@@ -12,10 +12,11 @@ Start with a project directory containing a TOML config and a labeled JSONL data
 
 ```bash
 mkdir -p my-classifier/data
-cp examples/hybrid-classifier.toml my-classifier/hybrid-classifier.toml
 ```
 
-Or write a minimal `my-classifier/hybrid-classifier.toml` from scratch:
+Write this minimal `ticket_router` config to `my-classifier/hybrid-classifier.toml`
+(do not copy `examples/hybrid-classifier.toml`, which defines `rco_concepts` and
+`mill_wake` instead, so later `--classifier ticket_router` commands would exit 2):
 
 ```toml
 [runtime]
@@ -257,7 +258,7 @@ their run bundles and audit logs with strict torn-line checks:
 
 ```bash
 hc collate \
-  --inputs /path/to/cpu-runs /path/to/gpu-runs \
+  --input /path/to/cpu-runs --input /path/to/gpu-runs \
   --output /path/to/collated
 ```
 
