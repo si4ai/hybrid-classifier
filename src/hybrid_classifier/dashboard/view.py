@@ -384,6 +384,34 @@ footer.foot {
   .topbar-inner { padding: 0.65rem 0.75rem; }
   .clf-grid, .split-grid { grid-template-columns: 1fr; }
 }
+/* #1679 operational stat blocks, loop drill-down, tradeoff, shadow guardrail */
+.stage-strip { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-bottom: 0.7rem; }
+.ops-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(560px, 1fr)); gap: 0.75rem; align-items: start; }
+.op-card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: clip; }
+.op-card:has(details.ml[open]) { grid-column: 1 / -1; }
+.ml-cycles { font-size: 0.76rem; }
+.ml-cycles th, .ml-cycles td { padding: 0.28rem 0.38rem; }
+.ml-cycles td.num, .ml-cycles th.num { white-space: normal; }
+.op-card.watch { border-color: #e6c27a; }
+.op-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.4rem; padding: 0.55rem 0.8rem; background: var(--surface-alt); border-bottom: 1px solid var(--border-soft); }
+.op-name { font-weight: 700; font-size: 0.95rem; overflow-wrap: anywhere; }
+.op-grid { display: grid; grid-template-columns: 1fr 1fr; margin: 0; }
+.op-f { padding: 0.5rem 0.8rem; border-bottom: 1px solid var(--border-soft); min-width: 0; }
+.op-f:nth-child(odd) { border-right: 1px solid var(--border-soft); }
+.op-f dt { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
+.op-f dd { margin: 0.15rem 0 0; font-size: 0.84rem; overflow-wrap: anywhere; }
+.op-f .why { display: block; color: var(--muted); font-size: 0.77rem; margin-top: 0.1rem; }
+.op-f .big { font-weight: 700; font-variant-numeric: tabular-nums; }
+.op-card details.ml { padding: 0.5rem 0.8rem 0.65rem; font-size: 0.8rem; }
+.op-card details.ml > summary { cursor: pointer; font-weight: 600; color: var(--indigo); }
+.ml-meta { display: flex; flex-wrap: wrap; gap: 0.3rem 0.9rem; margin: 0.45rem 0; color: var(--muted); }
+.ml-meta strong { color: var(--ink); }
+.hash-list { margin: 0.2rem 0 0; padding-left: 1rem; font-family: var(--mono); font-size: 0.74rem; }
+.delta-up { color: var(--teal); font-weight: 600; }
+.delta-down { color: var(--amber); font-weight: 600; }
+#tradeoff-table th, #shadow-table th, #tradeoff-table td.num, #shadow-table td.num { white-space: normal; }
+.trade-note { font-size: 0.8rem; color: var(--muted); margin: 0 0 0.6rem; }
+@media (max-width: 560px) { .ops-cards { grid-template-columns: 1fr; } .op-grid { grid-template-columns: 1fr; } .op-f:nth-child(odd) { border-right: 0; } }
 </style>
 </head>
 <body>
@@ -432,6 +460,35 @@ footer.foot {
       <div class="hint" id="kpi-bottleneck-sub">ResourceMonitor status</div>
     </div>
   </div>
+
+  <section class="panel" id="sec-ops-cards" aria-labelledby="h-ops-cards">
+    <div class="panel-head">
+      <h2 id="h-ops-cards">classifier operations &amp; improvement loop</h2>
+      <span class="meta" id="ops-cards-meta">loading</span>
+    </div>
+    <p class="trade-note">Each card leads with the six operator fields: state and training status, outcome, error stance, error rates versus the status quo, token and runtime efficiency, and trust health. Open a card to see its ML training details and cycle-by-cycle improvement loop.</p>
+    <div class="stage-strip" id="stage-strip" aria-label="classifiers by rollout state"></div>
+    <div class="ops-cards" id="ops-cards"><div class="empty">loading classifier operations...</div></div>
+  </section>
+
+  <section class="panel" id="sec-tradeoff" aria-labelledby="h-tradeoff">
+    <div class="panel-head">
+      <h2 id="h-tradeoff">token efficiency vs. performance tradeoff</h2>
+      <span class="meta" id="tradeoff-meta">loading</span>
+    </div>
+    <p class="trade-note">LLM calls avoided, share resolved with zero LLM tokens, and tokens saved sit beside the F1, precision, and recall change versus the status quo, so a modest score dip can be weighed against large token savings. n/a = not reported.</p>
+    <div class="stage-strip" id="tradeoff-totals"></div>
+    <div id="tradeoff-body"></div>
+  </section>
+
+  <section class="panel" id="sec-shadow" aria-labelledby="h-shadow">
+    <div class="panel-head">
+      <h2 id="h-shadow">shadow agreement &amp; worst-slice guardrail</h2>
+      <span class="meta" id="shadow-meta">loading</span>
+    </div>
+    <p class="trade-note">How often the classifier agrees with the status quo in shadow, how disagreements resolved (wins and losses), how often a relevant item escaped as a false negative, and the worst per-slice change next to the pooled score. n/a = not reported.</p>
+    <div id="shadow-body"></div>
+  </section>
 
   <section class="panel" id="sec-resources" aria-labelledby="h-resources">
     <div class="panel-head">
@@ -588,7 +645,7 @@ footer.foot {
 
   <footer class="foot">
     <span>Read-only GET polling (3 s) &middot; Zero mutation endpoints</span>
-    <span id="foot-sources">Endpoints: /api/dashboard/summary, /api/dashboard/runs, /api/dashboard/resources, /metrics, /api/dashboard/search, /api/dashboard/learning-curves</span>
+    <span id="foot-sources">Endpoints: /api/dashboard/summary, /api/dashboard/runs, /api/dashboard/resources, /metrics, /api/dashboard/search, /api/dashboard/learning-curves, /api/dashboard/loops, /api/dashboard/token-efficiency</span>
   </footer>
 </main>
 
@@ -615,6 +672,9 @@ footer.foot {
     lastMetrics: null,
     lastSearch: null,
     lastLearning: null,
+    lastLoops: null,
+    lastTokens: null,
+    openLoops: {},
     lastUpdatedAt: null,
     inFlight: false
   };
@@ -1461,6 +1521,384 @@ footer.foot {
   function searchUrl() { return "/api/dashboard/search" + (state.searchRunKey ? ("?run_key=" + encodeURIComponent(state.searchRunKey)) : ""); }
   function learningUrl() { return "/api/dashboard/learning-curves" + (state.lcClassifier ? ("?classifier=" + encodeURIComponent(state.lcClassifier)) : ""); }
 
+  // ---- #1679: operational stat blocks, ML loop drill-down, tradeoff, shadow guardrail ----
+  var STAGE_COPY = {
+    training: { label: "training", tone: "indigo", help: "offline training or debugging is under way; not serving decisions yet." },
+    shadow_pending: { label: "shadow pending", tone: "neutral", help: "candidate is ready but live shadow traffic has not started." },
+    shadow: { label: "shadow", tone: "indigo", help: "runs beside the status quo on live traffic without acting on it." },
+    remeasure: { label: "remeasure", tone: "amber", help: "being re-scored after a change before it can be trusted again." },
+    active: { label: "active", tone: "teal", help: "serving live decisions." },
+    paused_for_debug: { label: "paused for debug", tone: "amber", help: "loop stopped for debugging." },
+    "default": { label: "default", tone: "neutral", help: "no rollout stage recorded; baseline behavior." }
+  };
+  var STAGE_ORDER = ["training", "shadow_pending", "shadow", "remeasure", "active", "default"];
+  var DRIFT_COPY = {
+    ok: { label: "steady", tone: "teal", help: "shadow agreement and slice scores show no drift." },
+    watch: { label: "watch", tone: "amber", help: "shadow agreement is below 70%; review before promoting." },
+    degraded: { label: "drift warning", tone: "amber", help: "a slice regressed or too many relevant items escaped." },
+    no_data: { label: "no live data", tone: "neutral", help: "no live or shadow comparisons recorded yet." }
+  };
+  var STANCE_COPY = {
+    precision_biased: "precision-biased (minimize FPs)",
+    recall_biased: "recall-biased (minimize FNs)",
+    balanced: "balanced"
+  };
+
+  function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
+  function num(v) { return isNum(v) ? v : null; }
+  function na(v) { return (v === null || v === undefined || v === "") ? "not reported" : String(v); }
+  function plain(v) { return na(v).replace(/_/g, " "); }
+  var NA = "not reported";
+  function pct(v) { return isNum(v) ? fmtPct(v, true) : NA; }
+  function f3(v) { return isNum(v) ? v.toFixed(3) : NA; }
+  function intc(v) { return isNum(v) ? Math.round(v).toLocaleString("en-US") : NA; }
+  function kb(v) { return isNum(v) ? (v / 1024).toFixed(1) + " KB" : "not reported"; }
+  function shortHash(v) { var s = String(v || ""); return s.length > 12 ? s.slice(0, 12) : s; }
+
+  function deltaHtml(v, higherIsBetter, digits) {
+    if (!isNum(v)) return '<span class="muted">' + NA + "</span>";
+    var d = digits === undefined ? 3 : digits;
+    var txt = (v > 0 ? "+" : "") + (d === 1 ? (v * 100).toFixed(1) + " pts" : v.toFixed(d));
+    if (v === 0) return '<span class="mono">' + txt + '</span> <span class="muted">same</span>';
+    var better = higherIsBetter ? v > 0 : v < 0;
+    return '<span class="mono ' + (better ? "delta-up" : "delta-down") + '">' + txt + "</span> " +
+      '<span class="muted">' + (better ? "better" : "worse") + "</span>";
+  }
+
+  function stageInfo(st) {
+    var k = String(st || "default").toLowerCase();
+    return STAGE_COPY[k] || { label: plain(k), tone: "neutral", help: "rollout state: " + plain(k) };
+  }
+
+  function loopItems(loops) {
+    return (isObj(loops) && Array.isArray(loops.classifiers)) ? loops.classifiers.filter(isObj) : [];
+  }
+
+  function tokenRowsByName(tok) {
+    var out = {};
+    if (isObj(tok) && Array.isArray(tok.classifiers)) {
+      tok.classifiers.forEach(function (r) { if (isObj(r) && r.classifier) out[String(r.classifier)] = r; });
+    }
+    return out;
+  }
+
+  function sqDelta(op, ml) {
+    var oe = isObj(op.operational_errors) ? op.operational_errors : {};
+    if (isNum(oe.f1_delta)) return { value: oe.f1_delta, source: "latest cycle" };
+    var best = isObj(ml) && isObj(ml.best) ? ml.best : {};
+    if (isNum(best.delta_vs_status_quo)) return { value: best.delta_vs_status_quo, source: "best record" };
+    return { value: null, source: "" };
+  }
+
+  function field(label, body, help) {
+    return '<div class="op-f"><dt>' + esc(label) + "</dt><dd>" + body +
+      (help ? '<span class="why">' + esc(help) + "</span>" : "") + "</dd></div>";
+  }
+
+  function opCardHtml(item) {
+    var name = String(item.classifier || "");
+    var op = isObj(item.operational_stat_block) ? item.operational_stat_block : {};
+    var ml = isObj(item.ml_details) ? item.ml_details : {};
+    var ts = isObj(op.training_status) ? op.training_status : {};
+    var es = isObj(op.error_stance) ? op.error_stance : {};
+    var oe = isObj(op.operational_errors) ? op.operational_errors : {};
+    var tr = isObj(op.token_and_runtime) ? op.token_and_runtime : {};
+    var fp = isObj(tr.runtime_footprint) ? tr.runtime_footprint : {};
+    var th = isObj(op.trust_health) ? op.trust_health : {};
+    var ws = isObj(op.worst_slice) ? op.worst_slice : {};
+    var st = stageInfo(op.state);
+    var paused = String(ts.mode || "") === "paused";
+    var drift = DRIFT_COPY[String(th.drift_badge || "no_data")] || { label: plain(th.drift_badge), tone: "neutral", help: "" };
+    var warn = drift.tone === "amber" || ws.regressed === true;
+
+    // 1. state & training status
+    var f1 = pillHtml(st.label, st.tone, st.help) + " " +
+      pillHtml("offline training " + plain(ts.mode || "unknown"), paused ? "amber" : "teal") +
+      '<span class="why">why: ' + esc(plain(ts.reason)) + "</span>" +
+      '<span class="why">' + esc(st.help) + "</span>";
+    // 2. outcome
+    var f2 = esc(na(op.outcome));
+    // 3. error stance & why
+    var stance = STANCE_COPY[String(es.target || "")] || plain(es.target);
+    var f3b = "<strong>" + esc(stance) + "</strong>" +
+      (es.rationale ? '<span class="why">' + esc(es.rationale) + "</span>" : '<span class="why">no rationale recorded</span>');
+    // 4. operational error rate vs status quo
+    function errLine(label, v, sq, d) {
+      if (!isNum(v) && !isNum(sq)) return '<span class="big">' + label + '</span> <span class="muted">not reported</span>';
+      var s = '<span class="big">' + label + " " + esc(pct(v)) + "</span>";
+      if (isNum(sq)) s += " vs status quo " + esc(pct(sq)) + " (" + deltaHtml(num(d), false, 1) + ")";
+      else s += ' <span class="muted">(status quo not reported)</span>';
+      return s;
+    }
+    var f4 = errLine("miss rate", oe.miss_rate, oe.status_quo_miss_rate, oe.miss_rate_delta) + "<br>" +
+      errLine("false alarms", oe.false_alarm_rate, oe.status_quo_false_alarm_rate, oe.false_alarm_rate_delta) +
+      '<span class="why">miss rate = share of relevant items missed; false-alarm rate = share of flagged items that were not relevant. Lower is better.</span>';
+    // 5. token & runtime efficiency + gray-band fallback
+    var foot = (fp.encoder_type ? esc(fp.encoder_type) : "encoder not reported") + ", artifact " + esc(kb(fp.artifact_bytes)) +
+      ", latency " + (isNum(fp.latency_ms_avg) ? esc(fp.latency_ms_avg.toFixed(1)) + " ms" : "not reported");
+    var noDecisions = !tr.llm_calls_avoided && !tr.tokens_saved && !tr.gray_band_escalation_rate && !tr.avoidance_rate;
+    var f5 = (noDecisions ? '<span class="muted">no served decisions recorded yet</span>' : '<span class="big">' + esc(pct(tr.avoidance_rate)) + "</span> resolved with zero LLM tokens") +
+      '<span class="why">gray band escalated to LLM: ' + esc(pct(tr.gray_band_escalation_rate)) +
+      "; gray-band items go to: " + esc(plain(tr.gray_band_fallback)) + "</span>" +
+      '<span class="why">LLM calls avoided ' + esc(intc(tr.llm_calls_avoided)) + ", net tokens saved " + esc(intc(tr.net_tokens_saved)) + "</span>" +
+      '<span class="why">runtime: ' + foot + "</span>";
+    // 6. trust health & rollback trigger
+    var f6 = pillHtml(drift.label, drift.tone, drift.help) +
+      '<span class="why">live volume ' + esc(intc(th.live_volume)) + ", shadow volume " + esc(intc(th.shadow_volume)) +
+      "; shadow agreement " + esc(pct(th.shadow_agreement_rate)) + "</span>" +
+      '<span class="why">' + esc(drift.help) + "</span>" +
+      '<span class="why">rollback: ' + esc(na(th.rollback_condition)) + "</span>";
+
+    var open = state.openLoops[name] ? " open" : "";
+    return '<article class="op-card' + (warn ? " watch" : "") + '" data-clf="' + esc(name) + '">' +
+      '<div class="op-head"><span class="op-name">' + esc(name || EM) + "</span><div>" +
+        pillHtml(st.label, st.tone, st.help) + (item.loop ? " " + pillHtml("loop " + String(item.loop), "neutral") : "") +
+      "</div></div>" +
+      '<dl class="op-grid">' +
+        field("1. state & training status", f1) +
+        field("2. outcome", f2, "the downstream result this classifier improves") +
+        field("3. error stance & why", f3b) +
+        field("4. operational error rate vs. status quo", f4) +
+        field("5. token & runtime efficiency + gray-band fallback", f5) +
+        field("6. trust health & rollback trigger", f6) +
+      "</dl>" +
+      '<details class="ml" data-clf="' + esc(name) + '"' + open + "><summary>ML training &amp; improvement loop (" +
+        esc(String(isNum(ml.cycle_count) ? ml.cycle_count : (Array.isArray(ml.cycles) ? ml.cycles.length : 0))) + " cycles)</summary>" +
+        mlDetailsHtml(name, ml, op) +
+      "</details></article>";
+  }
+
+  function kv(label, value) {
+    return "<span>" + esc(label) + ": <strong>" + esc(value) + "</strong></span>";
+  }
+
+  function mlDetailsHtml(name, ml, op) {
+    NA = "n/a";
+    var best = isObj(ml.best) ? ml.best : {};
+    var cycles = Array.isArray(ml.cycles) ? ml.cycles.filter(isObj) : [];
+    var oe = isObj(op.operational_errors) ? op.operational_errors : {};
+    var ts = isObj(op.training_status) ? op.training_status : {};
+    var meta = '<div class="ml-meta">' +
+      kv("current cycle", na(ml.current_cycle)) +
+      kv("active wave", ml.active_wave ? String(ml.active_wave) : "none running") +
+      kv("best cycle", na(best.cycle)) +
+      kv("encoder / champion", na(best.champion)) +
+      kv("calibration", na(best.calibration)) +
+      kv("best test micro-F1", f3(best.test_micro_f1)) +
+      kv("offline training", plain(ts.mode) + " (" + plain(ts.reason) + ")") +
+      "</div>";
+
+    var rows = cycles.map(function (c, i) {
+      var d = isNum(c.delta) ? c.delta : (isNum(c.test_micro_f1) && isNum(c.baseline_micro_f1) ? c.test_micro_f1 - c.baseline_micro_f1 : null);
+      var prev = i > 0 ? cycles[i - 1] : null;
+      var coc = prev && isNum(prev.test_micro_f1) && isNum(c.test_micro_f1) ? c.test_micro_f1 - prev.test_micro_f1 : null;
+      var promoted = c.promoted === true ? "yes" : (c.promoted === false ? "no" : NA);
+      return "<tr><td>" + esc(na(c.cycle_no)) + "</td><td><strong>" + esc(na(c.cycle)) + "</strong>" +
+        (c.at_pt ? '<br><span class="muted">' + esc(c.at_pt) + "</span>" : "") + "</td>" +
+        "<td>" + esc(na(c.profile)) + "</td>" +
+        '<td class="num">' + esc(f3(c.test_micro_f1)) + "</td>" +
+        '<td class="num">' + esc(f3(c.baseline_micro_f1)) + "</td>" +
+        '<td class="num">' + deltaHtml(d, true) + "</td>" +
+        '<td class="num">' + deltaHtml(coc, true) + "</td>" +
+        '<td class="num">' + esc(f3(c.precision)) + "</td>" +
+        '<td class="num">' + esc(f3(c.recall)) + "</td>" +
+        '<td class="num">' + esc(pct(c.gray_zone_rate)) + "</td>" +
+        "<td>" + (c.status ? esc(plain(c.status)) : NA) + "</td><td>" + promoted + "</td>" +
+        "<td>" + esc(c.diagnosis ? plain(c.diagnosis) : "-") + "</td></tr>";
+    }).join("");
+    var table = cycles.length
+      ? '<div class="table-wrap"><table class="ml-cycles"><thead><tr><th>#</th><th>cycle</th><th>profile</th>' +
+        '<th class="num">test micro-F1</th><th class="num">status quo F1</th><th class="num">delta vs status quo</th>' +
+        '<th class="num">change vs prior cycle</th><th class="num">precision</th><th class="num">recall</th>' +
+        '<th class="num">gray band</th><th>status</th><th>promoted</th><th>diagnosis</th></tr></thead><tbody>' + rows + "</tbody></table></div>"
+      : '<div class="empty">No improvement-loop cycles recorded for this classifier.</div>';
+
+    var hashes = "";
+    var sh = isObj(ml.split_hashes) ? ml.split_hashes : {};
+    var ah = isObj(ml.artifact_hashes) ? ml.artifact_hashes : {};
+    var sk = Object.keys(sh), ak = Object.keys(ah);
+    hashes += '<div class="ml-meta">' + kv("split hashes", sk.length ? String(sk.length) : "none recorded") +
+      kv("artifact hashes", ak.length ? String(ak.length) : "none recorded") + "</div>";
+    if (sk.length || ak.length) {
+      hashes += '<ul class="hash-list">' +
+        ak.map(function (k) { return "<li>artifact " + esc(k) + ": " + esc(shortHash(ah[k])) + "</li>"; }).join("") +
+        sk.map(function (k) { return "<li>split " + esc(k) + ": " + esc(shortHash(sh[k])) + "</li>"; }).join("") + "</ul>";
+    }
+
+    var lc = isObj(ml.learning_curve) ? ml.learning_curve : null;
+    if (!lc && state.lastLearning && isObj(state.lastLearning.classifiers)) {
+      var cand = state.lastLearning.classifiers[name];
+      if (isObj(cand)) lc = cand;
+    }
+    var lcHtml;
+    if (lc && Array.isArray(lc.points) && lc.points.length) {
+      var info = DIAG_COPY[String(lc.diagnosis || "")] || { label: plain(lc.diagnosis), tone: "neutral", help: "" };
+      lcHtml = "<div>" + pillHtml(info.label, info.tone) + " " + esc(lc.rationale || info.help || "") + "</div>" + buildLearningSvg(lc.points);
+    } else if (lc && lc.diagnosis) {
+      var info2 = DIAG_COPY[String(lc.diagnosis)] || { label: plain(lc.diagnosis), tone: "neutral" };
+      lcHtml = "<div>" + pillHtml(info2.label, info2.tone) + " " + esc(lc.rationale || "no learning-curve points recorded") + "</div>";
+    } else {
+      lcHtml = '<div class="muted">No learning curve recorded for this classifier.</div>';
+    }
+
+    var search = state.lastSearch;
+    var pareto;
+    if (isObj(search) && search.run_key && String(search.classifier || "") === name) {
+      var front = Array.isArray(search.pareto_frontier) ? search.pareto_frontier : [];
+      pareto = "latest search " + esc(search.run_key) + ": " + front.length + " pareto-frontier trial" + (front.length === 1 ? "" : "s") +
+        " of " + (Array.isArray(search.leaderboard) ? search.leaderboard.length : 0) + " (chart in the recipe leaderboard panel below)";
+    } else {
+      pareto = "no recipe-search run recorded for this classifier";
+    }
+
+    NA = "not reported";
+    return meta + "<h3>cycle-over-cycle progression</h3>" + table +
+      "<h3>split &amp; artifact hashes</h3>" + hashes +
+      "<h3>learning-curve diagnosis</h3>" + lcHtml +
+      "<h3>pareto frontier</h3><div>" + pareto + "</div>" +
+      '<div class="ml-meta">' + kv("pooled F1", f3(oe.f1)) + "</div>";
+  }
+
+  function renderOpsCards(loops) {
+    var wrap = document.getElementById("ops-cards");
+    if (!wrap) return;
+    var meta = document.getElementById("ops-cards-meta");
+    var strip = document.getElementById("stage-strip");
+    var items = loopItems(loops);
+    if (!isObj(loops)) {
+      if (meta) meta.textContent = "unavailable";
+      if (strip) strip.innerHTML = "";
+      wrap.innerHTML = '<div class="empty">Classifier operations are unavailable: /api/dashboard/loops did not answer.</div>';
+      return;
+    }
+    var ledgerNote = loops.ledger_found === false ? "no improvement-loop ledger found" : "ledger updated " + na(loops.updated_at);
+    if (meta) meta.textContent = items.length + " classifiers - " + ledgerNote;
+    if (strip) {
+      var by = isObj(loops.summary) && isObj(loops.summary.by_state) ? loops.summary.by_state : {};
+      strip.innerHTML = STAGE_ORDER.map(function (s) {
+        var info = stageInfo(s);
+        return pillHtml(info.label + ": " + (isNum(by[s]) ? by[s] : 0), isNum(by[s]) && by[s] > 0 ? info.tone : "neutral", info.help);
+      }).join(" ");
+    }
+    if (!items.length) {
+      wrap.innerHTML = '<div class="empty">' + (loops.ledger_found === false
+        ? "No improvement-loop ledger found and no classifiers configured, so there is nothing to show yet."
+        : "No classifiers reported by /api/dashboard/loops.") + "</div>";
+      return;
+    }
+    wrap.innerHTML = items.map(opCardHtml).join("");
+  }
+
+  function renderTradeoff(loops, tok) {
+    NA = "n/a";
+    var body = document.getElementById("tradeoff-body");
+    if (!body) return;
+    var meta = document.getElementById("tradeoff-meta");
+    var totals = document.getElementById("tradeoff-totals");
+    var items = loopItems(loops);
+    if (!items.length) {
+      if (meta) meta.textContent = isObj(loops) ? "0 classifiers" : "unavailable";
+      if (totals) totals.innerHTML = "";
+      body.innerHTML = '<div class="empty">No token-efficiency or performance data reported yet.</div>';
+      return;
+    }
+    if (meta) meta.textContent = items.length + " classifiers";
+    if (totals) {
+      var t = isObj(tok) && isObj(tok.totals) ? tok.totals : null;
+      totals.innerHTML = t
+        ? pillHtml("LLM calls avoided: " + intc(t.llm_calls_avoided), "teal") + " " +
+          pillHtml("tokens saved: " + intc(t.tokens_saved), "teal") + " " +
+          pillHtml("judge tokens used: " + intc(t.judge_tokens_used), "neutral") + " " +
+          pillHtml("net tokens saved: " + intc(t.net_tokens_saved), "teal") + " " +
+          pillHtml(tok.persisted ? "counters persist across restarts" : "counters in memory only", "neutral")
+        : "";
+    }
+    var rows = items.map(function (item) {
+      var op = isObj(item.operational_stat_block) ? item.operational_stat_block : {};
+      var ml = isObj(item.ml_details) ? item.ml_details : {};
+      var tr = isObj(op.token_and_runtime) ? op.token_and_runtime : {};
+      var oe = isObj(op.operational_errors) ? op.operational_errors : {};
+      var d = sqDelta(op, ml);
+      var verdict;
+      var saved = isNum(tr.net_tokens_saved) ? tr.net_tokens_saved : tr.tokens_saved;
+      var anySaved = isNum(saved) && saved > 0;
+      if (!isNum(d.value)) verdict = "no status-quo comparison yet";
+      else if (d.value >= 0) verdict = anySaved ? "saves tokens, no F1 loss" : "no F1 loss vs status quo";
+      else if (d.value >= -0.02) verdict = "modest F1 dip; weigh against tokens saved";
+      else verdict = "F1 drop over 2 pts; review before relying on savings";
+      var noDec = !tr.llm_calls_avoided && !tr.tokens_saved && !tr.gray_band_escalation_rate && !tr.avoidance_rate;
+      var f1cell = esc(f3(oe.f1)) + (isNum(oe.baseline_f1) ? ' <span class="muted">vs ' + esc(f3(oe.baseline_f1)) + "</span>" : "");
+      return "<tr><td><strong>" + esc(na(item.classifier)) + "</strong><br>" + pillHtml(stageInfo(op.state).label, stageInfo(op.state).tone) + "</td>" +
+        '<td class="num">' + esc(intc(tr.llm_calls_avoided)) + "</td>" +
+        '<td class="num">' + (noDec ? '<span class="muted">none yet</span>' : esc(pct(tr.avoidance_rate))) + "</td>" +
+        '<td class="num">' + esc(intc(tr.tokens_saved)) + (tr.judge_tokens_used ? '<br><span class="muted">net ' + esc(intc(tr.net_tokens_saved)) + "</span>" : "") + "</td>" +
+        '<td class="num">' + f1cell + "</td>" +
+        '<td class="num">' + deltaHtml(d.value, true) + (d.source === "best record" ? '<br><span class="muted">(best record)</span>' : "") + "</td>" +
+        '<td class="num">' + esc(f3(oe.precision)) + "</td>" +
+        '<td class="num">' + esc(f3(oe.recall)) + "</td>" +
+        '<td class="num">' + deltaHtml(num(oe.miss_rate_delta), false, 1) + "</td>" +
+        '<td class="num">' + deltaHtml(num(oe.false_alarm_rate_delta), false, 1) + "</td>" +
+        "<td>" + esc(verdict) + "</td></tr>";
+    }).join("");
+    body.innerHTML = '<div class="table-wrap"><table id="tradeoff-table"><thead><tr><th>classifier / state</th>' +
+      '<th class="num">LLM calls avoided</th><th class="num">zero-LLM share</th><th class="num">tokens saved</th>' +
+      '<th class="num">F1 (vs status quo)</th><th class="num">F1 delta vs status quo</th>' +
+      '<th class="num">precision</th><th class="num">recall</th><th class="num">miss rate change</th><th class="num">false-alarm change</th>' +
+      "<th>read</th></tr></thead><tbody>" + rows + "</tbody></table></div>";
+  }
+
+  function renderShadowGuard(loops, tok) {
+    var body = document.getElementById("shadow-body");
+    if (!body) return;
+    var meta = document.getElementById("shadow-meta");
+    var items = loopItems(loops);
+    if (!items.length) {
+      if (meta) meta.textContent = isObj(loops) ? "0 classifiers" : "unavailable";
+      body.innerHTML = '<div class="empty">No shadow-agreement or slice data reported yet.</div>';
+      return;
+    }
+    var byName = tokenRowsByName(tok);
+    if (meta) meta.textContent = items.length + " classifiers";
+    var rows = items.map(function (item) {
+      var op = isObj(item.operational_stat_block) ? item.operational_stat_block : {};
+      var th = isObj(op.trust_health) ? op.trust_health : {};
+      var ws = isObj(op.worst_slice) ? op.worst_slice : {};
+      var row = byName[String(item.classifier)] || {};
+      var st = isObj(row.shadow_telemetry) ? row.shadow_telemetry : {};
+      var drift = DRIFT_COPY[String(th.drift_badge || "no_data")] || { label: plain(th.drift_badge), tone: "neutral" };
+      var wl = (isNum(st.disagreement_wins) || isNum(st.disagreement_losses))
+        ? esc(intc(st.disagreement_wins)) + " / " + esc(intc(st.disagreement_losses))
+        : "n/a";
+      var sliceTxt = ws.slice_key ? esc(ws.slice_key) : "no slices recorded";
+      var guard = ws.regressed === true ? pillHtml("worst slice regressed", "amber")
+        : (ws.slice_key ? pillHtml("no slice regression", "teal") : pillHtml("not measured", "neutral"));
+      var dis = esc(intc(th.disagreement_count)) + '<br><span class="muted">won/lost ' + wl + "</span>";
+      if (isNum(th.disagreement_win_rate) || isNum(th.disagreement_loss_rate)) dis += '<br><span class="muted">' + esc(pct(th.disagreement_win_rate)) + " / " + esc(pct(th.disagreement_loss_rate)) + "</span>";
+      var worst = ws.slice_key
+        ? sliceTxt + '<br><span class="muted">F1 ' + esc(f3(ws.worst_slice_f1)) + "</span> " + deltaHtml(num(ws.worst_slice_delta), true)
+        : '<span class="muted">' + sliceTxt + "</span>";
+      return "<tr><td><strong>" + esc(na(item.classifier)) + "</strong><br>" + pillHtml(stageInfo(op.state).label, stageInfo(op.state).tone) + "</td>" +
+        '<td class="num">' + esc(pct(th.shadow_agreement_rate)) + '<br><span class="muted">' + esc(intc(th.shadow_volume)) + " shadow" +
+          (isNum(st.comparisons) ? ", " + esc(intc(st.comparisons)) + " compared" : "") + "</span></td>" +
+        '<td class="num">' + dis + "</td>" +
+        '<td class="num">' + esc(pct(th.false_negative_escape_rate)) + (isNum(st.false_negative_escapes) ? '<br><span class="muted">' + esc(intc(st.false_negative_escapes)) + " escaped</span>" : "") + "</td>" +
+        '<td class="num">' + esc(f3(ws.pooled_f1)) + "</td>" +
+        "<td>" + worst + "</td>" +
+        "<td>" + guard + "<br>" + pillHtml(drift.label, drift.tone, drift.help) + "</td></tr>";
+    }).join("");
+    body.innerHTML = '<div class="table-wrap"><table id="shadow-table"><thead><tr><th>classifier / state</th>' +
+      '<th class="num">status-quo agreement</th><th class="num">disagreements (wins / losses)</th>' +
+      '<th class="num">false-negative escape</th><th class="num">pooled F1</th><th>worst slice vs pooled</th>' +
+      "<th>guardrail</th></tr></thead><tbody>" + rows + "</tbody></table></div>";
+  }
+
+  function renderLoopViews() {
+    NA = "not reported";
+    renderOpsCards(state.lastLoops);
+    renderTradeoff(state.lastLoops, state.lastTokens);
+    renderShadowGuard(state.lastLoops, state.lastTokens);
+  }
+
   function renderAll() {
     renderOps(state.lastSummary, state.lastRuns, state.lastResources);
     renderResources(state.lastResources, state.lastSummary);
@@ -1469,6 +1907,7 @@ footer.foot {
     renderClassifiers(state.lastSummary);
     renderLeaderboard(state.lastSearch, state.lastRuns);
     renderLearningCurves(state.lastLearning, state.lastSummary);
+    renderLoopViews();
   }
 
   async function fetchSearchOnly() {
@@ -1491,21 +1930,23 @@ footer.foot {
         getJson("/api/dashboard/resources"),
         getJson("/metrics"),
         getJson(searchUrl()),
-        getJson(learningUrl())
+        getJson(learningUrl()),
+        getJson("/api/dashboard/loops"),
+        getJson("/api/dashboard/token-efficiency")
       ]);
-      var errs = [], keys = [["lastSummary", "summary"], ["lastRuns", "runs"], ["lastResources", "resources"], ["lastMetrics", "metrics"], ["lastSearch", "search"], ["lastLearning", "learning-curves"]];
+      var errs = [], keys = [["lastSummary", "summary"], ["lastRuns", "runs"], ["lastResources", "resources"], ["lastMetrics", "metrics"], ["lastSearch", "search"], ["lastLearning", "learning-curves"], ["lastLoops", "loops"], ["lastTokens", "token-efficiency"]];
       for (var i = 0; i < keys.length; i++) {
         if (res[i].status === "fulfilled") state[keys[i][0]] = res[i].value;
         else errs.push(keys[i][1] + ": " + res[i].reason.message);
       }
-      if (errs.length < 6) { state.lastUpdatedAt = new Date(); renderAll(); }
+      if (errs.length < keys.length) { state.lastUpdatedAt = new Date(); renderAll(); }
       if (!errs.length) {
         showError("");
         setPollState(state.paused ? "paused" : "live", state.paused ? "paused" : "live (3s)");
         document.getElementById("status").textContent = "updated " + state.lastUpdatedAt.toLocaleTimeString();
       } else {
         showError("partial or failed poll (showing last good data): " + errs.join("; "));
-        setPollState("err", errs.length === 6 ? "poll failed" : "partial data");
+        setPollState("err", errs.length === keys.length ? "poll failed" : "partial data");
         document.getElementById("status").textContent = state.lastUpdatedAt ? ("last ok " + state.lastUpdatedAt.toLocaleTimeString()) : "waiting for daemon";
       }
     } finally {
@@ -1561,6 +2002,14 @@ footer.foot {
       else { state.lbSortKey = key; state.lbSortDir = key === "micro_f1" ? "desc" : "asc"; }
       renderLeaderboard(state.lastSearch, state.lastRuns);
     });
+    var opsWrap = document.getElementById("ops-cards");
+    if (opsWrap) opsWrap.addEventListener("toggle", function (ev) {
+      var d = ev.target;
+      if (!d || !d.getAttribute || !d.classList || typeof d.classList.contains !== "function") return;
+      if (!d.classList.contains("ml")) return;
+      var name = d.getAttribute("data-clf") || "";
+      if (d.open) state.openLoops[name] = true; else delete state.openLoops[name];
+    }, true);
     var lcSel = document.getElementById("lc-clf-select");
     if (lcSel) lcSel.addEventListener("change", function () { state.lcClassifier = lcSel.value || ""; fetchLearningOnly(); });
   }
@@ -1572,7 +2021,9 @@ footer.foot {
       formatRunMetrics: formatRunMetrics, formatRunDecision: formatRunDecision,
       buildParetoSvg: buildParetoSvg, buildLearningSvg: buildLearningSvg, sortLeaderboardRows: sortLeaderboardRows,
       renderLeaderboard: renderLeaderboard, renderLearningCurves: renderLearningCurves,
-      state: state, renderAll: renderAll, refresh: refresh
+      state: state, renderAll: renderAll, refresh: refresh,
+      renderOpsCards: renderOpsCards, renderTradeoff: renderTradeoff, renderShadowGuard: renderShadowGuard,
+      renderLoopViews: renderLoopViews, deltaHtml: deltaHtml
     };
   }
 
