@@ -33,7 +33,18 @@ from hybrid_classifier.loop.error_analysis import (
     collect_top_misses,
     strip_error_analysis_text,
 )
+from hybrid_classifier.calibration.source_thresholds import (
+    apply_per_source_bands,
+    fit_per_source_bands,
+)
 from hybrid_classifier.loop.evaluate import gray_zone_rate
+from hybrid_classifier.loop.slicing import (
+    SliceBreakdown,
+    compute_full_recall_precision,
+    compute_roc_auc,
+    compute_slice_breakdown,
+    extract_meta_field,
+)
 from hybrid_classifier.loop.train import LinearLogisticTrainer, PrototypeTrainer, Trainer
 from hybrid_classifier.models import OperatingProfile, Prediction, ThresholdBand
 from hybrid_classifier.monitor.system_monitor import SystemResourceMonitor
@@ -289,6 +300,9 @@ class ClassifierTrialEvaluator:
         top_misses: int = 0,
         target_profile: str | None = None,
         presets: Mapping[str, PresetDefinition] | None = None,
+        slice_by: str | None = None,
+        baseline_by_slice: Mapping[str, float] | None = None,
+        regression_margin: float = 0.0,
     ) -> None:
         self.classifier_cfg = classifier_cfg
         self.split = split
@@ -320,6 +334,14 @@ class ClassifierTrialEvaluator:
                 f"unknown target profile {target_profile!r}; available: {sorted(classifier_cfg.profiles)}"
             )
         self.target_profile = target_profile
+        self.slice_by = str(slice_by).strip() if slice_by else None
+        self.baseline_by_slice: dict[str, float] | None = (
+            {str(k): float(v) for k, v in baseline_by_slice.items()}
+            if baseline_by_slice is not None
+            else None
+        )
+        self.regression_margin = max(0.0, float(regression_margin))
+        self.last_slice_breakdown: SliceBreakdown | None = None
         self.split_mode = "train_val_test" if split.has_val else "train_heldout"
         self._encoder_cache = EncoderCache(max_batch_size=64, embedding_cache=True)
         from hybrid_classifier.runtime.catalog import _build_feature_adapter
@@ -563,8 +585,25 @@ class ClassifierTrialEvaluator:
             seed=spec.seed,
             metric="item_f1",
         )
+        roc_auc = compute_roc_auc([p.scores for p in preds], gold, self.classifier_cfg.labels)
+        full_recall_precision = compute_full_recall_precision(
+            [p.scores for p in preds], gold, self.classifier_cfg.labels
+        )
         # anchor primary metric CI around the evaluated point estimate using bootstrap half-width.
-        primary_val = float(getattr(ev, self.primary_metric, ev.micro_f1))
+        metric_lookup = {
+            "precision": float(ev.precision),
+            "recall": float(ev.recall),
+            "micro_f1": float(ev.micro_f1),
+            "macro_f1": float(ev.macro_f1),
+            "roc_auc": float(roc_auc),
+            "full_recall_precision": float(full_recall_precision),
+            "gray_zone_rate": float(gzr),
+            "latency_ms": float(latency_ms),
+            "judge_cost": float(judge_cost),
+            "ece": float(cal_metrics.ece),
+            "brier_score": float(cal_metrics.brier_score),
+        }
+        primary_val = float(metric_lookup.get(self.primary_metric, ev.micro_f1))
         half_lo = max(0.0, item_ci.estimate - item_ci.lower)
         half_hi = max(0.0, item_ci.upper - item_ci.estimate)
         primary_ci = replace(
@@ -589,6 +628,8 @@ class ClassifierTrialEvaluator:
             "judge_cost": float(judge_cost),
             "ece": float(cal_metrics.ece),
             "brier_score": float(cal_metrics.brier_score),
+            "roc_auc": float(roc_auc),
+            "full_recall_precision": float(full_recall_precision),
         }
         tuned_thresholds = _serialize_tuned_thresholds(profiles)
         cal_info = {
@@ -625,7 +666,7 @@ class ClassifierTrialEvaluator:
         """evaluate the selected winner on untouched test (3-way) and collect top misses."""
 
         k = self.top_misses if top_misses is None else max(0, int(top_misses))
-        if not self.split.has_val and k <= 0:
+        if not self.split.has_val and k <= 0 and not self.slice_by:
             return None, None
 
         enc_key, head, profiles, profile_name, calibrator, fit_split = self._fit_candidate(spec)
@@ -673,6 +714,20 @@ class ClassifierTrialEvaluator:
                 include_text=bool(self.classifier_cfg.features.include_text),
             )
             error_analysis_dict = ea.to_dict()
+
+        self.last_slice_breakdown = None
+        if self.slice_by:
+            self.last_slice_breakdown = compute_slice_breakdown(
+                classifier=self.classifier_cfg.name,
+                profile=profile_name,
+                labels=self.classifier_cfg.labels,
+                items=[r.item for r in raw_rows],
+                predictions=preds,
+                gold_labels=gold,
+                slice_by=self.slice_by,
+                baseline_by_slice=self.baseline_by_slice,
+                regression_margin=self.regression_margin,
+            )
 
         if not self.split.has_val:
             return None, error_analysis_dict
@@ -724,6 +779,20 @@ class ClassifierTrialEvaluator:
                 "gray_zone_rate": round(float(gzr), 6),
                 "ece": round(float(cal_metrics.ece), 6),
                 "brier_score": round(float(cal_metrics.brier_score), 6),
+                "roc_auc": round(
+                    float(
+                        compute_roc_auc([p.scores for p in preds], gold, self.classifier_cfg.labels)
+                    ),
+                    6,
+                ),
+                "full_recall_precision": round(
+                    float(
+                        compute_full_recall_precision(
+                            [p.scores for p in preds], gold, self.classifier_cfg.labels
+                        )
+                    ),
+                    6,
+                ),
             },
             "profile_metrics": profile_metrics,
             "calibration": {
@@ -733,6 +802,8 @@ class ClassifierTrialEvaluator:
                 "tuned_thresholds": tuned_thresholds,
             },
         }
+        if self.last_slice_breakdown is not None:
+            test_eval["slice_breakdown"] = self.last_slice_breakdown.to_dict()
         return test_eval, error_analysis_dict
 
 
@@ -1046,6 +1117,11 @@ class ParallelSearchRunner:
             n_deduped=n_deduped,
             champion_artifact=champion.to_dict() if champion is not None else None,
             promotion_split=promotion_split if promotion is not None else None,
+            slice_breakdown=(
+                self.evaluator.last_slice_breakdown.to_dict()
+                if getattr(self.evaluator, "last_slice_breakdown", None) is not None
+                else None
+            ),
         )
 
         if out_bundle is not None:

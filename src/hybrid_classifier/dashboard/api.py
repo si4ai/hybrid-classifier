@@ -13,6 +13,8 @@ PATH_DASHBOARD_RUNS = "/api/dashboard/runs"
 PATH_DASHBOARD_RESOURCES = "/api/dashboard/resources"
 PATH_DASHBOARD_SEARCH = "/api/dashboard/search"
 PATH_DASHBOARD_LEARNING = "/api/dashboard/learning-curves"
+PATH_DASHBOARD_LOOPS = "/api/dashboard/loops"
+PATH_DASHBOARD_TOKEN_EFFICIENCY = "/api/dashboard/token-efficiency"
 
 JSON = "application/json"
 HTML = "text/html; charset=utf-8"
@@ -31,6 +33,10 @@ class DashboardRoutes:
         self._query: dict[str, Callable[[Mapping[str, str]], dict[str, Any]]] = {
             PATH_DASHBOARD_SEARCH: lambda q: provider.search(q.get("run_key") or None),
             PATH_DASHBOARD_LEARNING: lambda q: provider.learning_curves(q.get("classifier") or None),
+            PATH_DASHBOARD_LOOPS: lambda q: provider.loops(q.get("classifier") or None),
+            PATH_DASHBOARD_TOKEN_EFFICIENCY: lambda q: provider.token_efficiency(
+                q.get("classifier") or None
+            ),
         }
 
     def handles(self, path: str) -> bool:
@@ -59,4 +65,6 @@ class DashboardRoutes:
             PATH_DASHBOARD_RESOURCES,
             PATH_DASHBOARD_SEARCH,
             PATH_DASHBOARD_LEARNING,
+            PATH_DASHBOARD_LOOPS,
+            PATH_DASHBOARD_TOKEN_EFFICIENCY,
         )

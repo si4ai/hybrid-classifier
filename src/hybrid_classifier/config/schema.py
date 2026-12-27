@@ -355,6 +355,46 @@ def build_profile(
                 f"max_gray_rate for profile {name!r} must be between 0 and 1"
             )
 
+    source_field = raw.get("source_field")
+    if source_field is not None:
+        source_field = str(source_field).strip() or None
+
+    source_bands: dict[str, ThresholdBand] = {}
+    raw_sources = raw.get("sources", {})
+    if raw_sources and not isinstance(raw_sources, dict):
+        raise ValueError(f"sources for profile {name!r} must be a TOML table")
+    for src_name, override in raw_sources.items():
+        if not isinstance(override, dict):
+            raise ValueError(
+                f"sources.{src_name} for profile {name!r} must be a table with low/high"
+            )
+        s_low = float(override.get("low", low))
+        s_high = float(override.get("high", high))
+        s_src = str(override.get("source", "config_source"))
+        source_bands[str(src_name)] = ThresholdBand(low=s_low, high=s_high, source=s_src)
+
+    source_oof_min_pos = int(raw.get("source_oof_fallback_min_positives", 10))
+    if source_oof_min_pos < 0:
+        raise ValueError(
+            f"source_oof_fallback_min_positives for profile {name!r} must be >= 0"
+        )
+
+    source_oof_pct = raw.get("source_oof_percentile")
+    if source_oof_pct is not None:
+        source_oof_pct = float(source_oof_pct)
+        if not (0.0 < source_oof_pct < 1.0):
+            raise ValueError(
+                f"source_oof_percentile for profile {name!r} must be between 0 and 1 (exclusive)"
+            )
+
+    tail_block_max = raw.get("tail_block_max_score")
+    if tail_block_max is not None:
+        tail_block_max = float(tail_block_max)
+        if not (0.0 <= tail_block_max <= 1.0):
+            raise ValueError(
+                f"tail_block_max_score for profile {name!r} must be between 0 and 1"
+            )
+
     return OperatingProfile(
         name=name,
         preset=preset_name,
@@ -365,4 +405,9 @@ def build_profile(
         rationale=raw.get("rationale", preset.rationale),
         min_support_for_band=min_support,
         max_gray_rate=max_gray,
+        source_field=source_field,
+        source_bands=source_bands,
+        source_oof_fallback_min_positives=source_oof_min_pos,
+        source_oof_percentile=source_oof_pct,
+        tail_block_max_score=tail_block_max,
     )

@@ -753,6 +753,69 @@ def _cmd_budget_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_kv_hashes(entries: Sequence[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for raw in entries:
+        if "=" not in raw:
+            raise ValueError(f"hash spec must be PATH=SHA256, got {raw!r}")
+        path_part, hash_part = raw.rsplit("=", 1)
+        path_part = path_part.strip()
+        hash_part = hash_part.strip()
+        if not path_part or not hash_part:
+            raise ValueError(f"hash spec must be PATH=SHA256, got {raw!r}")
+        out[path_part] = hash_part
+    return out
+
+
+def _cmd_wave_verify(args: argparse.Namespace) -> int:
+    from hybrid_classifier.loop.wave_verify import HashMismatchError, run_wave_verify
+
+    try:
+        split_hashes: dict[str, str] = {}
+        baseline_hashes: dict[str, str] = {}
+        if args.hashes_file:
+            raw_hf = json.loads(Path(args.hashes_file).read_text(encoding="utf-8"))
+            if not isinstance(raw_hf, dict):
+                raise ValueError("--hashes-file must contain a JSON object")
+            for k, v in (raw_hf.get("splits") or {}).items():
+                split_hashes[str(k)] = str(v)
+            for k, v in (raw_hf.get("baselines") or {}).items():
+                baseline_hashes[str(k)] = str(v)
+        split_hashes.update(_parse_kv_hashes(args.split_hash))
+        baseline_hashes.update(_parse_kv_hashes(args.baseline_hash))
+
+        loop_update: dict[str, Any] | None = None
+        if args.update_json:
+            raw_upd = args.update_json.strip()
+            if raw_upd.startswith("@"):
+                raw_upd = Path(raw_upd[1:]).read_text(encoding="utf-8")
+            parsed_upd = json.loads(raw_upd)
+            if not isinstance(parsed_upd, dict):
+                raise ValueError("--update-json must decode to a JSON object")
+            loop_update = parsed_upd
+
+        summary = run_wave_verify(
+            loop_key=args.loop,
+            ledger_path=args.ledger,
+            ledger_md_path=args.ledger_md,
+            split_hashes=split_hashes,
+            baseline_hashes=baseline_hashes,
+            collate_paths=args.collate_input,
+            loop_update=loop_update,
+            note=args.note,
+            strict_protocol=not bool(args.allow_protocol_violations),
+        )
+    except HashMismatchError as exc:
+        emit_error(exc.to_error_dict(), cli_usage.CURRENT_ARGV)
+        return 2
+    except (ValueError, KeyError, FileNotFoundError, CorruptAuditLineError) as exc:
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
+        return 2
+
+    cli_output.emit(summary, args)
+    return 0
+
+
 def _cmd_collate(args: argparse.Namespace) -> int:
     try:
         merged = collate_inputs(args.input)
@@ -807,12 +870,16 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     metrics = catalog.evaluate(args.classifier, items, gold, profiles=profiles)
     payload: dict[str, Any] = {pname: asdict(m) for pname, m in metrics.items()}
     top_misses = int(getattr(args, "top_misses", 0) or 0)
-    if top_misses > 0:
+    slice_by = getattr(args, "slice_by", None)
+    preds = None
+    spec = cfg.classifiers[args.classifier]
+    active = profiles or (spec.default_profile,)
+    if top_misses > 0 or slice_by:
+        preds = catalog.predict(args.classifier, items, profiles=active, allow_judge=False)
+
+    if top_misses > 0 and preds is not None:
         from hybrid_classifier.loop.error_analysis import collect_top_misses
 
-        spec = cfg.classifiers[args.classifier]
-        active = profiles or (spec.default_profile,)
-        preds = catalog.predict(args.classifier, items, profiles=active, allow_judge=False)
         ea_by_profile: dict[str, Any] = {}
         for pname in active:
             ea = collect_top_misses(
@@ -827,7 +894,44 @@ def _cmd_eval(args: argparse.Namespace) -> int:
             )
             ea_by_profile[pname] = ea.to_dict()
         payload["error_analysis"] = ea_by_profile
-    cli_output.emit(payload, args)
+
+    markdown: str | None = None
+    if slice_by and preds is not None:
+        from hybrid_classifier.loop.slicing import (
+            check_slice_field,
+            compute_slice_breakdown,
+            format_eval_markdown,
+            load_slice_baseline,
+        )
+
+        baseline_path = getattr(args, "baseline", None)
+        regression_margin = float(getattr(args, "regression_margin", 0.0) or 0.0)
+        check_slice_field(items, str(slice_by))
+        sb_objs = {}
+        sb_dicts: dict[str, Any] = {}
+        for pname in active:
+            base_map = (
+                load_slice_baseline(baseline_path, profile=pname)
+                if baseline_path
+                else None
+            )
+            sb = compute_slice_breakdown(
+                classifier=args.classifier,
+                profile=pname,
+                labels=spec.labels,
+                items=items,
+                predictions=preds,
+                gold_labels=gold,
+                slice_by=str(slice_by),
+                baseline_by_slice=base_map,
+                regression_margin=regression_margin,
+            )
+            sb_objs[pname] = sb
+            sb_dicts[pname] = sb.to_dict()
+        payload["slice_breakdown"] = sb_dicts
+        markdown = format_eval_markdown(payload, sb_objs)
+
+    cli_output.emit(payload, args, markdown=markdown)
     return 0
 
 
@@ -939,6 +1043,22 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=0,
         help="optional top-k worst false positives and false negatives to dump per profile (default 0).",
+    )
+    p_eval.add_argument(
+        "--slice-by",
+        default=None,
+        help="optional item metadata field (e.g. source) for per-slice evaluation breakdown.",
+    )
+    p_eval.add_argument(
+        "--baseline",
+        default=None,
+        help="optional JSON file of baseline per-slice micro_f1 values for regression flagging.",
+    )
+    p_eval.add_argument(
+        "--regression-margin",
+        type=float,
+        default=0.0,
+        help="minimum drop below baseline micro_f1 to flag a slice regression (default 0.0).",
     )
     p_eval.set_defaults(func=_cmd_eval)
 
@@ -1070,6 +1190,65 @@ def build_parser() -> argparse.ArgumentParser:
         help="output format (default md; md and markdown render leaderboard, complementarity, and top misses; json is compact one-line JSON).",
     )
     p_col.set_defaults(func=_cmd_collate)
+
+    p_wv = sub.add_parser(
+        "wave-verify",
+        help="Verify locked split/baseline hashes, collate bundles, and atomically update one ledger key.",
+    )
+    p_wv.add_argument(
+        "--loop",
+        required=True,
+        help="Single loop key inside ledger.json['loops'] to update atomically.",
+    )
+    p_wv.add_argument(
+        "--ledger",
+        required=True,
+        help="Path to ledger.json (updated via lock + temp-file + atomic rename).",
+    )
+    p_wv.add_argument(
+        "--ledger-md",
+        default=None,
+        help="Optional output path for regenerated ledger.md (defaults to sibling of --ledger).",
+    )
+    p_wv.add_argument(
+        "--hashes-file",
+        default=None,
+        help="Optional JSON file with {'splits': {path: sha256}, 'baselines': {path: sha256}}.",
+    )
+    p_wv.add_argument(
+        "--split-hash",
+        action="append",
+        default=[],
+        help="locked split hash check as PATH=SHA256 (or 8+ hex prefix); repeatable.",
+    )
+    p_wv.add_argument(
+        "--baseline-hash",
+        action="append",
+        default=[],
+        help="locked baseline file or directory hash check as PATH=SHA256; repeatable.",
+    )
+    p_wv.add_argument(
+        "--collate-input",
+        action="append",
+        default=[],
+        help="telemetry bundle JSON or audit JSONL path for hc collate; repeatable.",
+    )
+    p_wv.add_argument(
+        "--update-json",
+        default=None,
+        help="Optional JSON object (or @path) of fields/cycle to merge into the loop key.",
+    )
+    p_wv.add_argument(
+        "--note",
+        default=None,
+        help="Optional note to append to ledger['notes'] (deduplicated against last note).",
+    )
+    p_wv.add_argument(
+        "--allow-protocol-violations",
+        action="store_true",
+        help="Allow ledger update even when hc collate reports protocol violations.",
+    )
+    p_wv.set_defaults(func=_cmd_wave_verify, default_output_format=cli_output.JSON)
 
     from hybrid_classifier.search.cli import register_search_subcommand
 

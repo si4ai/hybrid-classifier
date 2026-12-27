@@ -41,6 +41,11 @@ class ClassifyRequest:
     profiles: tuple[str, ...] | None
     allow_judge: bool
     single: bool
+    stage: str | None = None
+    status_quo_labels: tuple[tuple[str, ...] | None, ...] | None = None
+    outcome_labels: tuple[tuple[str, ...] | None, ...] | None = None
+    avg_tokens_per_llm_call: int | None = None
+    judge_tokens_used: int = 0
 
 
 def encode_json(payload: Any) -> bytes:
@@ -122,12 +127,53 @@ def parse_classify_request(raw: Any) -> ClassifyRequest:
     if not isinstance(allow_judge, bool):
         raise ProtocolError("'allow_judge' must be a boolean")
 
+    stage: str | None = None
+    if raw.get("shadow") is True:
+        stage = "shadow"
+    elif "stage" in raw and raw["stage"] is not None:
+        if not isinstance(raw["stage"], str):
+            raise ProtocolError("'stage' must be a string")
+        stage = raw["stage"]
+
+    avg_tok: int | None = None
+    if "avg_tokens_per_llm_call" in raw and raw["avg_tokens_per_llm_call"] is not None:
+        if not isinstance(raw["avg_tokens_per_llm_call"], int) or raw["avg_tokens_per_llm_call"] <= 0:
+            raise ProtocolError("'avg_tokens_per_llm_call' must be a positive integer")
+        avg_tok = raw["avg_tokens_per_llm_call"]
+
+    judge_tokens = raw.get("judge_tokens_used", 0)
+    if not isinstance(judge_tokens, int) or isinstance(judge_tokens, bool) or judge_tokens < 0:
+        raise ProtocolError("'judge_tokens_used' must be a non-negative integer")
+
+    def _parse_label_series(field_name: str) -> tuple[tuple[str, ...] | None, ...] | None:
+        if field_name not in raw or raw[field_name] is None:
+            return None
+        val = raw[field_name]
+        if has_text and isinstance(val, list) and all(isinstance(x, str) for x in val):
+            return (tuple(val),)
+        if not isinstance(val, list) or len(val) != len(items):
+            raise ProtocolError(f"'{field_name}' must be a list matching item count")
+        out: list[tuple[str, ...] | None] = []
+        for entry in val:
+            if entry is None:
+                out.append(None)
+            elif isinstance(entry, list) and all(isinstance(x, str) for x in entry):
+                out.append(tuple(entry))
+            else:
+                raise ProtocolError(f"'{field_name}' entries must be lists of strings or null")
+        return tuple(out)
+
     return ClassifyRequest(
         classifier_id=classifier_id,
         items=tuple(items),
         profiles=_parse_profiles(raw),
         allow_judge=allow_judge,
         single=has_text,
+        stage=stage,
+        status_quo_labels=_parse_label_series("status_quo_labels"),
+        outcome_labels=_parse_label_series("outcome_labels"),
+        avg_tokens_per_llm_call=avg_tok,
+        judge_tokens_used=judge_tokens,
     )
 
 
