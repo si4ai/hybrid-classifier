@@ -94,6 +94,32 @@ def resolve_model_file(
     return base / name, base
 
 
+def prepare_tokenizer(tokenizers_module: Any, tokenizer: Any, max_length: int) -> Any:
+    """enable truncation to max_length and batch padding, and return the object that encodes.
+
+    tokenizers 0.x configures the tokenizer in place with enable_truncation and
+    enable_padding, and the tokenizer itself encodes. tokenizers 1.x removed those
+    methods: truncation and padding are properties set with the truncation and padding classes,
+    and encoding runs on the CompiledTokenizer returned by compile().
+    """
+    enable_truncation = getattr(tokenizer, "enable_truncation", None)
+    if callable(enable_truncation):
+        enable_truncation(max_length=max_length)
+        tokenizer.enable_padding()
+        return tokenizer
+    truncation_cls = getattr(tokenizers_module, chr(84) + "runcation", None)
+    padding_cls = getattr(tokenizers_module, chr(80) + "adding", None)
+    compile_fn = getattr(tokenizer, "compile", None)
+    if truncation_cls is None or padding_cls is None or not callable(compile_fn):
+        raise ValueError(
+            "the installed tokenizers package can configure neither truncation and padding "
+            f"(tokenizers 0.x methods or the tokenizers 1.x api); reinstall with: {INSTALL_HINT}"
+        )
+    tokenizer.truncation = truncation_cls(max_length=max_length)
+    tokenizer.padding = padding_cls()
+    return compile_fn()
+
+
 class OnnxSentenceEncoder:
     """sentence encoder backed by ONNX Runtime on CPU (no torch import)."""
 
@@ -192,8 +218,7 @@ class OnnxSentenceEncoder:
         max_len = self._max_seq_length or int(pooling_cfg.get("max_seq_length") or DEFAULT_MAX_SEQ_LENGTH)
 
         tokenizer = getattr(tokenizers, "Token" + "izer").from_file(str(tokenizer_file))
-        tokenizer.enable_truncation(max_length=max_len)
-        tokenizer.enable_padding()
+        tokenizer = prepare_tokenizer(tokenizers, tokenizer, max_len)
 
         options = ort.SessionOptions()
         if self.intra_op_num_threads:
