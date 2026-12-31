@@ -249,8 +249,18 @@ GUIDES: dict[str, CommandGuide] = {
     ),
     "hc collate": CommandGuide(
         example="hc collate --input workstation.json --input cloud.json --output merged.json",
-        examples=("hc collate --input workstation.json --input cloud.json --output merged.json",),
-        defaults=("--output defaults to stdout.", "--format defaults to md (choices: md, markdown, json); markdown renders leaderboard, complementarity, and top misses."),
+        examples=(
+            "hc collate --input workstation.json --input cloud.json --output merged.json",
+            "hc collate --wave-manifest waves/wave-0001/wave_manifest.json --json-out waves/wave-0001/collate_summary.json --slice-gate gold:micro_f1:0.0 --slice-gate llm_judge:micro_f1:-0.02",
+        ),
+        defaults=(
+            "--output defaults to stdout.",
+            "--format defaults to md (choices: md, markdown, json); markdown renders leaderboard, complementarity, and top misses.",
+            "--wave-manifest runs the two-loop collate barrier: quorum, quarantine, frozen-validation recalibration, and deterministic drift gates.",
+            "--strict-quorum defaults to true; a missing expected shard is an explicit failure. Use --no-strict-quorum to allow quorum_min_shards.",
+            "--shadow-only records verdict shadow_only and never promotes. --require-reload-zero fails closed unless reloaded scores match recorded frozen-validation scores.",
+            "--slice-gate NAME:METRIC:MIN_DELTA is repeatable. --calibration-method is none, temperature, or platt (default temperature), fitted on the frozen validation split only.",
+        ),
         precedence="precedence: hc collate reads no .toml config.",
     ),
     "hc mcp": CommandGuide(
