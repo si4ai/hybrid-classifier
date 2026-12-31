@@ -57,7 +57,7 @@ jobs:
     if: needs.check_needed.outputs.run == 'true'
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@ce36831669928f05c40cbd53e29bb8ef7e13d560
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@f12898f0bbd9240281945838583a566658aa6c6e
     with:
       python_versions: '["3.10", "3.13"]'
       install_cmd: "pip install -e \".[dev]\" && python -c \"import pathlib,sys,sysconfig; sys.version_info<(3,11) and pathlib.Path(sysconfig.get_path('purelib'),'tomllib.py').write_text('from tomli import loads, load, TOMLDecodeError'+chr(10))\""
