@@ -16,12 +16,14 @@ Precision-vs-recall tradeoff of the gray gate (see MulticlassGate):
 
 from __future__ import annotations
 
+from hybrid_classifier.loop.manifests import ShardManifestEmitter
+
 from dataclasses import dataclass, field, replace
 import json
 import math
 from pathlib import Path
 import threading
-from typing import Any, Sequence
+from typing import Any, Sequence, ClassVar
 
 from hybrid_classifier.models import (
     EvalMetrics,
@@ -731,7 +733,8 @@ class MulticlassHandle:
 
 
 @dataclass
-class MulticlassLoopResult:
+class MulticlassLoopResult(ShardManifestEmitter):
+    producer_loop: ClassVar[str] = "multiclass"
     run_id: str
     classifier: str
     task: str
@@ -845,7 +848,9 @@ class MulticlassLoop:
         summary["by_profile"] = out
         return summary
 
-    def run(self, rows: Sequence[Any], heldout: Sequence[Any] | None = None) -> MulticlassLoopResult:
+    def run(
+        self, rows: Sequence[Any], heldout: Sequence[Any] | None = None, *, promote: bool = True
+    ) -> MulticlassLoopResult:
         import uuid
 
         from hybrid_classifier.loop.promote import PromotionStore
@@ -872,18 +877,18 @@ class MulticlassLoop:
             incumbent_eval = self._evaluate(handle, inc.head, inc_gates, split.heldout, "incumbent")
 
         if incumbent_eval is None:
-            promote = True
+            gate_ok = True
             reason = "no incumbent"
         else:
             limit = incumbent_eval["macro_f1"] - self.macro_f1_tolerance
-            promote = candidate_eval["macro_f1"] >= limit
+            gate_ok = candidate_eval["macro_f1"] >= limit
             reason = (
                 "held-out macro f1 not worse than incumbent"
-                if promote
+                if gate_ok
                 else "held-out macro f1 regressed beyond tolerance"
             )
         gate = {
-            "promote": promote,
+            "promote": gate_ok,
             "reason": reason,
             "metric": "macro_f1",
             "macro_f1_tolerance": self.macro_f1_tolerance,
@@ -906,14 +911,16 @@ class MulticlassLoop:
             },
             profiles_payload=payload,
         )
-        if promote:
+        if gate_ok and promote:
             promotions.promote(version, baseline_version=baseline)
+        if not promote and gate_ok:
+            gate["promotion_skipped"] = "inner shard in wave"
         self.catalog.reload(self.name)
         return MulticlassLoopResult(
             run_id=run_id,
             classifier=self.name,
             task="multiclass",
-            decision="promote" if promote else "reject",
+            decision=("promote" if gate_ok else "reject") if promote else ("shadow" if gate_ok else "reject"),
             candidate_version=version,
             incumbent_version=baseline,
             current_version=store.current_version(),
@@ -943,9 +950,30 @@ class MulticlassLoop:
         self.catalog.reload(self.name)
         return target
 
+    def lineage(self, result: Any, *, wave_id: str, parent_run_id: str | None = None) -> Any:
+        """lineage envelope for a result produced by this loop."""
+
+        return result.lineage(
+            wave_id=wave_id, producer_loop="multiclass", parent_run_id=parent_run_id
+        )
+
+    def to_shard_manifest(
+        self,
+        result: Any,
+        *,
+        wave_id: str,
+        shard_id: str = "shard-000",
+        **kwargs: Any,
+    ) -> Any:
+        """shard manifest for a result produced by this loop; never promotes."""
+
+        kwargs.setdefault("task_type", "multiclass")
+        return result.to_shard_manifest(
+            wave_id=wave_id, shard_id=shard_id, producer_loop="multiclass", **kwargs
+        )
+
 
 # -- strategy -----------------------------------------------------------------
-
 
 class MulticlassTask(TaskStrategy):
     """registered strategy for task = "multiclass" (mutually exclusive single winner)."""

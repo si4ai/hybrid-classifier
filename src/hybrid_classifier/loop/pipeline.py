@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from hybrid_classifier.loop.manifests import ShardManifestEmitter
+
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import time
-from typing import Any, Sequence
+from typing import Any, Sequence, ClassVar
 import uuid
 
 from hybrid_classifier.config.schema import ClassifierConfig
@@ -52,7 +54,8 @@ class StageTelemetry:
 
 
 @dataclass
-class LoopResult:
+class LoopResult(ShardManifestEmitter):
+    producer_loop: ClassVar[str] = "binary"
     run_id: str
     classifier: str
     decision: str
@@ -206,6 +209,8 @@ class LoopPipeline:
         rows: Sequence[LabeledRow],
         heldout_rows: Sequence[LabeledRow] | None = None,
         val_rows: Sequence[LabeledRow] | None = None,
+        *,
+        promote: bool = True,
     ) -> LoopResult:
         run_id = uuid.uuid4().hex[:12]
         self._telemetry = []
@@ -392,9 +397,11 @@ class LoopPipeline:
                 "gate": decision.to_dict(),
             },
         )
-        if decision.promote:
+        if decision.promote and promote:
             self.promotions.promote(candidate_version, baseline_version=baseline_version)
             outcome = "promote"
+        elif decision.promote:
+            outcome = "shadow"
         else:
             outcome = "reject"
         self.catalog.reload(self.classifier) if candidate_version else None
@@ -436,6 +443,27 @@ class LoopPipeline:
         target = self.promotions.rollback(target_version)
         self.catalog.reload(self.classifier)
         return target
+
+    def lineage(self, result: Any, *, wave_id: str, parent_run_id: str | None = None) -> Any:
+        """lineage envelope for a result produced by this loop."""
+
+        return result.lineage(
+            wave_id=wave_id, producer_loop="binary", parent_run_id=parent_run_id
+        )
+
+    def to_shard_manifest(
+        self,
+        result: Any,
+        *,
+        wave_id: str,
+        shard_id: str = "shard-000",
+        **kwargs: Any,
+    ) -> Any:
+        """shard manifest for a result produced by this loop; never promotes."""
+
+        return result.to_shard_manifest(
+            wave_id=wave_id, shard_id=shard_id, producer_loop="binary", **kwargs
+        )
 
 
 def build_loop(catalog: ClassifierCatalog, classifier: str, **options: Any) -> Any:

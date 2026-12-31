@@ -9,9 +9,11 @@ current.
 
 from __future__ import annotations
 
+from hybrid_classifier.loop.manifests import ShardManifestEmitter
+
 from dataclasses import asdict, dataclass, field, replace
 import time
-from typing import Any, Sequence
+from typing import Any, Sequence, ClassVar
 import uuid
 
 from hybrid_classifier.estimators.handle import EstimatorHandle
@@ -26,7 +28,9 @@ from hybrid_classifier.runtime.locks import ClassifierLock
 
 
 @dataclass
-class EstimatorLoopResult:
+class EstimatorLoopResult(ShardManifestEmitter):
+    producer_loop: ClassVar[str] = "estimator"
+
     run_id: str
     classifier: str
     task: str
@@ -178,6 +182,8 @@ class EstimatorLoop:
         self,
         rows: Sequence[LabeledRow],
         heldout_rows: Sequence[LabeledRow] | None = None,
+        *,
+        promote: bool = True,
     ) -> EstimatorLoopResult:
         run_id = uuid.uuid4().hex[:12]
         baseline = self.store.read_current_target()
@@ -220,18 +226,18 @@ class EstimatorLoop:
             incumbent_eval = self._eval(inc_model, split.heldout, "incumbent")
 
         if incumbent_eval is None:
-            promote = True
+            gate_ok = True
             reason = "no incumbent"
         else:
             limit = incumbent_eval["mae"] * (1.0 + self.mae_tolerance)
-            promote = candidate_eval["mae"] <= limit
+            gate_ok = candidate_eval["mae"] <= limit
             reason = (
                 "held-out mae not worse than incumbent"
-                if promote
+                if gate_ok
                 else "held-out mae regressed beyond tolerance"
             )
         gate = {
-            "promote": promote,
+            "promote": gate_ok,
             "reason": reason,
             "metric": "mae",
             "mae_tolerance": self.mae_tolerance,
@@ -256,14 +262,16 @@ class EstimatorLoop:
             },
             profiles_payload=policy,
         )
-        if promote:
+        if gate_ok and promote:
             self.promotions.promote(version, baseline_version=baseline)
+        if not promote and gate_ok:
+            gate["promotion_skipped"] = "inner shard in wave"
         self.catalog.reload(self.classifier)
         return EstimatorLoopResult(
             run_id=run_id,
             classifier=self.classifier,
             task="estimator",
-            decision="promote" if promote else "reject",
+            decision=("promote" if gate_ok else "reject") if promote else ("shadow" if gate_ok else "reject"),
             candidate_version=version,
             incumbent_version=inc_version,
             current_version=self.store.current_version(),
@@ -286,3 +294,24 @@ class EstimatorLoop:
         target = self.promotions.rollback(target_version)
         self.catalog.reload(self.classifier)
         return target
+
+    def lineage(self, result: Any, *, wave_id: str, parent_run_id: str | None = None) -> Any:
+        """lineage envelope for a result produced by this loop."""
+
+        return result.lineage(
+            wave_id=wave_id, producer_loop="estimator", parent_run_id=parent_run_id
+        )
+
+    def to_shard_manifest(
+        self,
+        result: Any,
+        *,
+        wave_id: str,
+        shard_id: str = "shard-000",
+        **kwargs: Any,
+    ) -> Any:
+        """shard manifest for a result produced by this loop; never promotes."""
+
+        return result.to_shard_manifest(
+            wave_id=wave_id, shard_id=shard_id, producer_loop="estimator", **kwargs
+        )
