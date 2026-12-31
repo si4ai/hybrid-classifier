@@ -72,12 +72,12 @@ def test_cross_process_admission_never_exceeds_worker_slots(tmp_path: Path) -> N
 
     state_dir = tmp_path / "gov"
     state_dir.mkdir()
-    log_path = tmp_path / "events.log"
     max_workers = 2
     workers = 6
     script = textwrap.dedent(
         f"""
-        import fcntl, os, sys, time
+        import os, sys, time
+        from pathlib import Path
         sys.path.insert(0, {str(Path(__file__).resolve().parents[1] / "src")!r})
         from hybrid_classifier.governor import HostGovernor, ResourceLimits
         from hybrid_classifier.models import ResourceSnapshot
@@ -95,16 +95,12 @@ def test_cross_process_admission_never_exceeds_worker_slots(tmp_path: Path) -> N
             env_id="env-test",
             state_dir={str(state_dir)!r},
         )
-        log = {str(log_path)!r}
+        events = Path({str(tmp_path / "events")!r})
+        events.mkdir(exist_ok=True)
+        tag = str(os.getpid())
 
         def record(kind):
-            fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-                os.write(fd, (kind + "\\n").encode())
-            finally:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-                os.close(fd)
+            (events / (kind + "-" + tag)).write_text(repr(time.time()), encoding="utf-8")
 
         deadline = time.time() + 10.0
         while True:
@@ -125,19 +121,23 @@ def test_cross_process_admission_never_exceeds_worker_slots(tmp_path: Path) -> N
     for proc in procs:
         assert proc.wait(timeout=60) == 0
 
+    events = tmp_path / "events"
+    assert not list(events.glob("gaveup-*"))
+    spans = []
+    for start_file in events.glob("start-*"):
+        pid = start_file.name.split("-", 1)[1]
+        end_file = events / ("end-" + pid)
+        assert end_file.exists()
+        spans.append((float(start_file.read_text()), float(end_file.read_text())))
+    assert len(spans) == workers
+    # sweep line: count admitted processes whose held intervals overlap
+    points = [(a, 1) for a, _ in spans] + [(b, -1) for _, b in spans]
+    points.sort(key=lambda item: (item[0], item[1]))
     current = 0
     peak = 0
-    starts = 0
-    for line in log_path.read_text(encoding="utf-8").splitlines():
-        if line == "start":
-            current += 1
-            starts += 1
-            peak = max(peak, current)
-        elif line == "end":
-            current -= 1
-        else:
-            raise AssertionError(f"unexpected event {line!r}")
-    assert starts == workers
+    for _, delta in points:
+        current += delta
+        peak = max(peak, current)
     assert peak <= max_workers
     assert peak >= 1
     assert ResourceLimits(max_workers=max_workers).max_workers == max_workers
