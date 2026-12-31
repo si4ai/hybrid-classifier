@@ -38,7 +38,7 @@ def _cli(*args: str) -> subprocess.CompletedProcess:
     env = dict(os.environ, PYTHONPATH=str(SRC))
     env.pop("PYTHONWARNINGS", None)
     return subprocess.run(
-        [str(Path(sys.executable).parent / "hc"), *args],
+        [sys.executable, "-m", "hybrid_classifier.cli.main", *args],
         cwd=str(REPO),
         env=env,
         capture_output=True,

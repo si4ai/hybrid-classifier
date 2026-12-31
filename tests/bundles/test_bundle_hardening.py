@@ -88,6 +88,7 @@ def _rows(bundle_dir: Path) -> list[dict]:
 
 
 def _signed(trained: Path, dest: Path, key_id: str = "creator-a", **kwargs) -> tuple[Path, bytes]:
+    pytest.importorskip("cryptography")
     private_key, public_key = Ed25519Provider.generate_keypair()
     key_path = dest.parent / f"{dest.name}.key"
     key_path.write_bytes(private_key)
