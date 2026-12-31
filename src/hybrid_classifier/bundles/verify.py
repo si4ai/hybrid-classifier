@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 import os
 from pathlib import Path
 from typing import Any, Mapping
@@ -14,6 +15,7 @@ from hybrid_classifier.bundles.manifest import (
     BundleError,
     BundleManifest,
     assert_finite_floats,
+    check_min_runner_version,
     check_bundle_relative_path,
     loads_strict_json,
     resolve_contained_file,
@@ -30,11 +32,17 @@ from hybrid_classifier.bundles.signing import (
 STAGES = (
     "manifest",
     "signatures",
+    "runner_version",
     "artifact_type",
     "files",
     "contents",
     "complete",
 )
+
+
+@dataclass
+class BundleVerificationError(BundleError):
+    """bundle verification failed closed (signatures, key lifecycle, runner version, schema)."""
 
 
 @dataclass
@@ -48,6 +56,7 @@ class BundleVerificationResult:
     unsigned: bool = False
     checked_files: tuple[str, ...] = ()
     inspected_models: tuple[str, ...] = ()
+    warnings: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +68,7 @@ class BundleVerificationResult:
             "unsigned": self.unsigned,
             "checked_files": list(self.checked_files),
             "inspected_models": list(self.inspected_models),
+            "warnings": [dict(item) for item in self.warnings],
         }
 
 
@@ -103,6 +113,8 @@ def verify_bundle(
     allowed_artifact_types: tuple[str, ...] = DEFAULT_ALLOWED_ARTIFACT_TYPES,
     providers: Mapping[str, Any] | None = None,
     reject_unlisted_files: bool = True,
+    runner_version: str | None = None,
+    now: datetime | None = None,
 ) -> BundleVerificationResult:
     """verify a standalone bundle directory.
 
@@ -135,7 +147,7 @@ def verify_bundle(
 
     # 2. signatures against out-of-band keyring, before touching any other file
     try:
-        sig = verify_manifest_signatures(raw, keyring, policy=policy, providers=providers)
+        sig = verify_manifest_signatures(raw, keyring, policy=policy, providers=providers, now=now)
     except SignatureDependencyError as exc:
         return _fail("signatures", [str(exc)], manifest=manifest)
     if not sig.ok:
@@ -150,7 +162,16 @@ def verify_bundle(
         verified_algorithms=sig.verified_algorithms,
         verified_key_ids=sig.verified_key_ids,
         unsigned=sig.unsigned,
+        warnings=[dict(item) for item in sig.warnings],
     )
+
+    # 2b. runner compatibility: fail closed when this runner is older than min_runner_version
+    if manifest.min_runner_version is not None:
+        if runner_version is None:
+            from hybrid_classifier import __version__ as runner_version
+        problem = check_min_runner_version(manifest.min_runner_version, runner_version)
+        if problem is not None:
+            return _fail("runner_version", [problem], **sig_fields)
 
     # 3. artifact_type contract check before loading any model file
     if manifest.artifact_type not in allowed_artifact_types:

@@ -326,9 +326,16 @@ GUIDES: dict[str, CommandGuide] = {
         example="hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
         examples=(
             "hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
-            "hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 1e-5",
+            "hc bundle gate --bundle dist/rco-bundle --keyring trust-keys.json --input rows.jsonl",
+            "hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766",
         ),
-        defaults=("actions: verify, parity, score.", "unsigned bundles are rejected unless --allow-unsigned."),
+        defaults=(
+            "actions: verify, parity, score, gate, serve.",
+            "unsigned bundles are rejected unless --allow-unsigned.",
+            "keyring entries may set status active|deprecated|revoked and not_after (UTC); revoked or expired keys fail closed, deprecated keys verify with a warnings entry.",
+            "manifest feature_schema[] enforces ordered named features; missing, extra, or wrong-type features exit 4.",
+            "manifest min_runner_version fails closed (exit 3) when this runner is older or the value is malformed.",
+        ),
     ),
     "hc bundle verify": CommandGuide(
         example="hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
@@ -336,7 +343,7 @@ GUIDES: dict[str, CommandGuide] = {
             "hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
             "hc bundle verify dist/rco-bundle --allow-unsigned --json",
         ),
-        defaults=("signatures are verified against --pubkey-file before any model file is read.", "exit codes: 0 pass, 1 fail, 2 usage or input error."),
+        defaults=("signatures are verified against --pubkey-file/--keyring before any model file is read.", "exit codes: 0 pass, 1 fail, 2 usage or input error."),
     ),
     "hc bundle parity": CommandGuide(
         example="hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 1e-5",
@@ -352,7 +359,36 @@ GUIDES: dict[str, CommandGuide] = {
             "hc bundle score dist/rco-bundle --pubkey-file trust-keys.json --features '[0.1, 0.2]' --format json",
             "hc bundle score dist/rco-bundle --allow-unsigned --input rows.jsonl --profile balanced --format jsonl",
         ),
-        defaults=("--profile defaults to balanced.", "--format accepts md (default), json, or jsonl.", "exit codes: 0 accept, 1 reject, 2 gray or error (errors print one JSON object on stderr)."),
+        defaults=(
+            "--profile defaults to balanced.",
+            "--format accepts md (default), json, or jsonl.",
+            "exit codes: 0 accept, 1 reject, 2 gray, 3 verification/signature/trust/schema error, 4 runtime/input/usage error.",
+        ),
+    ),
+    "hc bundle gate": CommandGuide(
+        example="hc bundle gate --bundle dist/rco-bundle --keyring trust-keys.json --input rows.jsonl --profile precision",
+        examples=(
+            "hc bundle gate --bundle dist/rco-bundle --keyring trust-keys.json --input rows.jsonl --profile precision",
+            "hc bundle gate dist/rco-bundle --allow-unsigned --features '[0.1, 0.2]' --fail-on-gray --format json",
+        ),
+        defaults=(
+            "--profile defaults to balanced (recall|balanced|precision); --require-provider defaults to cpu.",
+            "--format accepts md (default), json, or jsonl; --gray-exit-code defaults to 2 (--fail-on-gray sets 1).",
+            "exit codes: 0 accept, 1 reject, 2 gray, 3 verification/signature/trust/schema error, 4 runtime/input/usage error.",
+        ),
+    ),
+    "hc bundle serve": CommandGuide(
+        example="hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766",
+        examples=(
+            "hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766",
+            "hc bundle serve --bundle dist/rco-bundle --allow-unsigned --reload-token secret --webhook-url http://127.0.0.1:9000/hook",
+        ),
+        defaults=(
+            "binds strictly to 127.0.0.1:8766 by default; non-loopback hosts require --allow-non-local.",
+            "endpoints: GET /health, GET /info, POST /score (max 1 MiB body), POST /reload (atomic swap with rollback).",
+            "webhooks redact raw input by default (--webhook-redact-input) and drop newest when the bounded queue is full.",
+            "--webhook-dead-letter PATH appends redacted JSONL records for dropped or failed webhook deliveries.",
+        ),
     ),
     "hc export-onnx": CommandGuide(
         example="hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx",
