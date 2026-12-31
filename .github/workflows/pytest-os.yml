@@ -1,7 +1,13 @@
 # manual os-specific pytest workflow via si4ai/.github.
+# the off-peak schedule catches up windows and linux arm64 runs deferred
+# by ci. macos has its own off-peak run in macos-check.yml.
+# neither scheduled nor manual runs here are part of ci_gate.
 name: pytest-os
 
 on:
+  schedule:
+    # 10:00 utc = 2:00 am pt (3:00 am pdt)
+    - cron: "0 10 * * *"
   workflow_dispatch:
     inputs:
       os:
@@ -28,6 +34,12 @@ on:
         required: false
         default: '["3.10", "3.13"]'
 
+      defer_unavailable:
+        description: "defer without failing if an os runner cannot be acquired before start"
+        type: boolean
+        required: false
+        default: false
+
 permissions:
   contents: read
 
@@ -35,12 +47,13 @@ jobs:
   pytest_os:
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@86c8d0199e066e45e4a4dea4524d9508fc7305a2
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@ce36831669928f05c40cbd53e29bb8ef7e13d560
     with:
-      python_versions: ${{ inputs.python_versions }}
-      install_cmd: 'pip install -e ".[dev]"'
+      python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
+      install_cmd: "pip install -e \".[dev]\" && python -c \"import pathlib,sys,sysconfig; sys.version_info<(3,11) and pathlib.Path(sysconfig.get_path('purelib'),'tomllib.py').write_text('from tomli import loads, load, TOMLDecodeError'+chr(10))\""
       pytest_args: "-n 1"
-      force_full: ${{ inputs.scope == 'full' }}
-      run_windows: ${{ inputs.os == 'all' || inputs.os == 'windows' }}
-      run_macos: ${{ inputs.os == 'all' || inputs.os == 'macos' }}
-      run_linux_arm64: ${{ inputs.os == 'all' || inputs.os == 'linux_arm64' }}
+      force_full: ${{ github.event_name == 'schedule' || inputs.scope == 'full' }}
+      run_windows: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'windows' }}
+      run_macos: ${{ github.event_name != 'schedule' && (inputs.os == 'all' || inputs.os == 'macos') }}
+      run_linux_arm64: ${{ github.event_name == 'schedule' || inputs.os == 'all' || inputs.os == 'linux_arm64' }}
+      defer_unavailable: ${{ github.event_name == 'workflow_dispatch' && inputs.defer_unavailable || false }}
