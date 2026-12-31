@@ -25,7 +25,7 @@ Inner shards never self-promote inside a wave. Each loop's `run(...)` accepts
 `promote=False`, which stages the candidate but leaves the current version
 untouched and reports `decision="shadow"` when the gate would have promoted.
 The shard context handed to a runner always carries `promote=False`.
-Promotion belongs to the collate barrier (a later change).
+promotion belongs to the collate barrier (a later change).
 
 The host governor (`governor/`) sits outside both loops and is the only
 admission gate. A shard refused by the governor is recorded as
@@ -81,7 +81,7 @@ blend heterogeneous shards.
   as a failure.
 
 `save(path)` writes atomically (temp file, fsync, replace). `save` and
-`load` reject NaN/Inf metric values and invalid paths.
+`load` reject non-finite metric values and invalid paths.
 
 ## wave manifest
 
