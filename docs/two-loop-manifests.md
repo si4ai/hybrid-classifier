@@ -103,3 +103,78 @@ The cross-wave operational ledger (`hc-loops-ledger/1`) stays a thin rollup.
 `loop`, `n_shards`, `shadow_only`, `wave_manifest_path`, shard counts,
 status counts, and lineage, without duplicating per-shard state. Pass
 `ledger_root` to store `wave_manifest_path` as a POSIX relative path.
+
+## collate barrier
+
+`hc collate --wave-manifest PATH` runs the outer-loop collate barrier
+(`hybrid_classifier.loop.collate_barrier`). Shards never promote themselves.
+
+Quorum and quarantine:
+
+- every `expected_shard_id` must be present. Under `strict_quorum` (default
+  true, `--strict-quorum` / `--no-strict-quorum`) a missing shard is an
+  explicit failure and is listed in `missing_shards` and `quarantined_shards`.
+  It is never treated as zero errors.
+- `--no-strict-quorum` admits the wave when admitted shards reach
+  `quorum_min_shards`.
+- shards with status `failed` or `quarantined`, zero label coverage, a missing
+  artifact, or a sha256 or size mismatch are quarantined with a reason.
+- status `shadow_only` yields verdict `shadow_only`. Status `paused_for_debug`
+  yields verdict `paused_for_debug`. `--shadow-only` forces `shadow_only`.
+
+Frozen-validation recalibration:
+
+- probabilities are recalibrated with `none`, `temperature` (default), or
+  `platt`. isotonic calibration is not allowed.
+- `ThresholdBand` is fitted for profiles `recall`, `balanced`, and `precision`
+  strictly on the frozen validation split (`frozen_val_ref`).
+- final metrics are scored on the separate frozen test split
+  (`frozen_test_ref`). No parameter is fitted on the test holdout.
+- `source_vs_class_precedence` chooses the band when a row has both a
+  per-source band and a per-class band: `source_overrides_class` (default,
+  matching hc 0.2.4 where source_bands overrides class_bands),
+  `class_overrides_source`, or `most_conservative` (the higher accept edge).
+
+Cross-host reload check:
+
+- `--require-reload-zero` compares reloaded scores (`--reload-scores`, default
+  `reload_scores.jsonl` beside the wave manifest) with the recorded frozen
+  validation scores. The max absolute difference must be within tolerance
+  `0.0`. A mismatch or a missing reload file fails closed with verdict
+  `rejected`.
+
+The barrier writes a `CollateSummary` to `--json-out` with `wave_id`,
+`quorum_passed`, `admitted_shards`, `quarantined_shards`, `missing_shards`,
+`winner_shard_id`, `calibration_method`, `recalibrated_profiles`,
+`drift_gate_report`, `verdict` (`promote`, `shadow_only`, `paused_for_debug`,
+or `rejected`), and `lineage`.
+
+## deterministic drift floor gates
+
+`hybrid_classifier.loop.drift_gates` applies exact rules, never a learned
+model. Each check returns an explicit pass or fail record. Missing evidence
+fails closed (`missing_slice`, `missing_lineage`, `missing_history`,
+`missing_metric`) rather than passing silently. A failed drift gate holds the
+wave as `paused_for_debug` instead of promoting it.
+
+- holdout floor: frozen test `micro_f1` must be at least
+  `--min-holdout-metric`.
+- max step delta: the largest absolute step in `--history` must not exceed
+  `--max-step-delta`.
+- flip-flop: over `flip_flop_window` (default 3) recent deltas, alternating
+  signs (`+`, `-`, `+` or `-`, `+`, `-`) fail.
+- routing envelope: `accept`, `gray`, and `reject` rates must stay inside the
+  configured bounds.
+- slice gates: repeatable `--slice-gate NAME:METRIC:MIN_DELTA`, including
+  stratified `gold` and `llm_judge` slices and custom named slices. The
+  candidate slice metric minus the baseline slice metric (`--baseline-slices`)
+  must be at least `MIN_DELTA`. A missing slice fails as `missing_slice`.
+- lineage join: when `require_lineage_join` is true (default), each present
+  shard lineage must join the wave lineage on `schema_version`,
+  `artifact_version`, and `wave_id`, and `parent_run_id` must match the wave
+  `run_id` when set. An absent wave or incomplete lineage fails as
+  `missing_lineage`.
+
+Stance: quorum and drift gates block promotion, so they prefer a false hold
+(paused or rejected) over a false promotion. Slice discovery is not the goal
+here; the gates are precision-biased toward refusing incomplete evidence.
