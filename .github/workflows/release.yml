@@ -130,7 +130,7 @@ jobs:
     permissions:
       contents: read
       statuses: read
-    uses: si4ai/.github/.github/workflows/release_pass_gate.yml@f12898f0bbd9240281945838583a566658aa6c6e
+    uses: si4ai/.github/.github/workflows/release_pass_gate.yml@346761020eac05711b38354000ab715bdab256a5
 
   publish_pypi:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
