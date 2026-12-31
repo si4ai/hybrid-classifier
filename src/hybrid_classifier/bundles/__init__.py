@@ -47,6 +47,15 @@ from hybrid_classifier.bundles.signing import (
     sign_manifest,
     verify_manifest_signatures,
 )
+from hybrid_classifier.bundles.daemon import (
+    ActiveBundleHandle,
+    ArtifactDaemonState,
+    ArtifactHTTPServer,
+    WebhookDispatcher,
+    compute_webhook_signature,
+    create_artifact_server,
+    is_loopback_host,
+)
 from hybrid_classifier.bundles.verify import BundleVerificationResult, verify_bundle
 
 __all__ = [
@@ -54,7 +63,10 @@ __all__ = [
     "BUNDLE_SCHEMA_VERSION",
     "DEFAULT_ALLOWED_ARTIFACT_TYPES",
     "DEFAULT_ALLOWED_ONNX_OPS",
+    "ActiveBundleHandle",
     "AdvisoryStatBlock",
+    "ArtifactDaemonState",
+    "ArtifactHTTPServer",
     "ArchiveError",
     "ArchiveExtractionResult",
     "ArchiveLimits",
@@ -82,9 +94,13 @@ __all__ = [
     "SignatureVerifier",
     "TrustAnchor",
     "TrustKeyring",
+    "WebhookDispatcher",
     "assert_finite_floats",
     "canonical_manifest_bytes",
+    "compute_webhook_signature",
+    "create_artifact_server",
     "inspect_onnx_model",
+    "is_loopback_host",
     "loads_strict_json",
     "safe_extract_archive",
     "sign_manifest",
