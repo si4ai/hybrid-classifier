@@ -29,4 +29,4 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: si4ai/.github/.github/workflows/pr_text.yml@01a85e5f5415e6682930eecc1485723719c457df
+    uses: si4ai/.github/.github/workflows/pr_text.yml@f12898f0bbd9240281945838583a566658aa6c6e
