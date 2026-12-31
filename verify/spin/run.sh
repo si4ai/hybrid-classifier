@@ -56,7 +56,7 @@ run_check() {
     PASS=$((PASS + 1))
   fi
 
-  printf "%-34s | %-19s | states=%-7s | depth=%-3s | errors=%-1s | expect=%-4s | %s\n" \
+  printf "%-38s | %-30s | states=%-7s | depth=%-3s | errors=%-1s | expect=%-4s | %s\n" \
     "$label" "$model" "${states:-?}" "${depth:-?}" "${errs:-?}" "$expect" "$verdict"
   if [ -n "$viol" ]; then
     printf "    -> %s\n" "$viol"
@@ -93,6 +93,30 @@ run_check "C-mut: MUT_SKIP_CAS"             "../../docs/protocol/hc_loop.pml" "s
 run_check "C-mut: MUT_ALLOW_STALE_BUNDLE"   "../../docs/protocol/hc_loop.pml" "safety" "fail" "-DMUT_ALLOW_STALE_BUNDLE"   ""
 run_check "C-mut: MUT_PAUSE_BLOCKS_TRACK_A" "../../docs/protocol/hc_loop.pml" "ltl"    "fail" "-DMUT_PAUSE_BLOCKS_TRACK_A" "c_track_a_liveness"
 run_check "C-mut: MUT_NO_STARVATION_AGING"  "../../docs/protocol/hc_loop.pml" "safety" "fail" "-DMUT_NO_STARVATION_AGING"  ""
+
+
+# Protocol D: host_governor.pml (HostGovernor atomic slot-lease + drain + reap)
+run_check "D: safety (G1-G5)"                  "host_governor.pml" "safety" "pass" ""                           ""
+run_check "D: liveness GL1 (lock release)"     "host_governor.pml" "ltl"    "pass" ""                           "gl1"
+run_check "D: liveness GL2 (reap dead/exp)"    "host_governor.pml" "ltl"    "pass" ""                           "gl2"
+run_check "D-mut: MUT_GOV_SKIP_LOCK"           "host_governor.pml" "safety" "fail" "-DMUT_GOV_SKIP_LOCK"        ""
+run_check "D-mut: MUT_GOV_IGNORE_DRAIN"        "host_governor.pml" "safety" "fail" "-DMUT_GOV_IGNORE_DRAIN"     ""
+run_check "D-mut: MUT_GOV_ZOMBIE_HEARTBEAT"    "host_governor.pml" "safety" "fail" "-DMUT_GOV_ZOMBIE_HEARTBEAT" ""
+run_check "D-mut: MUT_GOV_SKIP_REAP_DEAD_PID"  "host_governor.pml" "ltl"    "fail" "-DMUT_GOV_SKIP_REAP_DEAD_PID" "gl2"
+
+# Protocol E: bundle_verify.pml (signed bundle verification strict stage ordering)
+run_check "E: safety (V1-V3 stage order)"      "bundle_verify.pml" "safety" "pass" ""                              ""
+run_check "E-mut: MUT_VERIFY_FILES_BEFORE_SIG" "bundle_verify.pml" "safety" "fail" "-DMUT_VERIFY_FILES_BEFORE_SIG" ""
+run_check "E-mut: MUT_VERIFY_ONNX_BEFORE_FILES" "bundle_verify.pml" "safety" "fail" "-DMUT_VERIFY_ONNX_BEFORE_FILES" ""
+run_check "E-mut: MUT_VERIFY_OK_ON_PARTIAL"    "bundle_verify.pml" "safety" "fail" "-DMUT_VERIFY_OK_ON_PARTIAL"    ""
+
+# Protocol F: wave_collate.pml (TwoLoopCoordinator + CollateBarrier + DriftGates)
+run_check "F: safety (W1-W5 wave+collate)"     "wave_collate.pml"  "safety" "pass" ""                                   ""
+run_check "F-mut: MUT_WAVE_LEAK_LEASE_ON_CRASH" "wave_collate.pml" "safety" "fail" "-DMUT_WAVE_LEAK_LEASE_ON_CRASH"     ""
+run_check "F-mut: MUT_COLLATE_PROMOTE_NO_QUORUM" "wave_collate.pml" "safety" "fail" "-DMUT_COLLATE_PROMOTE_NO_QUORUM"   ""
+run_check "F-mut: MUT_COLLATE_PROMOTE_DRIFT_FAIL" "wave_collate.pml" "safety" "fail" "-DMUT_COLLATE_PROMOTE_DRIFT_FAIL" ""
+run_check "F-mut: MUT_COLLATE_PROMOTE_SHADOW"  "wave_collate.pml"  "safety" "fail" "-DMUT_COLLATE_PROMOTE_SHADOW"       ""
+run_check "F-mut: MUT_COLLATE_STRICT_ALLOW_MISSING" "wave_collate.pml" "safety" "fail" "-DMUT_COLLATE_STRICT_ALLOW_MISSING" ""
 
 echo "----------------------------------------------------------------------------------------------------------"
 echo "summary: $PASS checks matched expectation, $FAIL mismatches."
