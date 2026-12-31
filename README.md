@@ -699,4 +699,30 @@ continuous target instead of assigning labels. See `examples/hybrid-estimator.to
 - **Library:** `ClassifierCatalog.train_estimator`, `predict`, and
   `evaluate_estimator`.
 
+## standalone bundles, CLI gates, and hc-artifactd
+
+Export a trained artifact version as a signed standalone bundle (`hc export`) and run it
+without the training stack via CLI gates or the stdlib local daemon. See
+[docs/standalone-bundles.md](docs/standalone-bundles.md) for the full contract.
+
+```bash
+# script / CI gate with non-colliding exit codes (0 accept, 1 reject, 2 gray, 3 verify error, 4 runtime error)
+hc bundle gate --bundle dist/rco-bundle --keyring trust-keys.json --input rows.jsonl --profile precision --format json
+
+# local loopback HTTP daemon with atomic reload/rollback and optional HMAC webhooks
+hc-artifactd --bundle dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766
+# equivalent subcommand:
+hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766
+```
+
+- **Exit codes (`hc bundle score` and `hc bundle gate`):** `0` accept, `1` reject (or gray
+  with `--fail-on-gray`), `2` gray (or `--gray-exit-code`), `3` bundle verification /
+  signature / trust / schema error, `4` runtime / input / CLI usage error.
+- **`hc-artifactd`:** stdlib `ThreadingHTTPServer` bound strictly to `127.0.0.1` by default
+  (`--allow-non-local` required otherwise). Serves `GET /health`, `GET /info`, `POST /score`
+  (single or batch, `--max-body-bytes` default `1048576`, `?format=json|md|jsonl`), and
+  `POST /reload` (optional `--reload-token`, atomic verified swap with rollback on failure).
+  Optional `--webhook-url` dispatches non-blocking HMAC-SHA256 signed events over a bounded
+  queue with raw input redacted by default.
+
 Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues

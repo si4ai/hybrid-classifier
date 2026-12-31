@@ -37,6 +37,8 @@ COMMANDS = [
     ["bundle", "verify"],
     ["bundle", "parity"],
     ["bundle", "score"],
+    ["bundle", "gate"],
+    ["bundle", "serve"],
     ["mcp"],
 ]
 
