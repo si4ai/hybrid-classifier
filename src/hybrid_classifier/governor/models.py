@@ -22,12 +22,18 @@ class ResourceLimits:
     max_vram_percent: float = 85.0
     min_disk_free_gb: float = 1.0
     max_workers: int = 4
+    max_gpu_slots: int = 1
+    min_free_inodes: int = 0
 
     def __post_init__(self) -> None:
         if self.max_workers < 1:
             raise ValueError("max_workers must be >= 1")
         if self.min_disk_free_gb < 0.0:
             raise ValueError("min_disk_free_gb must be >= 0.0")
+        if self.max_gpu_slots < 0:
+            raise ValueError("max_gpu_slots must be >= 0")
+        if self.min_free_inodes < 0:
+            raise ValueError("min_free_inodes must be >= 0")
 
 
 @dataclass(frozen=True)
@@ -37,12 +43,18 @@ class ResourceReservation:
     ram_mb: float = 0.0
     vram_mb: float = 0.0
     workers: int = 1
+    cpu_threads: int = 0
+    gpu_slots: int = 0
 
     def __post_init__(self) -> None:
         if self.ram_mb < 0.0 or self.vram_mb < 0.0:
             raise ValueError("reserved ram_mb and vram_mb must be >= 0.0")
         if self.workers < 1:
             raise ValueError("reserved workers must be >= 1")
+        if self.cpu_threads < 0:
+            raise ValueError("reserved cpu_threads must be >= 0")
+        if self.gpu_slots < 0:
+            raise ValueError("reserved gpu_slots must be >= 0")
 
 
 @dataclass(frozen=True)
@@ -104,6 +116,9 @@ class HostLease:
     reserved_vram_mb: float = 0.0
     reserved_workers: int = 1
     heartbeat_at: float = 0.0
+    reserved_cpu_threads: int = 0
+    reserved_gpu_slots: int = 0
+    pid_start_time: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -121,6 +136,9 @@ class HostLease:
             "reserved_vram_mb": self.reserved_vram_mb,
             "reserved_workers": self.reserved_workers,
             "heartbeat_at": self.heartbeat_at,
+            "reserved_cpu_threads": self.reserved_cpu_threads,
+            "reserved_gpu_slots": self.reserved_gpu_slots,
+            "pid_start_time": self.pid_start_time,
         }
 
     @classmethod
@@ -141,6 +159,11 @@ class HostLease:
             reserved_vram_mb=float(raw.get("reserved_vram_mb", 0.0) or 0.0),
             reserved_workers=int(raw.get("reserved_workers", 1) or 1),
             heartbeat_at=float(raw.get("heartbeat_at", 0.0) or 0.0),
+            reserved_cpu_threads=int(raw.get("reserved_cpu_threads", 0) or 0),
+            reserved_gpu_slots=int(raw.get("reserved_gpu_slots", 0) or 0),
+            pid_start_time=(
+                None if raw.get("pid_start_time") is None else float(raw.get("pid_start_time"))
+            ),
         )
 
 
@@ -162,3 +185,16 @@ def unique_bundle_id(
 
 
 make_bundle_id = unique_bundle_id
+
+
+def cpu_thread_env(threads: int) -> dict[str, str]:
+    """environment pinning numeric libraries to the cpu threads a lease reserved."""
+
+    if threads < 1:
+        raise ValueError("threads must be >= 1")
+    value = str(int(threads))
+    return {
+        "OMP_NUM_THREADS": value,
+        "OPENBLAS_NUM_THREADS": value,
+        "MKL_NUM_THREADS": value,
+    }

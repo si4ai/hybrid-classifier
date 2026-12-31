@@ -396,3 +396,193 @@ def test_loop_governor_shim_reexports_and_legacy_behavior(tmp_path: Path) -> Non
     assert report.deferred_by_governor == ("c1",)
     assert report.governor_action == "throttle"
     assert report.to_dict()["governor_action"] == "throttle"
+
+
+# ---- boxwatch pr 1 operational requirements (letter 8430) ----
+
+
+def test_cpu_threads_reserved_and_thread_env(tmp_path: Path) -> None:
+    import pytest
+
+    from hybrid_classifier.governor import ResourceReservation, cpu_thread_env
+
+    gov = _governor(tmp_path)
+    result = gov.admit("threads", reservation=ResourceReservation(cpu_threads=3))
+    assert result.lease is not None
+    assert result.lease.reserved_cpu_threads == 3
+    raw = json.loads(gov.slots.slots_path.read_text(encoding="utf-8"))
+    assert raw["leases"][0]["reserved_cpu_threads"] == 3
+    assert gov.list_active_slots()[0].reserved_cpu_threads == 3
+    assert cpu_thread_env(3) == {
+        "OMP_NUM_THREADS": "3",
+        "OPENBLAS_NUM_THREADS": "3",
+        "MKL_NUM_THREADS": "3",
+    }
+    with pytest.raises(ValueError):
+        cpu_thread_env(0)
+    with pytest.raises(ValueError):
+        ResourceReservation(cpu_threads=-1)
+
+
+def test_max_gpu_slots_enforced_inside_admission(tmp_path: Path) -> None:
+    from hybrid_classifier.governor import HostGovernor, ResourceLimits, ResourceReservation
+
+    assert ResourceLimits().max_gpu_slots == 1
+    gov = HostGovernor(
+        ResourceLimits(max_workers=4, max_gpu_slots=1),
+        snapshot_provider=lambda s, c: _snapshot(vram_used=500.0, vram_total=24000.0),
+        env_id="env-test",
+        state_dir=tmp_path / "gov",
+    )
+    first = gov.admit("gpu-a", reservation=ResourceReservation(gpu_slots=1, vram_mb=1000.0))
+    assert first.lease is not None
+    assert first.lease.reserved_gpu_slots == 1
+
+    # vram headroom is ample, but the gpu slot cap refuses a second gpu lease
+    second = gov.admit("gpu-b", reservation=ResourceReservation(gpu_slots=1, vram_mb=1000.0))
+    assert second.lease is None
+    assert not second.decision.allowed
+    assert second.decision.bottleneck == "gpu_slots"
+    assert second.decision.action == "throttle"
+
+    # cpu-only requests do not consume gpu slots
+    cpu = gov.admit("cpu-c")
+    assert cpu.lease is not None
+
+    gov.release_slot(first.lease)
+    third = gov.admit("gpu-b", reservation=ResourceReservation(gpu_slots=1, vram_mb=1000.0))
+    assert third.lease is not None
+
+
+def test_pid_reuse_detected_by_start_time(tmp_path: Path) -> None:
+    clock = _Clock()
+    gov = _governor(tmp_path, max_workers=2, clock=clock)
+    result = gov.admit("reuse", ttl_s=300.0)
+    assert result.lease is not None
+    assert result.lease.pid == os.getpid()
+    assert result.lease.pid_start_time is not None
+    raw = json.loads(gov.slots.slots_path.read_text(encoding="utf-8"))
+    assert raw["leases"][0]["pid_start_time"] == result.lease.pid_start_time
+
+    # simulate pid reuse: the pid is alive but belongs to a different process start
+    gov.slots._start_time = lambda pid: float(result.lease.pid_start_time) + 5000.0
+    assert gov.list_active_slots() == []
+
+    # matching start time keeps the lease
+    again = gov.admit("reuse", ttl_s=300.0)
+    assert again.lease is not None
+    gov.slots._start_time = lambda pid: again.lease.pid_start_time
+    assert [lease.lease_id for lease in gov.list_active_slots()] == [again.lease.lease_id]
+
+    # unreadable start time falls back to the plain liveness check
+    gov.slots._start_time = lambda pid: None
+    assert len(gov.list_active_slots()) == 1
+
+
+def test_ttl_uses_injected_host_clock(tmp_path: Path) -> None:
+    clock = _Clock(start=50.0)
+    gov = _governor(tmp_path, clock=clock)
+    result = gov.admit("clock", ttl_s=10.0)
+    assert result.lease is not None
+    assert result.lease.expires_at == 60.0
+    assert result.lease.heartbeat_at == 50.0
+    clock.now = 59.0
+    assert len(gov.list_active_slots()) == 1
+    clock.now = 60.0
+    assert gov.list_active_slots() == []
+
+
+def test_lease_heartbeat_thread_renews_and_stops(tmp_path: Path) -> None:
+    from hybrid_classifier.governor import LeaseHeartbeat
+
+    gov = _governor(tmp_path)
+    result = gov.admit("beat", ttl_s=0.6)
+    assert result.lease is not None
+    lease_id = result.lease.lease_id
+    with LeaseHeartbeat(gov, lease_id, ttl_s=0.6, interval_s=0.1) as beat:
+        assert beat.running
+        time.sleep(1.0)  # longer than the initial ttl
+        active = gov.list_active_slots()
+        assert [lease.lease_id for lease in active] == [lease_id]
+        assert beat.beats >= 2
+    assert not beat.running
+    beats_after_stop = beat.beats
+    time.sleep(0.3)
+    assert beat.beats == beats_after_stop
+
+    # once released, a restarted helper notices the lease is gone and exits
+    gov.release_slot(lease_id)
+    lost: list[str] = []
+    helper = LeaseHeartbeat(gov, lease_id, ttl_s=0.6, interval_s=0.05, on_lost=lost.append)
+    helper.start()
+    helper._thread.join(timeout=5.0)
+    assert not helper.running
+    assert helper.lost and lost == [lease_id]
+    helper.stop()
+
+
+def test_slots_replace_retries_transient_permission_error(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+
+    gov = _governor(tmp_path)
+    real_replace = os.replace
+    calls = {"n": 0}
+
+    def flaky(src, dst):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise PermissionError("transient contention")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", flaky)
+    result = gov.admit("retry")
+    assert result.lease is not None
+    assert calls["n"] == 3
+    monkeypatch.setattr(os, "replace", real_replace)
+    assert len(gov.list_active_slots()) == 1
+
+    def always_fail(src, dst):
+        raise PermissionError("still locked")
+
+    monkeypatch.setattr(os, "replace", always_fail)
+    with pytest.raises(PermissionError):
+        gov.admit("retry-fail")
+    assert list((tmp_path / "gov").glob(".slots-*.tmp")) == []
+
+
+def test_min_free_inodes_backpressure(tmp_path: Path, monkeypatch) -> None:
+    from hybrid_classifier.governor import HostGovernor, ResourceLimits
+    from hybrid_classifier.governor import host_governor as hg
+
+    gov = HostGovernor(
+        ResourceLimits(min_free_inodes=100),
+        snapshot_provider=lambda s, c: _snapshot(),
+        env_id="env-test",
+        state_dir=tmp_path / "gov",
+    )
+    monkeypatch.setattr(hg, "free_inodes", lambda path: 50)
+    low = gov.admit("inode")
+    assert low.lease is None
+    assert low.decision.bottleneck == "inodes"
+    assert low.decision.action == "throttle"
+
+    monkeypatch.setattr(hg, "free_inodes", lambda path: 5000)
+    ok = gov.admit("inode")
+    assert ok.lease is not None
+
+    # unsupported platforms (windows) report None and skip the check
+    monkeypatch.setattr(hg, "free_inodes", lambda path: None)
+    skipped = gov.admit("inode")
+    assert skipped.lease is not None
+
+
+def test_free_inodes_platform_behavior(tmp_path: Path, monkeypatch) -> None:
+    from hybrid_classifier.governor import slots as slots_mod
+
+    value = slots_mod.free_inodes(tmp_path)
+    if os.name == "nt":
+        assert value is None
+    else:
+        assert isinstance(value, int) and value >= 0
+    monkeypatch.setattr(slots_mod.os, "name", "nt")
+    assert slots_mod.free_inodes(tmp_path) is None

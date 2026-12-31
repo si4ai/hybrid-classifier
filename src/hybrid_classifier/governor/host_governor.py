@@ -22,7 +22,7 @@ from hybrid_classifier.governor.models import (
     make_bundle_id,
     unique_bundle_id,
 )
-from hybrid_classifier.governor.slots import HostSlotTable, default_state_dir
+from hybrid_classifier.governor.slots import HostSlotTable, default_state_dir, free_inodes, pid_start_time
 from hybrid_classifier.monitor.system_monitor import ResourceSnapshot, SystemResourceMonitor
 from hybrid_classifier.telemetry.bundles import default_env_id
 
@@ -110,6 +110,8 @@ class HostGovernor:
         *,
         reserved: list[HostLease],
         draining: bool = False,
+        requested_gpu_slots: int = 0,
+        free_inode_count: int | None = None,
     ) -> GovernorDecision:
         req = max(1, min(int(requested_workers), self.limits.max_workers))
         snap_dict = asdict(snap)
@@ -151,6 +153,16 @@ class HostGovernor:
         ) * 100.0 if has_gpu else 0.0
 
         # hard backpressure checks: defer cleanly without deadlock or partial writes.
+        if (
+            self.limits.min_free_inodes > 0
+            and free_inode_count is not None
+            and free_inode_count < self.limits.min_free_inodes
+        ):
+            return decision(
+                False, 0, "tight", "inodes",
+                f"free_inodes={free_inode_count} below floor {self.limits.min_free_inodes}",
+                "throttle",
+            )
         if snap.disk_free_gb < self.limits.min_disk_free_gb:
             return decision(
                 False, 0, "tight", "disk",
@@ -175,6 +187,18 @@ class HostGovernor:
             return decision(
                 False, 0, "tight", "cpu",
                 f"cpu={snap.cpu_percent:.1f}% >= limit {self.limits.max_cpu_percent:.1f}%",
+                "throttle",
+            )
+
+        active_gpu_slots = sum(lease.reserved_gpu_slots for lease in reserved)
+        if (
+            requested_gpu_slots > 0
+            and active_gpu_slots + requested_gpu_slots > self.limits.max_gpu_slots
+        ):
+            return decision(
+                False, 0, "tight", "gpu_slots",
+                f"gpu_slots={active_gpu_slots}+{requested_gpu_slots} > max_gpu_slots "
+                f"{self.limits.max_gpu_slots}",
                 "throttle",
             )
 
@@ -295,6 +319,10 @@ class HostGovernor:
                 requested_workers,
                 reserved=active,
                 draining=self.slots.drain_enabled(),
+                requested_gpu_slots=int(res.gpu_slots),
+                free_inode_count=(
+                    free_inodes(self.state_dir) if self.limits.min_free_inodes > 0 else None
+                ),
             )
             if decision.allowed:
                 decision = self._check_incoming(decision, snap, res)
@@ -321,6 +349,9 @@ class HostGovernor:
                 reserved_vram_mb=float(res.vram_mb),
                 reserved_workers=int(workers),
                 heartbeat_at=now,
+                reserved_cpu_threads=int(res.cpu_threads),
+                reserved_gpu_slots=int(res.gpu_slots),
+                pid_start_time=pid_start_time(os.getpid() if pid is None else int(pid)),
             )
             active.append(lease)
             self.slots._write(active)

@@ -60,6 +60,68 @@ else:  # pragma: no cover - Windows fallback
 SLOTS_SCHEMA_VERSION = 1
 
 
+def pid_start_time(pid: int) -> float | None:
+    """process start time for pid, or None when it cannot be read.
+
+    Linux uses /proc/<pid>/stat starttime (clock ticks since boot). Windows uses
+    the process creation FILETIME. Other platforms return None, which falls back
+    to the plain pid liveness check.
+    """
+
+    if pid <= 0:
+        return None
+    if os.name == "nt":  # pragma: no cover - exercised only on Windows
+        return _windows_pid_start_time(pid)
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        fields = stat.rsplit(")", 1)[1].split()
+        return float(fields[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _windows_pid_start_time(pid: int) -> float | None:  # pragma: no cover - Windows only
+    try:
+        import ctypes
+
+        query = 0x1000
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(query, False, int(pid))
+        if not handle:
+            return None
+        try:
+            created = ctypes.c_ulonglong(0)
+            exited = ctypes.c_ulonglong(0)
+            kernel = ctypes.c_ulonglong(0)
+            user = ctypes.c_ulonglong(0)
+            ok = kernel32.GetProcessTimes(
+                handle,
+                ctypes.byref(created),
+                ctypes.byref(exited),
+                ctypes.byref(kernel),
+                ctypes.byref(user),
+            )
+            return float(created.value) if ok else None
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def free_inodes(path: str | Path) -> int | None:
+    """free inodes available to unprivileged users, or None when unsupported."""
+
+    statvfs = getattr(os, "statvfs", None)
+    if os.name == "nt" or statvfs is None:
+        return None
+    try:
+        return int(statvfs(str(path)).f_favail)
+    except OSError:
+        return None
+
+
+
+
 def default_state_dir() -> Path:
     """host-local governor state directory shared by every process on the host."""
 
@@ -124,6 +186,7 @@ class HostSlotTable:
         env_id: str = "env-default",
         clock: Callable[[], float] = time.time,
         alive: Callable[[int], bool] = pid_alive,
+        start_time: Callable[[int], float | None] = pid_start_time,
     ) -> None:
         self.state_dir = Path(state_dir) if state_dir is not None else default_state_dir()
         self.lock_path = self.state_dir / "governor.lock"
@@ -132,6 +195,7 @@ class HostSlotTable:
         self.env_id = env_id
         self._clock = clock
         self._alive = alive
+        self._start_time = start_time
         self._mutex = threading.RLock()
         self._depth = 0
         self._fd: int | None = None
@@ -195,13 +259,27 @@ class HostSlotTable:
                 fh.write(text)
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp_name, self.slots_path)
+            self._replace_with_retry(tmp_name, self.slots_path)
         except Exception:
             try:
                 os.unlink(tmp_name)
             except OSError:
                 pass
             raise
+
+    def _replace_with_retry(self, src: str, dst: Path, *, attempts: int = 6) -> None:
+        """os.replace with short backoff for transient windows lock or av contention."""
+
+        delay = 0.01
+        for attempt in range(attempts):
+            try:
+                os.replace(src, dst)
+                return
+            except OSError:
+                if attempt + 1 >= attempts:
+                    raise
+                time.sleep(delay)
+                delay = min(0.2, delay * 2.0)
 
     # ---- reaping -------------------------------------------------------
 
@@ -212,11 +290,23 @@ class HostSlotTable:
             if lease.expires_at <= now:
                 reaped += 1
                 continue
-            if lease.env_id == self.env_id and lease.pid > 0 and not self._alive(lease.pid):
+            if lease.env_id == self.env_id and lease.pid > 0 and self._pid_gone(lease):
                 reaped += 1
                 continue
             kept.append(lease)
         return kept, reaped
+
+    def _pid_gone(self, lease: HostLease) -> bool:
+        """true when the lease pid is dead or was reused by a different process."""
+
+        if not self._alive(lease.pid):
+            return True
+        if lease.pid_start_time is None:
+            return False
+        current = self._start_time(lease.pid)
+        if current is None:
+            return False
+        return abs(float(current) - float(lease.pid_start_time)) > 1e-6
 
     def reap_locked(self, now: float | None = None) -> tuple[list[HostLease], int]:
         """reap expired and dead-pid leases; caller must hold the host lock."""
