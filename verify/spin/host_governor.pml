@@ -141,7 +141,7 @@ inline reap_locked_body() {
   od;
 }
 
-active [3] proctype Caller() {
+active [3] proctype caller() {
   byte cid = _pid; /* 0, 1, 2 */
   byte req_w = 1;
   byte req_ram = 1;
@@ -333,7 +333,7 @@ active proctype DrainController() {
   release_gov_lock();
 }
 
-active proctype Reaper() {
+active proctype reaper() {
   /* periodic / on-demand reap_locked() until all callers finish and no reapable slots remain */
   do
   :: !callers_done ||

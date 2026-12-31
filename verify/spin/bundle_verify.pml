@@ -1,5 +1,5 @@
 /*
- * Protocol E: Signed standalone bundle verification strict stage ordering.
+ * Protocol E: signed standalone bundle verification strict stage ordering.
  *
  * Models src/hybrid_classifier/bundles/verify.py (PR #105).
  *
@@ -77,7 +77,7 @@ inline check_v_invariants() {
   fi;
 }
 
-proctype Verifier() {
+proctype verifier() {
   /* non-deterministically pick any bundle state */
   if :: manifest_ok = 0 :: manifest_ok = 1 fi;
   if :: sig_ok = 0      :: sig_ok = 1      fi;
@@ -182,5 +182,5 @@ finish:
 }
 
 init {
-  run Verifier();
+  run verifier();
 }
