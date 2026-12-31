@@ -168,6 +168,48 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
     return decision_exit_code(decisions)
 
 
+
+
+SERVICE_TEMPLATE_DESCRIPTION = (
+    "Render a least-privilege OS service wrapper template for hc-artifactd on linux (systemd), "
+    "macOS (launchd), or windows (scheduled task XML plus powershell install/uninstall script). "
+    "Validates paths, ports, service names, and loopback binding by default; never embeds plaintext "
+    "secrets in generated unit files or scripts. Exit codes: 0 ok, 2 usage or validation error."
+)
+
+
+def _cmd_service_template(args: argparse.Namespace) -> int:
+    from hybrid_classifier.bundles.service_wrappers import (
+        ServiceWrapperConfig,
+        ServiceWrapperError,
+        render_service_template,
+        write_service_template,
+    )
+
+    keyring = args.keyring or args.pubkey_file
+    try:
+        cfg = ServiceWrapperConfig(
+            platform=args.platform,
+            bundle=args.bundle,
+            keyring=keyring,
+            host=args.host,
+            port=args.port,
+            service_name=args.service_name,
+            allow_non_local=bool(args.allow_non_local),
+            executable=args.executable,
+            env_file=args.env_file,
+            log_dir=args.log_dir,
+        )
+        rendered = render_service_template(cfg)
+        payload = rendered.to_dict()
+        if args.output:
+            payload["written_files"] = write_service_template(rendered, args.output)
+    except (ServiceWrapperError, OSError, ValueError) as exc:
+        return _error(str(exc))
+    _emit(payload, args)
+    return 0
+
+
 def _add_trust_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--pubkey-file", default=None, help='pinned trust keyring JSON ({"keys": [{"key_id", "alg", "pubkey_b64"}]}); required unless --allow-unsigned.')
     p.add_argument("--allow-unsigned", action="store_true", help="accept an unsigned bundle (default: reject unsigned bundles).")
@@ -202,7 +244,7 @@ def register_bundle_subcommands(sub: Any) -> None:
         description=BUNDLE_DESCRIPTION,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    actions = p_bundle.add_subparsers(dest="bundle_action", required=True, metavar="{verify,parity,score}")
+    actions = p_bundle.add_subparsers(dest="bundle_action", required=True, metavar="{verify,parity,score,service-template}")
     for name, help_text in (
         ("verify", "Verify signatures, file digests, and static model checks."),
         ("parity", "Verify, then replay parity_fixtures.jsonl within --eps."),
@@ -224,3 +266,23 @@ def register_bundle_subcommands(sub: Any) -> None:
             p.add_argument("--label", default=None, help="decide for one label only (default: accept if any label accepts, else gray if any is gray, else reject).")
             p.add_argument("--format", dest="decision_format", choices=["json", "md", "markdown", "jsonl"], default=None, help="decision output format: md (default), json, or jsonl (one decision per line).")
         p.set_defaults(func=_cmd_bundle)
+    p_svc = actions.add_parser(
+        "service-template",
+        help="Render a least-privilege OS service wrapper for hc-artifactd (systemd, launchd, windows).",
+        description=SERVICE_TEMPLATE_DESCRIPTION,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_svc.add_argument("--platform", required=True, choices=["systemd", "launchd", "windows"], help="target OS service manager.")
+    p_svc.add_argument("--bundle", required=True, help="bundle directory path passed to hc-artifactd.")
+    p_svc.add_argument("--keyring", default=None, help="pinned trust keyring JSON path (--pubkey-file alias).")
+    p_svc.add_argument("--pubkey-file", default=None, help="pinned trust keyring JSON path.")
+    p_svc.add_argument("--host", default="127.0.0.1", help="loopback bind host (default 127.0.0.1; non-loopback requires --allow-non-local).")
+    p_svc.add_argument("--port", type=int, default=8765, help="TCP bind port in 1..65535 (default 8765).")
+    p_svc.add_argument("--service-name", default="hc-artifactd", help="service or task name (default hc-artifactd).")
+    p_svc.add_argument("--allow-non-local", action="store_true", help="explicitly allow binding to a non-loopback host.")
+    p_svc.add_argument("--executable", default="hc-artifactd", help="hc-artifactd executable path (default hc-artifactd).")
+    p_svc.add_argument("--env-file", default=None, help="optional systemd EnvironmentFile path for reload/webhook secrets.")
+    p_svc.add_argument("--log-dir", default=None, help="optional launchd log directory path.")
+    p_svc.add_argument("--output", default=None, help="optional file path to write the rendered template (and Windows .ps1 companion).")
+    p_svc.set_defaults(func=_cmd_service_template)
+

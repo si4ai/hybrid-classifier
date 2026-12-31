@@ -1,4 +1,4 @@
-"""signed standalone bundle contract: manifest, signing, safe archives, static ONNX checks."""
+"""signed standalone bundle contract: manifest, signing, safe archives, static ONNX checks, service wrappers."""
 
 from hybrid_classifier.bundles.archive import (
     ArchiveError,
@@ -33,6 +33,18 @@ from hybrid_classifier.bundles.onnx_inspect import (
     OnnxOpPolicy,
     inspect_onnx_model,
 )
+from hybrid_classifier.bundles.service_wrappers import (
+    VALID_PLATFORMS,
+    RenderedServiceTemplate,
+    ServiceWrapperConfig,
+    ServiceWrapperError,
+    render_service_template,
+    validate_host,
+    validate_port,
+    validate_safe_path,
+    validate_service_name,
+    write_service_template,
+)
 from hybrid_classifier.bundles.signing import (
     Ed25519Provider,
     SignatureDependencyError,
@@ -54,6 +66,7 @@ __all__ = [
     "BUNDLE_SCHEMA_VERSION",
     "DEFAULT_ALLOWED_ARTIFACT_TYPES",
     "DEFAULT_ALLOWED_ONNX_OPS",
+    "VALID_PLATFORMS",
     "AdvisoryStatBlock",
     "ArchiveError",
     "ArchiveExtractionResult",
@@ -72,6 +85,9 @@ __all__ = [
     "OnnxInspectionResult",
     "OnnxNodeInfo",
     "OnnxOpPolicy",
+    "RenderedServiceTemplate",
+    "ServiceWrapperConfig",
+    "ServiceWrapperError",
     "SignatureDependencyError",
     "SignatureError",
     "SignaturePolicy",
@@ -86,9 +102,15 @@ __all__ = [
     "canonical_manifest_bytes",
     "inspect_onnx_model",
     "loads_strict_json",
+    "render_service_template",
     "safe_extract_archive",
     "sign_manifest",
     "stage_bundle_atomic",
+    "validate_host",
+    "validate_port",
+    "validate_safe_path",
+    "validate_service_name",
     "verify_bundle",
     "verify_manifest_signatures",
+    "write_service_template",
 ]

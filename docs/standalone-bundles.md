@@ -72,3 +72,7 @@ as `json`, `md`, or `jsonl` without changing the decision, scores, or margins.
 | `hc bundle score` | accept | reject | gray, or an error with a JSON error on stderr |
 
 For several scored rows, reject wins over gray, and gray wins over accept.
+
+## telemetry evaluation and OS service wrappers
+
+See [docs/telemetry-and-services.md](telemetry-and-services.md) for deterministic scored-request telemetry evaluation (`hc telemetry eval`), additive shadow-mode telemetry triage, and cross-platform service wrappers (`hc bundle service-template` for systemd, launchd, and Windows).

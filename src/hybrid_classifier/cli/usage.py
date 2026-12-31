@@ -372,6 +372,53 @@ GUIDES: dict[str, CommandGuide] = {
             "use the ONNX backend for cold one-shot CLI inference; keep PyTorch or GPU for a warm hc serve and bulk batches.",
         ),
     ),
+    "hc telemetry": CommandGuide(
+        example="hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1",
+        examples=(
+            "hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1",
+            "hc telemetry eval --input telemetry.jsonl --max-error-rate 0.02 --max-p95-ms 25 --format json",
+        ),
+        defaults=(
+            "subcommands: eval.",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON.",
+        ),
+        precedence="precedence: hc telemetry reads no .toml config; every setting comes from its flags.",
+    ),
+    "hc telemetry eval": CommandGuide(
+        example="hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1",
+        examples=(
+            "hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1 --max-routing-drift 0.15",
+            "hc telemetry eval --input telemetry.jsonl --max-error-rate 0.05 --max-p95-ms 50 --shadow-bundle shadow_bundle --shadow-keyring keyring.json --format json",
+        ),
+        defaults=(
+            "--max-routing-drift defaults to 0.15.",
+            "--max-error-rate defaults to 0.05.",
+            "--max-corrupt-lines defaults to 0 (fails closed on corrupt JSONL).",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON.",
+        ),
+        precedence="precedence: hc telemetry eval reads no .toml config; every setting comes from its flags.",
+        notes=(
+            "hard alerts are 100% deterministic and never use ML; optional --shadow-bundle runs fail-open and never overrides alerts or exit codes.",
+        ),
+    ),
+    "hc bundle service-template": CommandGuide(
+        example="hc bundle service-template --platform systemd --bundle /opt/hc/bundle --keyring /etc/hc/keyring.json",
+        examples=(
+            "hc bundle service-template --platform systemd --bundle /opt/hc/bundle --keyring /etc/hc/keyring.json --output hc-artifactd.service",
+            "hc bundle service-template --platform launchd --bundle /opt/hc/bundle --keyring /etc/hc/keyring.json --format json",
+            "hc bundle service-template --platform windows --bundle C:/hc/bundle --keyring C:/hc/keyring.json --output hc-artifactd.task.xml",
+        ),
+        defaults=(
+            "--host defaults to 127.0.0.1 (non-loopback requires --allow-non-local).",
+            "--port defaults to 8765.",
+            "--service-name defaults to hc-artifactd.",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON.",
+        ),
+        precedence="precedence: hc bundle service-template reads no .toml config; every setting comes from its flags.",
+        notes=(
+            "never embeds plaintext secrets; pass reload/webhook secrets via systemd EnvironmentFile or OS environment variables.",
+        ),
+    ),
     "hc augment": CommandGuide(
         example=(
             f"{_cfg('augment')} --classifier rco_concepts "
