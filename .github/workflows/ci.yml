@@ -252,6 +252,14 @@ jobs:
           python-version: "3.12"
           input-hash: "true"
           scope-mode: ${{ needs.select.outputs.scope_mode }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: provide tomllib on python 3.10
+        shell: bash
+        run: |
+          python -m pip install tomli
+          python -c "import pathlib,sys,sysconfig; sys.version_info<(3,11) and pathlib.Path(sysconfig.get_path('purelib'),'tomllib.py').write_text('from tomli import loads, load, TOMLDecodeError'+chr(10))"
       - id: py310
         uses: si4ai/.github/.github/actions/reuse-pass@ce36831669928f05c40cbd53e29bb8ef7e13d560
         with:
