@@ -425,6 +425,16 @@ base_encoder = "hash_projection"
 epochs = 15
 ```
 
+### standalone bundle export (`hc export`, `hc bundle`)
+
+`hc export` writes a trained artifact version as a standalone bundle (`manifest.json`,
+`head_linear.json` or `model.onnx`, `calibration.json`, `parity_fixtures.jsonl`), optionally
+signed with ed25519. `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
+signed manifest against pinned public keys before loading anything, then check parity or score
+feature rows on a runtime chosen by consumer policy (`--require-provider cpu` by default).
+Score output is formatted as `json`, `md`, or `jsonl` and exits 0 for accept, 1 for reject,
+and 2 for gray. See [docs/standalone-bundles.md](docs/standalone-bundles.md).
+
 ### optional ONNX Runtime encoder (`hc export-onnx`)
 
 Install the optional extra with `pip install 'hybrid-classifier[onnx]'`

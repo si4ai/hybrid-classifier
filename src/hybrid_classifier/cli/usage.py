@@ -296,6 +296,54 @@ GUIDES: dict[str, CommandGuide] = {
         ),
         precedence=SEARCH_PRECEDENCE,
     ),
+    "hc export": CommandGuide(
+        example="hc export --classifier rco_concepts --output dist/rco-bundle --target cpu",
+        examples=(
+            "hc export --classifier rco_concepts --output dist/rco-bundle --target cpu",
+            "hc export --artifact artifacts/rco_concepts/v0001 --output dist/rco-bundle --signing-key creator.key --key-id creator-2026",
+            "hc export --classifier rco_concepts --output dist/rco-bundle --target both --json",
+        ),
+        defaults=(
+            "--target defaults to cpu; both writes one dual bundle only when cpu and gpu parity agree within --eps, else <output>-cpu and <output>-gpu siblings.",
+            "--artifact-dir defaults to artifacts; --version defaults to the current promoted version.",
+            "--license-id defaults to LicenseRef-unspecified (creator license, separate from the hc license).",
+            "without --signing-key the bundle is unsigned; hc bundle verify rejects unsigned bundles unless --allow-unsigned.",
+            "exit codes: 0 exported, 2 usage or export error.",
+        ),
+        precedence="precedence: hc export reads no .toml config; every setting comes from its flags.",
+    ),
+    "hc bundle": CommandGuide(
+        example="hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
+        examples=(
+            "hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
+            "hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 1e-5",
+        ),
+        defaults=("actions: verify, parity, score.", "unsigned bundles are rejected unless --allow-unsigned."),
+    ),
+    "hc bundle verify": CommandGuide(
+        example="hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
+        examples=(
+            "hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
+            "hc bundle verify dist/rco-bundle --allow-unsigned --json",
+        ),
+        defaults=("signatures are verified against --pubkey-file before any model file is read.", "exit codes: 0 pass, 1 fail, 2 usage or input error."),
+    ),
+    "hc bundle parity": CommandGuide(
+        example="hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 1e-5",
+        examples=(
+            "hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 1e-5",
+            "hc bundle parity dist/rco-bundle --allow-unsigned --runtime blas_linear",
+        ),
+        defaults=("--eps defaults to 1e-5.", "--require-provider defaults to cpu and overrides manifest runtime_hint.", "exit codes: 0 pass, 1 fail, 2 usage or verification error."),
+    ),
+    "hc bundle score": CommandGuide(
+        example="hc bundle score dist/rco-bundle --pubkey-file trust-keys.json --features '[0.1, 0.2]' --format json",
+        examples=(
+            "hc bundle score dist/rco-bundle --pubkey-file trust-keys.json --features '[0.1, 0.2]' --format json",
+            "hc bundle score dist/rco-bundle --allow-unsigned --input rows.jsonl --profile balanced --format jsonl",
+        ),
+        defaults=("--profile defaults to balanced.", "--format accepts md (default), json, or jsonl.", "exit codes: 0 accept, 1 reject, 2 gray or error (errors print one JSON object on stderr)."),
+    ),
     "hc export-onnx": CommandGuide(
         example="hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx",
         examples=(

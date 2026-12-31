@@ -33,6 +33,10 @@ COMMANDS = [
     ["search"],
     ["augment"],
     ["export-onnx"],
+    ["export"],
+    ["bundle", "verify"],
+    ["bundle", "parity"],
+    ["bundle", "score"],
     ["mcp"],
 ]
 
