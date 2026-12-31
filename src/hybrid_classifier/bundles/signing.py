@@ -139,15 +139,51 @@ class SignaturePolicy:
                 raise SignatureError(f"required algorithm {alg!r} is not in allowed_algorithms")
 
 
+KEY_STATUSES = ("active", "deprecated", "revoked")
+
+
+def parse_utc_timestamp(value: Any, name: str) -> datetime:
+    """parse an ISO-8601 timestamp with an explicit UTC offset (Z or +00:00)."""
+
+    if not isinstance(value, str) or not value:
+        raise SignatureError(f"{name} must be an ISO-8601 UTC timestamp string")
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise SignatureError(f"{name} {value!r} is not an ISO-8601 timestamp") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() != timezone.utc.utcoffset(None):
+        raise SignatureError(f"{name} {value!r} must carry an explicit UTC offset (Z or +00:00)")
+    return parsed
+
+
 @dataclass(frozen=True)
 class TrustAnchor:
-    """one pinned out-of-band public key."""
+    """one pinned out-of-band public key.
+
+    status supports key rotation: "active" (default), "deprecated" (still verifies,
+    reported as a warning), or "revoked" (fails closed). not_after is an optional
+    ISO-8601 UTC expiry; a key at or past not_after fails closed.
+    """
 
     key_id: str
     alg: str
     pubkey_b64: str
+    status: str = "active"
+    not_after: str | None = None
+    revocation_reason: str | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.status, str) or self.status not in KEY_STATUSES:
+            raise SignatureError(
+                f"trust anchor {self.key_id!r} status must be one of {KEY_STATUSES}, got {self.status!r}"
+            )
+        if self.not_after is not None:
+            parse_utc_timestamp(self.not_after, f"trust anchor {self.key_id!r} not_after")
+        if self.revocation_reason is not None and (
+            not isinstance(self.revocation_reason, str) or not self.revocation_reason
+        ):
+            raise SignatureError(f"trust anchor {self.key_id!r} revocation_reason must be a non-empty string")
         if not isinstance(self.key_id, str) or not self.key_id:
             raise SignatureError("trust anchor key_id must be a non-empty string")
         if not isinstance(self.alg, str) or not self.alg:
@@ -165,6 +201,16 @@ class TrustAnchor:
     @classmethod
     def from_public_key(cls, key_id: str, alg: str, public_key: bytes) -> "TrustAnchor":
         return cls(key_id=key_id, alg=alg, pubkey_b64=base64.b64encode(bytes(public_key)).decode("ascii"))
+
+    def lifecycle_problem(self, now: datetime) -> str | None:
+        """return a fail-closed reason when this key is revoked or expired, else None."""
+
+        if self.status == "revoked":
+            reason = self.revocation_reason or "no revocation_reason recorded"
+            return f"key_id {self.key_id!r} is revoked ({reason})"
+        if self.not_after is not None and now >= parse_utc_timestamp(self.not_after, "not_after"):
+            return f"key_id {self.key_id!r} expired at not_after {self.not_after}"
+        return None
 
 
 class TrustKeyring:
@@ -211,6 +257,9 @@ class TrustKeyring:
                     key_id=item.get("key_id"),  # type: ignore[arg-type]
                     alg=item.get("alg"),  # type: ignore[arg-type]
                     pubkey_b64=item.get("pubkey_b64"),  # type: ignore[arg-type]
+                    status=item.get("status", "active"),
+                    not_after=item.get("not_after"),
+                    revocation_reason=item.get("revocation_reason"),
                 )
             )
         return cls(anchors)
@@ -262,6 +311,7 @@ class SignatureVerification:
     verified_key_ids: tuple[str, ...]
     unsigned: bool
     errors: tuple[str, ...]
+    warnings: tuple[dict[str, str], ...] = ()
 
 
 def verify_manifest_signatures(
@@ -270,6 +320,7 @@ def verify_manifest_signatures(
     *,
     policy: SignaturePolicy | None = None,
     providers: Mapping[str, SignatureProvider] | None = None,
+    now: datetime | None = None,
 ) -> SignatureVerification:
     """verify manifest signatures against pinned anchors; never raises on a bad bundle."""
 
@@ -278,8 +329,12 @@ def verify_manifest_signatures(
     if providers:
         registry.update({k.lower(): v for k, v in providers.items()})
     errors: list[str] = []
+    warnings: list[dict[str, str]] = []
     verified_algs: list[str] = []
     verified_keys: list[str] = []
+    check_time = now if now is not None else datetime.now(timezone.utc)
+    if check_time.tzinfo is None:
+        check_time = check_time.replace(tzinfo=timezone.utc)
 
     if isinstance(manifest, BundleManifest):
         raw = manifest.to_dict()
@@ -333,6 +388,10 @@ def verify_manifest_signatures(
         if anchor.alg != alg:
             errors.append(f"{label} algorithm {alg!r} does not match pinned key algorithm {anchor.alg!r}")
             continue
+        lifecycle = anchor.lifecycle_problem(check_time)
+        if lifecycle is not None:
+            errors.append(f"{label} {lifecycle}")
+            continue
         try:
             signature = base64.b64decode(sig_b64, validate=True)
         except (binascii.Error, ValueError):
@@ -350,6 +409,14 @@ def verify_manifest_signatures(
             continue
         verified_algs.append(alg)
         verified_keys.append(key_id)
+        if anchor.status == "deprecated":
+            warnings.append(
+                {
+                    "code": "deprecated_key",
+                    "key_id": key_id,
+                    "message": f"{label} verified with deprecated key_id {key_id!r}; rotate to an active key",
+                }
+            )
 
     if not errors:
         present = set(verified_algs)
@@ -370,4 +437,5 @@ def verify_manifest_signatures(
         verified_key_ids=tuple(verified_keys),
         unsigned=False,
         errors=tuple(errors),
+        warnings=tuple(warnings) if not errors else (),
     )

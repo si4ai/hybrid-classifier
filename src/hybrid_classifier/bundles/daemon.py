@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import socket
 import sys
 import threading
 from typing import Any, Callable, Mapping, Sequence
@@ -295,6 +296,27 @@ def parse_webhook_events(spec: str | Sequence[str]) -> tuple[str, ...]:
     return tuple(seen)
 
 
+def _delivery_status_code(exc: BaseException) -> int | None:
+    code = getattr(exc, "code", None)
+    if isinstance(exc, urllib.error.HTTPError):
+        return int(exc.code)
+    return int(code) if isinstance(code, int) and not isinstance(code, bool) else None
+
+
+def _delivery_failure_reason(exc: BaseException) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        return "http_error"
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "timeout"
+    if isinstance(exc, urllib.error.URLError):
+        if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+            return "timeout"
+        return "connection_error"
+    if isinstance(exc, ConnectionError):
+        return "connection_error"
+    return "delivery_error"
+
+
 class WebhookDispatcher:
     """bounded, non-blocking webhook dispatcher with HMAC-SHA256 signing and input redaction."""
 
@@ -309,6 +331,7 @@ class WebhookDispatcher:
         redact_input: bool = True,
         sender: Callable[[str, bytes, dict[str, str], float], None] | None = None,
         start_worker: bool = True,
+        dead_letter_path: str | Path | None = None,
     ) -> None:
         if max_queue < 1:
             raise ValueError("webhook max_queue must be >= 1")
@@ -328,6 +351,9 @@ class WebhookDispatcher:
         self._failed = 0
         self._dropped = 0
         self._closed = False
+        self.dead_letter_path = Path(dead_letter_path) if dead_letter_path is not None else None
+        self._dead_letter_lock = threading.Lock()
+        self._dead_letter_errors = 0
         self._worker: threading.Thread | None = None
         if start_worker:
             self._worker = threading.Thread(
@@ -393,6 +419,7 @@ class WebhookDispatcher:
         except queue.Full:
             with self._stats_lock:
                 self._dropped += 1
+            self._write_dead_letter("queue_full", payload, status_code=None, attempts=0)
             return False
         with self._stats_lock:
             self._enqueued += 1
@@ -408,12 +435,51 @@ class WebhookDispatcher:
             headers["X-HC-Signature"] = compute_webhook_signature(self.secret, body)
         try:
             self._sender(self.url, body, headers, self.timeout_s)
-        except Exception:
+        except Exception as exc:
             with self._stats_lock:
                 self._failed += 1
+            self._write_dead_letter(
+                _delivery_failure_reason(exc),
+                payload,
+                status_code=_delivery_status_code(exc),
+                attempts=1,
+            )
         else:
             with self._stats_lock:
                 self._delivered += 1
+
+    def _write_dead_letter(
+        self,
+        reason: str,
+        payload: Mapping[str, Any],
+        *,
+        status_code: int | None,
+        attempts: int,
+    ) -> None:
+        """append one redacted JSONL record; never raises into /score or the worker."""
+
+        if self.dead_letter_path is None:
+            return
+        event = dict(payload)
+        if self.redact_input:
+            event.pop("input", None)
+            event["input_redacted"] = True
+        record = {
+            "timestamp": _utc_now_iso(),
+            "reason": reason,
+            "status_code": status_code,
+            "attempts": attempts,
+            "event": event,
+        }
+        line = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False, default=str) + "\n"
+        try:
+            with self._dead_letter_lock:
+                self.dead_letter_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.dead_letter_path, "a", encoding="utf-8") as handle:
+                    handle.write(line)
+        except (OSError, ValueError, TypeError):
+            with self._stats_lock:
+                self._dead_letter_errors += 1
 
     def _run_worker(self) -> None:
         while True:
@@ -454,6 +520,8 @@ class WebhookDispatcher:
         with self._stats_lock:
             return {
                 "enabled": True,
+                "dead_letter_path": str(self.dead_letter_path) if self.dead_letter_path is not None else None,
+                "dead_letter_errors": self._dead_letter_errors,
                 "url": self.url,
                 "events": sorted(self.events),
                 "max_queue": self.max_queue,
@@ -839,6 +907,15 @@ def add_daemon_arguments(parser: argparse.ArgumentParser, *, bundle_positional: 
         help="redact raw input payload from webhook events and send input_sha256 only (default: enabled).",
     )
     parser.add_argument(
+        "--webhook-dead-letter",
+        default=None,
+        metavar="PATH",
+        help=(
+            "optional JSONL file that records webhook events dropped by a full queue or failed delivery "
+            "(timestamp, reason, status_code, attempts, redacted event); parent directories are created."
+        ),
+    )
+    parser.add_argument(
         "--no-webhook-redact-input",
         dest="webhook_redact_input",
         action="store_false",
@@ -911,6 +988,7 @@ def run_daemon_from_args(args: argparse.Namespace) -> int:
                 timeout_s=args.webhook_timeout_s,
                 max_queue=args.webhook_max_queue,
                 redact_input=bool(args.webhook_redact_input),
+                dead_letter_path=getattr(args, "webhook_dead_letter", None),
             )
         server = create_artifact_server(
             bundle_path,

@@ -329,7 +329,13 @@ GUIDES: dict[str, CommandGuide] = {
             "hc bundle gate --bundle dist/rco-bundle --keyring trust-keys.json --input rows.jsonl",
             "hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766",
         ),
-        defaults=("actions: verify, parity, score, gate, serve.", "unsigned bundles are rejected unless --allow-unsigned."),
+        defaults=(
+            "actions: verify, parity, score, gate, serve.",
+            "unsigned bundles are rejected unless --allow-unsigned.",
+            "keyring entries may set status active|deprecated|revoked and not_after (UTC); revoked or expired keys fail closed, deprecated keys verify with a warnings entry.",
+            "manifest feature_schema[] enforces ordered named features; missing, extra, or wrong-type features exit 4.",
+            "manifest min_runner_version fails closed (exit 3) when this runner is older or the value is malformed.",
+        ),
     ),
     "hc bundle verify": CommandGuide(
         example="hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
@@ -381,6 +387,7 @@ GUIDES: dict[str, CommandGuide] = {
             "binds strictly to 127.0.0.1:8766 by default; non-loopback hosts require --allow-non-local.",
             "endpoints: GET /health, GET /info, POST /score (max 1 MiB body), POST /reload (atomic swap with rollback).",
             "webhooks redact raw input by default (--webhook-redact-input) and drop newest when the bounded queue is full.",
+            "--webhook-dead-letter PATH appends redacted JSONL records for dropped or failed webhook deliveries.",
         ),
     ),
     "hc export-onnx": CommandGuide(

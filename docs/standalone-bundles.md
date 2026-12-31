@@ -7,7 +7,7 @@ A runner can verify, gate, score, or serve the bundle without the hc training st
 
 | file | contents |
 |---|---|
-| `manifest.json` | `schema_version`, `artifact_type`, `target`, creator `license`, advisory `stat_block`, `files[]` sha256 digests and sizes, `signatures[]`, optional `runtime_hint` and `sibling_bundles` |
+| `manifest.json` | `schema_version`, `artifact_type`, `target`, creator `license`, advisory `stat_block`, `files[]` sha256 digests and sizes, `signatures[]`, optional `runtime_hint`, `sibling_bundles`, `feature_schema[]`, `text_preprocess`, and `min_runner_version` |
 | `head_linear.json` | linear logistic or prototype head weights (linear bundles) |
 | `model.onnx` | optional onnx model taking a float feature vector |
 | `calibration.json` | calibrator plus every operating profile and its threshold bands |
@@ -115,3 +115,65 @@ Pass `--webhook-url` to enable non-blocking background webhook delivery:
 - **bounded backpressure:** `--webhook-max-queue` (default `256`) bounds memory; when full,
   the newest event is dropped with a counter increment (`dropped` in `/info`) so `/score`
   never blocks. `--webhook-timeout-s` defaults to `2.0`.
+
+## keyring rotation and revocation
+
+Each pinned keyring entry accepts optional lifecycle fields next to `key_id`, `alg`, and `pubkey_b64`:
+
+```json
+{"keys": [
+  {"key_id": "creator-2026", "alg": "ed25519", "pubkey_b64": "...", "status": "active"},
+  {"key_id": "creator-2025", "alg": "ed25519", "pubkey_b64": "...", "status": "deprecated"},
+  {"key_id": "creator-2024", "alg": "ed25519", "pubkey_b64": "...", "status": "revoked",
+   "revocation_reason": "private key exposed"},
+  {"key_id": "creator-2023", "alg": "ed25519", "pubkey_b64": "...", "not_after": "2026-12-31T00:00:00Z"}
+]}
+```
+
+- `status` is `active` (default), `deprecated`, or `revoked`. keyrings without `status` behave as `active`.
+- `revoked` keys and keys at or past `not_after` (ISO-8601 UTC, `Z` or `+00:00`) fail closed at the
+  signatures stage; the error names the key id and the reason. verification exits `1` for
+  `hc bundle verify` and `3` for `hc bundle score` and `hc bundle gate`.
+- `deprecated` keys still verify while not expired, so operators can rotate without downtime.
+  the verification result lists a structured entry in `warnings`
+  (`{"code": "deprecated_key", "key_id": ..., "message": ...}`) for each deprecated key used.
+- An unknown `status` or malformed `not_after` makes the keyring unusable (fail closed).
+
+## frozen feature schema and text preprocessing
+
+`feature_schema[]` freezes the ordered input contract. Each entry has `name`, `dtype`
+(`float`, `int`, `bool`, or `string`; default `float`), `nullable` (default `false`), and optional
+`min_value` and `max_value` (numeric dtypes only).
+
+`text_preprocess` freezes text preparation: `unicode_norm` (`NFC`, `NFKC`, `NFD`, `NFKD`, `none`),
+`lowercase`, `max_length` (positive integer or null), `truncation` (`end`, `start`, `none`),
+`pooling` (`mean`, `cls`, `max`, `none`), and `l2_normalize`.
+
+Both are validated on export (`export_standalone_bundle(..., feature_schema=..., text_preprocess=...)`)
+and on every verify or load. both are covered by the manifest signature.
+
+When a bundle has `feature_schema`, scoring extracts features in schema order:
+
+- named input (`{"features": {"b": 2, "a": 1}}`, or a batch item object keyed by feature name)
+  is reordered to the schema order;
+- positional arrays must have exactly the schema length;
+- missing features, extra features, wrong types, nulls in non-nullable features, and values outside
+  `min_value`/`max_value` fail closed: exit code `4` from `hc bundle score` and `hc bundle gate`,
+  HTTP `400` from `POST /score`.
+
+## minimum runner version
+
+Optional `min_runner_version` is a PEP 440 version such as `0.3.0`. after signature checks,
+verification compares it with `hybrid_classifier.__version__` (or the explicit `runner_version`
+argument of `verify_bundle`). A runner older than `min_runner_version`, or a malformed
+`min_runner_version`, fails closed at stage `runner_version` (exit `3` for score and gate).
+
+## webhook dead-letter log
+
+`--webhook-dead-letter PATH` on `hc-artifactd` or `hc bundle serve` appends one JSON line per
+webhook event that was dropped because the bounded queue was full (`reason` `queue_full`) or
+failed delivery (`http_error`, `timeout`, `connection_error`, or `delivery_error`). Each record has
+`timestamp`, `reason`, `status_code` (HTTP status or null), `attempts`, and `event`. the event
+follows `--webhook-redact-input`: raw input is omitted unless `--no-webhook-redact-input` is set.
+parent directories are created, and a write failure is counted in `dead_letter_errors` without
+blocking `POST /score`.
