@@ -405,3 +405,56 @@ def test_cli_collate_wave_manifest_json_out_and_slice_gate(tmp_path: Path) -> No
 
     legacy = _cli("collate")
     assert legacy.returncode == 2
+
+
+@pytest.mark.parametrize("excluded", ["failed", "quarantined", "corrupt"])
+@pytest.mark.parametrize("bad_lineage", ["mismatch", "incomplete"])
+def test_lineage_checks_only_admitted_shards(
+    tmp_path: Path, excluded: str, bad_lineage: str
+) -> None:
+    from dataclasses import replace
+
+    path = _wave(
+        tmp_path / "w",
+        n_shards=3,
+        statuses={} if excluded == "corrupt" else {"shard-002": excluded},
+        corrupt=("shard-002",) if excluded == "corrupt" else (),
+    )
+    wave = WaveManifest.load(path)
+    wave.quorum_min_shards = 2
+    good = wave.shards["shard-002"].lineage
+    wave.shards["shard-002"].lineage = replace(
+        good, artifact_version="v9999" if bad_lineage == "mismatch" else None
+    )
+    wave.save(path)
+    barrier = CollateBarrier(CollateBarrierConfig(strict_quorum=False))
+
+    summary = barrier.run(path)
+    assert summary.quorum_passed
+    assert summary.admitted_shards == ["shard-000", "shard-001"]
+    assert "shard-002" in summary.quarantined_shards
+    check = next(c for c in summary.drift_gate_report["checks"] if c["name"] == "lineage_join")
+    assert check["status"] == "pass"
+    assert summary.verdict == "promote"
+
+    # standalone evaluation keeps checking every shard unless given admitted ids
+    wave = WaveManifest.load(path)
+    assert "lineage_join" in evaluate_drift_gates(DriftGateConfig(), wave=wave).failed_checks()
+    assert evaluate_drift_gates(
+        DriftGateConfig(), wave=wave, admitted_shard_ids=summary.admitted_shards
+    ).passed
+
+    wave.shards["shard-001"].lineage = replace(
+        wave.shards["shard-001"].lineage,
+        artifact_version="v9999" if bad_lineage == "mismatch" else None,
+    )
+    wave.save(path)
+    held = barrier.run(path)
+    check = next(c for c in held.drift_gate_report["checks"] if c["name"] == "lineage_join")
+    assert check["status"] == "fail" and "shard-001" in check["reason"]
+    assert held.verdict == "paused_for_debug"
+
+    missing = evaluate_drift_gates(
+        DriftGateConfig(), wave=wave, admitted_shard_ids=["shard-absent"]
+    )
+    assert "lineage_join" in missing.failed_checks()

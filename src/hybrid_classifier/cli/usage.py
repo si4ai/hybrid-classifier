@@ -258,6 +258,7 @@ GUIDES: dict[str, CommandGuide] = {
             "--format defaults to md (choices: md, markdown, json); markdown renders leaderboard, complementarity, and top misses.",
             "--wave-manifest runs the two-loop collate barrier: quorum, quarantine, frozen-validation recalibration, and deterministic drift gates.",
             "--strict-quorum defaults to true; a missing expected shard is an explicit failure. Use --no-strict-quorum to allow quorum_min_shards.",
+            "lineage join checks admitted shards only; failed and quarantined shards are excluded, and an admitted shard with missing or mismatched lineage fails.",
             "--shadow-only records verdict shadow_only and never promotes. --require-reload-zero fails closed unless reloaded scores match recorded frozen-validation scores.",
             "--slice-gate NAME:METRIC:MIN_DELTA is repeatable. --calibration-method is none, temperature, or platt (default temperature), fitted on the frozen validation split only.",
         ),
