@@ -59,8 +59,13 @@ BUNDLE_DESCRIPTION = (
     "wrapper with --bundle, --keyring, --input/stdin, --profile, --format, --require-provider, "
     "--gray-exit-code (default 2), and --fail-on-gray. serve: run the hc-artifactd local HTTP "
     "daemon with atomic reload/rollback and optional HMAC webhooks. "
+    "Every action takes the bundle directory as <bundle> or --bundle <dir>. "
     "consumer policy --require-provider (default cpu) and --runtime override any runtime_hint in "
-    "manifest.json. Output format: json, md, or jsonl (score/gate) with --format. "
+    "manifest.json. Without --runtime, an onnx_classifier bundle runs on onnxruntime; if onnxruntime "
+    "cannot run it fails instead of silently falling back to blas_linear (pass --runtime blas_linear "
+    "to check the linear head). score and gate return gray for an all-zero feature vector that the "
+    "head alone would accept (empty input guard); parity checks the raw model output. "
+    "Output format: json, md, or jsonl (score/gate) with --format. "
     "Exit codes: verify and parity: 0 pass, 1 fail, 2 usage or verification error. "
     "score and gate: 0 accept, 1 reject, 2 gray (or --gray-exit-code on gate), 3 bundle "
     "verification/signature/trust/schema error, 4 runtime/input/CLI usage error; for several rows "
@@ -246,6 +251,7 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
         TranspositionError,
         decision_exit_code,
         format_decision,
+        guard_empty_input,
         run_parity_check,
     )
     from hybrid_classifier.bundles.verify import verify_bundle
@@ -256,10 +262,13 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
 
     if action in ("verify", "parity"):
         try:
+            bundle_path = _resolve_bundle_arg(args)
+            if not bundle_path:
+                return _error("missing bundle directory; pass <bundle> or --bundle <dir>", code=2)
             keyring, policy = _keyring_and_policy(args)
             if action == "verify":
                 result = verify_bundle(
-                    args.bundle,
+                    bundle_path,
                     keyring,
                     policy=policy,
                     allowed_artifact_types=("onnx_classifier", "linear_classifier"),
@@ -271,7 +280,7 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
                 allowed_runtimes=tuple(args.allowed_runtime) if args.allowed_runtime else ConsumerPolicy().allowed_runtimes,
             )
             parity = run_parity_check(
-                args.bundle,
+                bundle_path,
                 args.runtime,
                 keyring=keyring,
                 policy=policy,
@@ -314,7 +323,11 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
                 code=EXIT_RUNTIME_ERROR,
             )
         decisions = [
-            scorer.score(row, operating_profile=args.profile, label=args.label)
+            guard_empty_input(
+                scorer,
+                row,
+                scorer.score(row, operating_profile=args.profile, label=args.label),
+            )
             for row in rows
         ]
     except (BundleError, OSError, ValueError, TypeError) as exc:
@@ -447,11 +460,12 @@ def register_bundle_subcommands(sub: Any) -> None:
             p.add_argument("bundle", nargs="?", default=None, help="bundle directory (or pass --bundle).")
             p.add_argument("--bundle", dest="bundle_opt", default=None, help="bundle directory.")
         else:
-            p.add_argument("bundle", help="bundle directory.")
+            p.add_argument("bundle", nargs="?", default=None, help="bundle directory (or pass --bundle).")
+            p.add_argument("--bundle", dest="bundle_opt", default=None, help="bundle directory.")
         _add_trust_flags(p)
         if name in ("parity", "score", "gate"):
             p.add_argument("--require-provider", choices=["cpu", "gpu", "any"], default="cpu", help="consumer provider policy (default cpu; overrides manifest runtime_hint).")
-            p.add_argument("--runtime", default=None, help="force one runtime: blas_linear, onnxruntime-cpu, or onnxruntime-gpu (still checked against consumer policy).")
+            p.add_argument("--runtime", default=None, help="force one runtime: blas_linear, onnxruntime-cpu, or onnxruntime-gpu (still checked against consumer policy). Without --runtime, an onnx_classifier bundle runs on onnxruntime and fails (exit 2/4) instead of falling back to blas_linear when onnxruntime cannot run.")
             p.add_argument("--allowed-runtime", action="append", default=None, help="runtime allowed by consumer policy; repeatable.")
         if name == "parity":
             p.add_argument("--eps", type=float, default=1e-5, help="numeric tolerance for logits, scores, and margins (default 1e-5).")

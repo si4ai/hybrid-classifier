@@ -75,6 +75,10 @@ hc-artifactd --bundle /var/lib/hc/bundle --keyring /etc/hc/keyring.json --host 1
 `score` and `gate` take `--features JSON`, `--input FILE` (JSONL, or `-` for stdin), `--profile`
 (default `balanced`), `--label`, and `--format {json,md,jsonl}` (default `json`). `gate` also takes
 `--gray-exit-code` (default `2`) and `--fail-on-gray`. `--keyring` has the alias `--pubkey-file`.
+Every action takes the bundle as `<bundle>` or `--bundle <dir>`. Without `--runtime`, an
+`onnx_classifier` bundle runs on `onnxruntime` and fails with the reason instead of falling back to
+`blas_linear`; pass `--runtime blas_linear` to check its linear head. `score` and `gate` return
+`gray` for an all-zero feature vector that the head bias alone would accept.
 `hc-runtime serve` runs the same daemon as `hc-artifactd`.
 
 ## In-process Python API

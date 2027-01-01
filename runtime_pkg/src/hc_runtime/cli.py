@@ -31,7 +31,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             p.add_argument("bundle", nargs="?", default=None)
             p.add_argument("--bundle", dest="bundle_opt", default=None)
         else:
-            p.add_argument("bundle")
+            p.add_argument("bundle", nargs="?", default=None)
+            p.add_argument("--bundle", dest="bundle_opt", default=None)
         p.add_argument("--keyring", "--pubkey-file", dest="keyring", default=None)
         p.add_argument("--allow-unsigned", action="store_true")
         if name in ("parity", "score", "gate"):
@@ -120,7 +121,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     rows.append(json.loads(line))
         if not rows:
             raise ValueError("pass --features or --input")
-        decisions = [scorer.score(r, operating_profile=args.profile, label=args.label) for r in rows]
+        decisions = [
+            transposition.guard_empty_input(
+                scorer, r, scorer.score(r, operating_profile=args.profile, label=args.label)
+            )
+            for r in rows
+        ]
     except Exception as exc:
         print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
         return 4
