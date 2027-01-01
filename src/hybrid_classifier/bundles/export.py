@@ -24,6 +24,7 @@ from hybrid_classifier.bundles.manifest import (
     sha256_file,
     stage_bundle_atomic,
 )
+from hybrid_classifier.bundles.onnx_builder import build_head_onnx_bytes, resolve_export_format
 from hybrid_classifier.bundles.signing import Ed25519Provider, SignaturePolicy, sign_manifest
 from hybrid_classifier.bundles.transposition import (
     CALIBRATION_FILE,
@@ -37,6 +38,7 @@ from hybrid_classifier.bundles.transposition import (
     RuntimeRegistry,
     TranspositionError,
     decide_from_logits,
+    onnxruntime_available,
     run_parity_check,
 )
 
@@ -369,6 +371,7 @@ def export_standalone_bundle(
     eps: float = 1e-5,
     fixture_inputs: Sequence[Mapping[str, Any]] | None = None,
     onnx_model: str | Path | None = None,
+    export_format: str = "auto",
     stat_block: Mapping[str, Any] | None = None,
     operating_profile: str = "balanced",
     gpu_runtime: str = "onnxruntime-gpu",
@@ -406,12 +409,19 @@ def export_standalone_bundle(
     labels = list(head.get("labels", ()))
     calibration = {"calibrator": calibrator or {"method": "none"}, "profiles": profiles, "labels": labels}
 
+    resolved_format = resolve_export_format(
+        target=target,
+        export_format=export_format,
+        has_explicit_onnx=onnx_model is not None,
+    )
     files: dict[str, bytes] = {
         LINEAR_HEAD_FILE: _json_bytes(head),
         CALIBRATION_FILE: _json_bytes(calibration),
     }
     if onnx_model is not None:
         files[ONNX_MODEL_FILE] = Path(onnx_model).read_bytes()
+    elif resolved_format == "onnx":
+        files[ONNX_MODEL_FILE] = build_head_onnx_bytes(head)
     fixtures = build_parity_fixtures(head, calibration, fixture_inputs)
     files[PARITY_FIXTURES_FILE] = _fixture_bytes(fixtures)
     fixtures_digest = sha256_file_bytes(files[PARITY_FIXTURES_FILE])
@@ -460,7 +470,11 @@ def export_standalone_bundle(
                 target_perf_range=resolved_perf_range,
             ),
             target=bundle_target,
-            runtime_hint="blas_linear" if artifact_type == "linear_classifier" else "onnxruntime-cpu",
+            runtime_hint=(
+                "blas_linear"
+                if artifact_type == "linear_classifier"
+                else ("onnxruntime-gpu" if bundle_target == "gpu" else "onnxruntime-cpu")
+            ),
             sibling_bundles=tuple(siblings),
             feature_schema=schema_specs,
             text_preprocess=preprocess_spec,
@@ -483,7 +497,15 @@ def export_standalone_bundle(
     _write_bundle(candidate, files, make_manifest("dual"), signing_key=key_bytes, key_id=key_id)
     unsigned_policy = SignaturePolicy(allow_unsigned=key_bytes is None)
     keyring: Any = _self_keyring(key_bytes, key_id) if key_bytes is not None else []
-    cpu_runtime = "onnxruntime-cpu" if ONNX_MODEL_FILE in files else "blas_linear"
+    cpu_runtime = (
+        "onnxruntime-cpu"
+        if ONNX_MODEL_FILE in files
+        and (
+            (registry is not None and "onnxruntime-cpu" in registry.names)
+            or (registry is None and onnxruntime_available())
+        )
+        else "blas_linear"
+    )
     cpu_parity = _parity_for(candidate, cpu_runtime, keyring, unsigned_policy, eps, registry)
     gpu_parity = _parity_for(candidate, gpu_runtime, keyring, unsigned_policy, eps, registry)
     parity = {"cpu": cpu_parity.to_dict(), "gpu": gpu_parity.to_dict()}

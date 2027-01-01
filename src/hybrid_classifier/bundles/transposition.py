@@ -550,6 +550,40 @@ class OnnxRuntimeAdapter:
             raise TranspositionError("model.onnx output width does not match calibration labels")
         return {label: float(v) for label, v in zip(labels, values)}
 
+    def logits_batch(
+        self,
+        loaded: LoadedBundle,
+        rows: Sequence[Sequence[float]],
+    ) -> list[dict[str, float]]:
+        """score a batch of feature vectors in one ONNX Runtime call (CPU or GPU)."""
+        if not rows:
+            return []
+        import numpy
+        import onnxruntime
+
+        model_path = loaded.bundle_dir / ONNX_MODEL_FILE
+        entry = next((e for e in loaded.manifest.files if e.path == ONNX_MODEL_FILE), None)
+        if entry is None or sha256_file(model_path) != entry.sha256:
+            raise TranspositionError("model.onnx digest does not match the verified manifest")
+        key = str(model_path)
+        session = self._sessions.get(key)
+        if session is None:
+            providers = ["CPUExecutionProvider"] if self.provider == "cpu" else [*self.gpu_providers(), "CPUExecutionProvider"]
+            session = onnxruntime.InferenceSession(str(model_path), providers=providers)
+            self._sessions[key] = session
+        matrix = numpy.asarray([_features(r) for r in rows], dtype=numpy.float32)
+        input_name = session.get_inputs()[0].name
+        outputs = session.run(None, {input_name: matrix})
+        arr = numpy.asarray(outputs[0])
+        labels = list(loaded.calibration.get("labels") or [])
+        if arr.ndim == 1:
+            arr = arr.reshape(1, -1)
+        if not labels:
+            labels = [str(i) for i in range(arr.shape[1])]
+        if len(labels) != arr.shape[1]:
+            raise TranspositionError("model.onnx output width does not match calibration labels")
+        return [{label: float(v) for label, v in zip(labels, row)} for row in arr.tolist()]
+
 
 class RuntimeRegistry:
     """selects a runtime adapter from consumer policy, artifact_type, and availability."""
@@ -652,6 +686,38 @@ class BundleScorer:
             runtime_used=self.adapter.runtime_name,
             label=label,
         )
+
+    def score_batch(
+        self,
+        rows: Sequence[Sequence[float] | Mapping[str, Any]],
+        *,
+        operating_profile: str = "balanced",
+        label: str | None = None,
+    ) -> list[CanonicalDecision]:
+        """score a batch of rows, using native batched ONNX execution when available."""
+        if not rows:
+            return []
+        schema = self.loaded.manifest.feature_schema
+        prepared = [
+            _features(extract_schema_features(row, schema) if schema is not None else row)
+            for row in rows
+        ]
+        batch_fn = getattr(self.adapter, "logits_batch", None)
+        if callable(batch_fn):
+            logits_list = batch_fn(self.loaded, prepared)
+        else:
+            logits_list = [self.adapter.logits(self.loaded, vec) for vec in prepared]
+        return [
+            decide_from_logits(
+                logits,
+                self.loaded.calibration,
+                operating_profile,
+                artifact_digest=self.loaded.artifact_digest,
+                runtime_used=self.adapter.runtime_name,
+                label=label,
+            )
+            for logits in logits_list
+        ]
 
 
 # ---------------------------------------------------------------- parity gate
