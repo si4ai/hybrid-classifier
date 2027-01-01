@@ -104,6 +104,94 @@ def _list_bundle_files(root: Path) -> tuple[list[str], list[str]]:
     return found, problems
 
 
+# strict bundle file allowlist: only the manifest, detached signature files, and
+# declarative weight/config/tokenizer/vocab/label/calibration files of the safe
+# zero-pickle formats (fused ONNX, SafeTensors + JSON, pure-JSON linear/tree).
+ALLOWED_BUNDLE_FILE_NAMES = frozenset(
+    {
+        MANIFEST_FILENAME,
+        "calibration.json",
+        "head_linear.json",
+        "head.json",
+        "model.json",
+        "tree.json",
+        "model.onnx",
+        "parity_fixtures.jsonl",
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+        "vocab.json",
+        "vocab.txt",
+        "merges.txt",
+        "labels.json",
+        "label_map.json",
+        "LICENSE",
+        "LICENSE.txt",
+        "README.md",
+        "SIGNATURE",
+        "signature.json",
+    }
+)
+ALLOWED_BUNDLE_FILE_SUFFIXES = frozenset({".onnx", ".safetensors", ".json", ".jsonl"})
+BANNED_BUNDLE_FILE_SUFFIXES = frozenset(
+    {
+        ".pkl",
+        ".pickle",
+        ".joblib",
+        ".pt",
+        ".pth",
+        ".ckpt",
+        ".bin",
+        ".npy",
+        ".npz",
+        ".py",
+        ".pyc",
+        ".pyo",
+        ".sh",
+        ".bash",
+        ".bat",
+        ".cmd",
+        ".ps1",
+        ".exe",
+        ".so",
+        ".dll",
+        ".dylib",
+        ".zip",
+        ".tar",
+        ".gz",
+        ".tgz",
+    }
+)
+
+
+def bundle_file_allowlist_problem(rel: str) -> str | None:
+    """return why a bundle-relative file name is outside the strict allowlist, or None."""
+
+    name = rel.rsplit("/", 1)[-1]
+    lowered = name.lower()
+    dot = lowered.rfind(".")
+    suffix = lowered[dot:] if dot > 0 else ""
+    if suffix in BANNED_BUNDLE_FILE_SUFFIXES:
+        return f"banned file type {suffix!r} inside bundle rejected: {rel}"
+    if name in ALLOWED_BUNDLE_FILE_NAMES or suffix in ALLOWED_BUNDLE_FILE_SUFFIXES:
+        return None
+    return f"file not in the bundle file allowlist: {rel}"
+
+
+def _external_data_allowlist_problem(location: str) -> str | None:
+    unified = location.replace("\\", "/")
+    name = unified.rsplit("/", 1)[-1]
+    lowered = name.lower()
+    dot = lowered.rfind(".")
+    suffix = lowered[dot:] if dot > 0 else ""
+    if suffix in BANNED_BUNDLE_FILE_SUFFIXES or not (
+        name in ALLOWED_BUNDLE_FILE_NAMES or suffix in ALLOWED_BUNDLE_FILE_SUFFIXES
+    ):
+        return f"external tensor data file not in the bundle file allowlist: {location!r}"
+    return None
+
+
 def verify_bundle(
     bundle_dir: str | Path,
     keyring: TrustKeyring | str | Path | Mapping[str, Any] | list[Any],
@@ -208,6 +296,12 @@ def verify_bundle(
         checked.append(norm)
     present, problems = _list_bundle_files(root)
     errors.extend(problems)
+    # strict file allowlist: applies to listed and present files alike, so a
+    # manifest cannot legitimize a pickle, script, or native library by listing it
+    for rel in sorted(set(present) | listed | {MANIFEST_FILENAME}):
+        problem = bundle_file_allowlist_problem(rel)
+        if problem is not None:
+            errors.append(problem)
     if reject_unlisted_files:
         for rel in present:
             if rel != MANIFEST_FILENAME and rel not in listed:
@@ -238,6 +332,10 @@ def verify_bundle(
             inspected.append(rel)
             if not result.ok:
                 errors.extend(f"{rel}: {err}" for err in result.errors)
+            for location in result.external_data:
+                problem = _external_data_allowlist_problem(location)
+                if problem is not None:
+                    errors.append(f"{rel}: {problem}")
     if errors:
         return _fail(
             "contents",
