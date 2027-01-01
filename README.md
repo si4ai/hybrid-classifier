@@ -12,7 +12,7 @@ Commands default to Markdown. Pass `--json` when a script parses stdout. Usage, 
 | --- | --- |
 | `hc train`, `hc search`, `hc loop`, `hc collate`, `hc eval` | train, search, loop, collate, and evaluate |
 | `hc predict`, `hc classify`, `hc serve` | score locally; gray items escalate to the judge unless `--no-judge` |
-| `hc export --output DIR [--target cpu\|gpu\|both] [--format auto\|linear\|onnx]` | write a standalone bundle directory, not a pip wheel |
+| `hc export --output DIR [--target cpu\|gpu\|both] [--format auto\|linear\|onnx\|md\|json] [--json\|--md]` | write a standalone bundle directory, not a pip wheel |
 | `hc bundle verify\|score\|gate` | verify and score a bundle |
 | `hc-artifactd` / `hc bundle serve` | loopback HTTP daemon |
 | `hc-runtime` | standalone runner package (`runtime_pkg/`), no `hybrid-classifier` dependency |
@@ -20,7 +20,7 @@ Commands default to Markdown. Pass `--json` when a script parses stdout. Usage, 
 
 Export contract flags: `--feature-schema`, `--text-preprocess`, `--min-runner-version`, `--cycle-id`, `--model-backend`, `--target-perf-range`, `--signing-key`, `--key-id`. Signing needs the `signing` extra (`cryptography`).
 
-Bundle files: `manifest.json` (SHA-256 of every file, optional Ed25519 signature, advisory `stat_block` with `cycle_id`, `model_backend`, `operating_profile`, `target_perf_range`), `calibration.json`, `parity_fixtures.jsonl`, and either `head_linear.json` (zero-dep CPU, `blas_linear`) or `model.onnx` (portable CPU via `onnxruntime`, or GPU batch via `onnxruntime-gpu`). No pickle, joblib, or unsafe `torch.load`.
+Bundle files: `manifest.json` (SHA-256 of every file, optional Ed25519 signature, advisory `stat_block` with `cycle_id`, `model_backend`, `operating_profile`, `target_perf_range`), `calibration.json`, `parity_fixtures.jsonl`, and either `head_linear.json` (zero-dep CPU, `blas_linear`) or `model.onnx` (portable CPU via `onnxruntime`, or GPU batch via `onnxruntime-gpu`). No pickle, joblib, or unsafe `torch.load`. Verification rejects any listed or present file outside the declarative allowlist (manifest, signature, JSON/JSONL, ONNX, SafeTensors) and rejects custom ONNX domains, unknown ONNX operators, and external tensor data outside that allowlist or outside the bundle.
 
 Runtime matrix: `zero_dep_cpu` = `head_linear.json` + `blas_linear`; `portable_cpu` = `model.onnx` + `onnxruntime`; `gpu_batch` = `model.onnx` + `onnxruntime-gpu` or native PyTorch. `--format auto` picks linear for CPU and ONNX for GPU or both.
 

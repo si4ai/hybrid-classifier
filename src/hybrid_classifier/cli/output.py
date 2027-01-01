@@ -16,6 +16,8 @@ from typing import Any, Mapping, Sequence, TextIO
 MD = "md"
 JSON = "json"
 FORMAT_CHOICES = ("md", "markdown", "json")
+# hc export --format selects the bundle model format, not the stdout format.
+BUNDLE_FORMAT_CHOICES = ("auto", "linear", "onnx")
 
 _FORMAT_HELP = (
     "stdout format: md (compact markdown) or json (compact one-line JSON, same keys). "
@@ -95,10 +97,13 @@ def explicit_formats(argv: Sequence[str]) -> list[str]:
         elif tok == "--json":
             found.append(JSON)
         elif tok == "--format" and idx + 1 < len(tokens):
-            found.append(normalize_format(tokens[idx + 1]))
+            if tokens[idx + 1] not in BUNDLE_FORMAT_CHOICES:
+                found.append(normalize_format(tokens[idx + 1]))
             idx += 1
         elif tok.startswith("--format="):
-            found.append(normalize_format(tok.split("=", 1)[1]))
+            value = tok.split("=", 1)[1]
+            if value not in BUNDLE_FORMAT_CHOICES:
+                found.append(normalize_format(value))
         idx += 1
     return found
 

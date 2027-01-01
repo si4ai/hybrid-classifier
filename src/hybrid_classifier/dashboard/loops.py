@@ -988,6 +988,12 @@ def _bundle_runtime_format(
             out["model_file"] = "head_linear.json"
         elif artifact_type == "onnx_classifier":
             out["model_file"] = "model.onnx"
+    model_file = out.get("model_file")
+    if model_file in ("head.json", "head_linear.json"):
+        out.setdefault("runtime", "blas_linear")
+        out.setdefault("target", "cpu")
+    elif model_file == "model.onnx":
+        out.setdefault("runtime", "onnxruntime-gpu" if out.get("target") == "gpu" else "onnxruntime-cpu")
     return out or None
 
 
@@ -1045,6 +1051,8 @@ def build_operational_stat_block(
             if p.get("profile") == dprof:
                 gray_fallback = p.get("gray_fallback")
                 band = p.get("default_band") if isinstance(p.get("default_band"), dict) else None
+                if band is None and (p.get("low") is not None or p.get("high") is not None):
+                    band = {"low": p.get("low"), "high": p.get("high")}
                 perf: dict[str, Any] = {}
                 if band:
                     if band.get("low") is not None:
