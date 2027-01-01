@@ -2,6 +2,8 @@
 
 General-purpose, open-source (Apache-2.0) pre-LLM hybrid classifier engine.
 
+Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues
+
 > **New to `hybrid-classifier`?** Follow the hands-on [Build Your Own Classifier Guide](docs/build-your-own-classifier.md) (end-to-end TOML, all 8 task JSONL schemas, `hc train`/`search`/`loop`/`collate`, and `hc serve` shadow mode).
 
 It runs a fast local classifier for high-confidence items and escalates only uncertain
@@ -758,4 +760,19 @@ hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --por
   Optional `--webhook-url` dispatches non-blocking HMAC-SHA256 signed events over a bounded
   queue with raw input redacted by default.
 
-Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues
+## Classifiers
+
+`hybrid-classifier` provides the training, calibration, signed bundle export, and inference runtime used across the si4ai ecosystem:
+
+| repo | classifier | mode | where it runs |
+|---|---|---|---|
+| `repo-context-optimizer` | `rco_concepts` | shadow / live bundle | local CLI & context selection |
+| `the-mill` | `mill_topics` | shadow | cloud-office event routing |
+| `agent-efficiency-dashboard` | `aed_proxy_vs_outcome`, `aed_task_complexity` | shadow | efficiency evaluation pipeline |
+| `hybrid-classifier` | `telemetry_triage` (additive shadow hook) | shadow (`shadow_only=true`, fail-open) | `hc telemetry eval` alongside 100% deterministic hard alerts |
+
+### Deterministic telemetry evaluation and OS service wrappers
+
+- `hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1` evaluates scored-request JSONL with 100% deterministic hard alerts (`routing_drift`, `error_spike`, `latency_spike`, `schema_mismatch`, `corrupt_input`, `empty_input`). Optional `--shadow-bundle` runs an additive fail-open shadow classifier that never overrides deterministic alerts.
+- `hc bundle service-template --platform systemd|launchd|windows --bundle PATH --keyring PATH` generates least-privilege OS service definitions for `hc-artifactd` with loopback binding and no embedded plaintext secrets.
+- See [docs/telemetry-and-services.md](docs/telemetry-and-services.md) for schema, thresholds, and installation details.

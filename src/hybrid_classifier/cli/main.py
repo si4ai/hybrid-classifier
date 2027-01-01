@@ -1400,6 +1400,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_bundle_subcommands(sub)
 
+    from hybrid_classifier.telemetry.cli import register_telemetry_subcommands
+
+    register_telemetry_subcommands(sub)
+
     p_mcp = sub.add_parser(
         "mcp",
         help="Run the MCP stdio server (JSON-RPC 2.0) exposing hc tools to agents.",

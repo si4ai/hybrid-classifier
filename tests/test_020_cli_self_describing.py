@@ -39,6 +39,9 @@ COMMANDS = [
     ["bundle", "score"],
     ["bundle", "gate"],
     ["bundle", "serve"],
+    ["bundle", "service-template"],
+    ["telemetry"],
+    ["telemetry", "eval"],
     ["mcp"],
 ]
 

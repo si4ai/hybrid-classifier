@@ -177,3 +177,7 @@ failed delivery (`http_error`, `timeout`, `connection_error`, or `delivery_error
 follows `--webhook-redact-input`: raw input is omitted unless `--no-webhook-redact-input` is set.
 parent directories are created, and a write failure is counted in `dead_letter_errors` without
 blocking `POST /score`.
+
+## telemetry evaluation and OS service wrappers
+
+See [docs/telemetry-and-services.md](telemetry-and-services.md) for deterministic scored-request telemetry evaluation (`hc telemetry eval`), additive shadow-mode telemetry triage, and cross-platform service wrappers (`hc bundle service-template` for systemd, launchd, and Windows).
