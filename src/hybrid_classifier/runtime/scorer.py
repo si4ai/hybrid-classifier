@@ -410,7 +410,7 @@ class SinglePassScorer:
                     escalations=escalations,
                 )
             )
-        # shadow-only hc_judge_router observation (opt-in via HC_META_SHADOW_LOG);
+        # shadow-only hc_judge_router observation (on by default; HC_META_SHADOW_LOG=off opts out);
         # read-only, never raises, and never changes the returned predictions.
         try:
             from hybrid_classifier.meta.shadow import observe_judge_routing, shadow_enabled

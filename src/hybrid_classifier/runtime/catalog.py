@@ -776,7 +776,7 @@ class ClassifierCatalog:
         handle = self.load(name)
         req = tuple(profiles) if profiles is not None else handle.config.active_profiles
         preds = self.predict(name, items, profiles=req, allow_judge=False)
-        # shadow-only hc_label_noise_triage observation (opt-in via HC_META_SHADOW_LOG);
+        # shadow-only hc_label_noise_triage observation (on by default; HC_META_SHADOW_LOG=off opts out);
         # read-only, never raises, and never changes the returned metrics.
         try:
             from hybrid_classifier.meta.shadow import observe_label_triage_eval, shadow_enabled
