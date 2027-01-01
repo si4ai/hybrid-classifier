@@ -220,6 +220,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
             eps=args.eps,
             fixture_inputs=fixture_inputs,
             onnx_model=args.onnx_model,
+            export_format=getattr(args, "export_format", "auto"),
             operating_profile=args.operating_profile,
             feature_schema=feature_schema,
             text_preprocess=text_preprocess,
@@ -403,7 +404,8 @@ def register_bundle_subcommands(sub: Any) -> None:
     p_exp.add_argument("--key-id", default=None, help="key id recorded in the signature; must match the pinned trust anchor.")
     p_exp.add_argument("--eps", type=float, default=1e-5, help="parity tolerance for --target both (default 1e-5).")
     p_exp.add_argument("--fixtures", default=None, help='optional JSONL of fixture inputs ({"features": [...], "operating_profile": "balanced"}); default deterministic inputs.')
-    p_exp.add_argument("--onnx-model", default=None, help="optional model.onnx taking a float feature vector, copied into the bundle.")
+    p_exp.add_argument("--format", dest="export_format", choices=["auto", "linear", "onnx"], default="auto", help="bundle model format: auto (linear for cpu, onnx for gpu/both), linear (zero-dep CPU only), or onnx (auto-exported model.onnx for portable CPU or GPU batch).")
+    p_exp.add_argument("--onnx-model", default=None, help="optional pre-built model.onnx taking a float feature vector, copied into the bundle (otherwise auto-exported when --format onnx or --target gpu|both).")
     p_exp.add_argument("--operating-profile", default="balanced", help="operating profile recorded in stat_block (default balanced).")
     p_exp.add_argument("--feature-schema", default=None, help="frozen ordered feature_schema[] as a JSON array or @path/to/schema.json.")
     p_exp.add_argument("--text-preprocess", default=None, help="frozen text_preprocess contract as a JSON object or @path/to/preprocess.json.")

@@ -465,7 +465,11 @@ signed with ed25519 (`pip install 'hybrid-classifier[signing]'`). `hc export` ac
 `--feature-schema`, `--text-preprocess`, `--min-runner-version`, `--cycle-id`,
 `--model-backend`, and `--target-perf-range`, and records `cycle_id`, `model_backend`,
 `operating_profile`, and `target_perf_range` in `manifest.json` `stat_block` (and in
-artifact manifests, operational stat blocks, and shadow JSONL records). `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
+artifact manifests, operational stat blocks, and shadow JSONL records). Three runtime x format
+combos are supported (`--target cpu --format linear` for zero-dep CPU `blas_linear`,
+`--target cpu --format onnx` for portable CPU auto-exported `model.onnx` + `onnxruntime-cpu`,
+and `--target gpu|both --format onnx` for GPU batch `model.onnx` + `onnxruntime-gpu`);
+unsupported combos fail closed. `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
 signed manifest against pinned public keys before loading anything, then check parity or score
 feature rows on a runtime chosen by consumer policy (`--require-provider cpu` by default).
 Score output is formatted as `json`, `md`, or `jsonl` and exits 0 for accept, 1 for reject,
