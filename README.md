@@ -469,7 +469,7 @@ artifact manifests, operational stat blocks, and shadow JSONL records). Three ru
 combos are supported (`--target cpu --format linear` for zero-dep CPU `blas_linear`,
 `--target cpu --format onnx` for portable CPU auto-exported `model.onnx` + `onnxruntime-cpu`,
 and `--target gpu|both --format onnx` for GPU batch `model.onnx` + `onnxruntime-gpu`);
-unsupported combos fail closed. `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
+unsupported combos fail closed. For zero-training deployments, see the standalone `hc-runtime` / `hc-artifactd` package (`runtime_pkg/`), portable `tools/hc_gate.sh`, and slim offline-pubkey container (`Dockerfile --target artifactd`) in [docs/standalone-runtime-packaging.md](docs/standalone-runtime-packaging.md). `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
 signed manifest against pinned public keys before loading anything, then check parity or score
 feature rows on a runtime chosen by consumer policy (`--require-provider cpu` by default).
 Score output is formatted as `json`, `md`, or `jsonl` and exits 0 for accept, 1 for reject,

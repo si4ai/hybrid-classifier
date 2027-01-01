@@ -186,3 +186,7 @@ blocking `POST /score`.
 ## telemetry evaluation and OS service wrappers
 
 See [docs/telemetry-and-services.md](telemetry-and-services.md) for deterministic scored-request telemetry evaluation (`hc telemetry eval`), additive shadow-mode telemetry triage, and cross-platform service wrappers (`hc bundle service-template` for systemd, launchd, and Windows).
+
+## Standalone runtime packaging (`hc-runtime`)
+
+See [docs/standalone-runtime-packaging.md](standalone-runtime-packaging.md) for the zero-training `hc-runtime` / `hc-artifactd` package layout (`runtime_pkg/`), `tools/hc_gate.sh`, and the slim offline-pubkey `Dockerfile --target artifactd` image.
