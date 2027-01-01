@@ -721,13 +721,33 @@ class ClassifierCatalog:
             ledger_override = self.budget_ledger(name, window_id="cycle:default")
         from hybrid_classifier.tasks import strategy_for
 
-        return strategy_for(handle.config.task).predict(
-            handle,
+        def _score(residual):
+            return strategy_for(handle.config.task).predict(
+                handle,
+                residual,
+                profiles=req_profiles,
+                allow_judge=allow_judge,
+                judge_all_labels=judge_all_labels,
+                ledger=ledger_override,
+            )
+
+        precheck = handle.config.precheck
+        if not precheck.enabled:
+            return _score(items)
+        from hybrid_classifier.precheck.engine import apply_precheck
+
+        version = getattr(handle, "artifact_version", "unversioned")
+        profiles = getattr(handle, "profiles", None) or handle.config.profiles
+        return apply_precheck(
+            precheck,
             items,
-            profiles=req_profiles,
-            allow_judge=allow_judge,
-            judge_all_labels=judge_all_labels,
-            ledger=ledger_override,
+            classifier=name,
+            labels=handle.config.labels,
+            profiles=profiles,
+            requested=tuple(req_profiles or (handle.config.default_profile,)),
+            artifact_version=version,
+            score_residual=_score,
+            task=handle.config.task,
         )
 
     def evaluate(
@@ -755,7 +775,7 @@ class ClassifierCatalog:
     ) -> dict[str, EvalMetrics]:
         handle = self.load(name)
         req = tuple(profiles) if profiles is not None else handle.config.active_profiles
-        preds = handle.predict(items, profiles=req, allow_judge=False)
+        preds = self.predict(name, items, profiles=req, allow_judge=False)
         # shadow-only hc_label_noise_triage observation (opt-in via HC_META_SHADOW_LOG);
         # read-only, never raises, and never changes the returned metrics.
         try:

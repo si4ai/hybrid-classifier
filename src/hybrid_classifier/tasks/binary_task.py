@@ -391,7 +391,7 @@ class BinaryTask(TaskStrategy):
         positive_score = float(
             getattr(pred, "positive_score", scores.get(positive, 0.0))
         )
-        return {
+        payload = {
             "task": BINARY_TASK,
             "classifier": pred.classifier,
             "item_id": pred.item_id,
@@ -410,6 +410,10 @@ class BinaryTask(TaskStrategy):
                 for pname, pdec in pred.by_profile.items()
             },
         }
+        precheck = getattr(pred, "precheck", None)
+        if precheck is not None:
+            payload["precheck"] = precheck
+        return payload
 
     def prediction_from_wire(self, payload: dict[str, Any]) -> Any:
         # rebuild the binary prediction so the daemon CLI path keeps task,

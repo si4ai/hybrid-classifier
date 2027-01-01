@@ -360,6 +360,9 @@ preds: Sequence[Any]) -> list[dict[str, object]]:
                 },
             }
         )
+        precheck = getattr(p, "precheck", None)
+        if precheck is not None:
+            out[-1]["precheck"] = precheck
     return out
 
 
@@ -919,6 +922,21 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     items, gold = _load_jsonl_items(args.input)
     metrics = catalog.evaluate(args.classifier, items, gold, profiles=profiles)
     payload: dict[str, Any] = {pname: asdict(m) for pname, m in metrics.items()}
+    spec = cfg.classifiers[args.classifier]
+    active = profiles or tuple(spec.active_profiles) or (spec.default_profile,)
+    if spec.precheck.enabled:
+        from hybrid_classifier.precheck.engine import (
+            combined_precheck_metrics,
+            summarize_precheck,
+        )
+
+        shadow_preds = catalog.predict(
+            args.classifier, items, profiles=active, allow_judge=False
+        )
+        summary = summarize_precheck(shadow_preds)
+        if summary is not None:
+            payload["precheck"] = summary
+            payload["combined"] = combined_precheck_metrics(shadow_preds, gold, active)
     top_misses = int(getattr(args, "top_misses", 0) or 0)
     slice_by = getattr(args, "slice_by", None)
     preds = None

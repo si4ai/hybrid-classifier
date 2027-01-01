@@ -13,6 +13,7 @@ paths = [
   "src/hybrid_classifier/config/**", "src/hybrid_classifier/daemon/**", "src/hybrid_classifier/dashboard/**",
   "src/hybrid_classifier/encoders/**", "src/hybrid_classifier/estimators/**",
   "src/hybrid_classifier/features/**", "src/hybrid_classifier/governor/**", "src/hybrid_classifier/heads/**",
+  "src/hybrid_classifier/precheck/**",
   "src/hybrid_classifier/judge/**", "src/hybrid_classifier/judges/**", "src/hybrid_classifier/loop/**",
   "src/hybrid_classifier/mcp/**", "src/hybrid_classifier/meta/**", "src/hybrid_classifier/miners/**",
   "src/hybrid_classifier/models/**", "src/hybrid_classifier/monitor/**", "src/hybrid_classifier/runtime/**",
@@ -143,6 +144,7 @@ fallback_job = "pytest"
 "src/hybrid_classifier/estimators/**" = [
   "tests/test_024_meta_shadow.py", "tests/test_estimator_mode.py", "tests/test_task_registry_and_gray.py",
 ]
+"src/hybrid_classifier/precheck/**" = ["tests/test_card_1704_precheck.py", "tests/test_config.py", "tests/test_cli.py"]
 "src/hybrid_classifier/features/**" = [
   "tests/test_020_omen_dogfood_fixes.py", "tests/test_feature_adapters.py", "tests/test_signal_packs.py",
 ]
