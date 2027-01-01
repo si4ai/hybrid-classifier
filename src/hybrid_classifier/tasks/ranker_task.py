@@ -22,10 +22,12 @@ Precision-vs-recall tradeoff across the three presets:
 
 from __future__ import annotations
 
+from hybrid_classifier.loop.manifests import ShardManifestEmitter
+
 from dataclasses import asdict, dataclass, field, replace
 import math
 import threading
-from typing import Any, Sequence
+from typing import Any, Sequence, ClassVar
 
 from hybrid_classifier.calibration.bands import compute_oof_scores
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
@@ -676,7 +678,8 @@ class RankerHandle:
 
 
 @dataclass
-class RankerLoopResult:
+class RankerLoopResult(ShardManifestEmitter):
+    producer_loop: ClassVar[str] = "ranker"
     run_id: str
     classifier: str
     task: str
@@ -764,7 +767,9 @@ class RankerLoop:
         payload["model"] = model
         return payload
 
-    def run(self, rows: Sequence[Any], heldout: Sequence[Any] | None = None) -> RankerLoopResult:
+    def run(
+        self, rows: Sequence[Any], heldout: Sequence[Any] | None = None, *, promote: bool = True
+    ) -> RankerLoopResult:
         import uuid
 
         run_id = uuid.uuid4().hex[:12]
@@ -786,18 +791,18 @@ class RankerLoop:
             )
 
         if incumbent_eval is None:
-            promote = True
+            gate_ok = True
             reason = "no incumbent"
         else:
             limit = incumbent_eval["top1_accuracy"] - self.top1_tolerance
-            promote = candidate_eval["top1_accuracy"] >= limit
+            gate_ok = candidate_eval["top1_accuracy"] >= limit
             reason = (
                 "held-out top-1 accuracy not worse than incumbent"
-                if promote
+                if gate_ok
                 else "held-out top-1 accuracy regressed beyond tolerance"
             )
         gate = {
-            "promote": promote,
+            "promote": gate_ok,
             "reason": reason,
             "metric": "top1_accuracy",
             "top1_tolerance": self.top1_tolerance,
@@ -821,14 +826,16 @@ class RankerLoop:
                 "gate": gate,
             },
         )
-        if promote:
+        if gate_ok and promote:
             promotions.promote(version, baseline_version=baseline)
+        if not promote and gate_ok:
+            gate["promotion_skipped"] = "inner shard in wave"
         self.catalog.reload(self.name)
         return RankerLoopResult(
             run_id=run_id,
             classifier=self.name,
             task="ranker",
-            decision="promote" if promote else "reject",
+            decision=("promote" if gate_ok else "reject") if promote else ("shadow" if gate_ok else "reject"),
             candidate_version=version,
             incumbent_version=baseline,
             current_version=store.current_version(),
@@ -854,6 +861,28 @@ class RankerLoop:
         target = promotions.rollback(target_version)
         self.catalog.reload(self.name)
         return target
+
+    def lineage(self, result: Any, *, wave_id: str, parent_run_id: str | None = None) -> Any:
+        """lineage envelope for a result produced by this loop."""
+
+        return result.lineage(
+            wave_id=wave_id, producer_loop="ranker", parent_run_id=parent_run_id
+        )
+
+    def to_shard_manifest(
+        self,
+        result: Any,
+        *,
+        wave_id: str,
+        shard_id: str = "shard-000",
+        **kwargs: Any,
+    ) -> Any:
+        """shard manifest for a result produced by this loop; never promotes."""
+
+        kwargs.setdefault("task_type", "ranker")
+        return result.to_shard_manifest(
+            wave_id=wave_id, shard_id=shard_id, producer_loop="ranker", **kwargs
+        )
 
 
 class RankerTask(TaskStrategy):

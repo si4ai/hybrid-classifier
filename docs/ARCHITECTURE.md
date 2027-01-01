@@ -908,9 +908,11 @@ section 8 are not implemented yet.
 
 ### 15.3 CI
 
-`.github/workflows/ci.yml`: `pytest` (Python 3.10-3.13), `package` (build, `twine check`,
-wheel install and CLI smoke test), `hygiene` (ASCII-only, home paths, personal emails, junk
-and committed build output), and `ci_gate` (green only if every needed job succeeded), ready
-to be a required check in branch rulesets.
+`.github/workflows/ci.yml` calls the shared `si4ai/.github` `ci-core.yml`, which runs
+`pytest` (Python 3.10, plus 3.11 and 3.13 for dependency changes and releases), `pack` (build
+and package checks) and `hygiene` (ASCII-only, home paths, personal emails, junk and committed
+build output). The caller also runs `protocol_conformance`, then `ci_gate` (green only if every
+planned job succeeded). Pull request text is checked by the separate
+`.github/workflows/pr_text.yml`.
 
 Docker images and the MCP server are implemented in 0.2.0 (sections 10 and 11).

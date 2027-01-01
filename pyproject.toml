@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hybrid-classifier"
-version = "0.2.4"
+version = "0.3.0"
 description = "General-purpose pre-LLM hybrid classifier engine with multi-classifier and concurrent precision/recall/balanced profile support"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -38,6 +38,7 @@ dev = ["pytest>=8.0", "pytest-xdist>=3.5"]
 [project.scripts]
 hc = "hybrid_classifier.cli.main:main"
 hybrid-classifier = "hybrid_classifier.cli.main:main"
+hc-artifactd = "hybrid_classifier.bundles.daemon:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -47,4 +48,5 @@ hybrid_classifier = ["models/**/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-q"

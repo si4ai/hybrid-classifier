@@ -1,0 +1,325 @@
+# test-selection map read by si4ai/.github tools/gate_plan.py.
+# [[rule]] selects jobs; [path_map] selects tests; [job_inputs] defines the
+# files hashed for each job's reusable pass.
+# selection favors recall: a ci job that skips an applicable test can merge a
+# regression, while an extra test costs only runner time. no numeric threshold
+# is used. unknown paths and unmapped code run the full suite.
+
+# source changes run linux tests, packaging, and python analysis.
+[[rule]]
+paths = [
+  "src/hybrid_classifier/actions/**", "src/hybrid_classifier/augmentation/**",
+  "src/hybrid_classifier/bundles/**", "src/hybrid_classifier/calibration/**", "src/hybrid_classifier/cli/**",
+  "src/hybrid_classifier/config/**", "src/hybrid_classifier/daemon/**", "src/hybrid_classifier/dashboard/**",
+  "src/hybrid_classifier/encoders/**", "src/hybrid_classifier/estimators/**",
+  "src/hybrid_classifier/features/**", "src/hybrid_classifier/governor/**", "src/hybrid_classifier/heads/**",
+  "src/hybrid_classifier/precheck/**",
+  "src/hybrid_classifier/judge/**", "src/hybrid_classifier/judges/**", "src/hybrid_classifier/loop/**",
+  "src/hybrid_classifier/mcp/**", "src/hybrid_classifier/meta/**", "src/hybrid_classifier/miners/**",
+  "src/hybrid_classifier/models/**", "src/hybrid_classifier/monitor/**", "src/hybrid_classifier/runtime/**",
+  "src/hybrid_classifier/search/**", "src/hybrid_classifier/tasks/**", "src/hybrid_classifier/telemetry/**",
+  "src/hybrid_classifier/*.py", "src/**",
+]
+jobs = ["pytest", "pytest_py311", "pytest_py313", "pack", "codeql_python"]
+
+# packaging and project metadata.
+[[rule]]
+paths = [
+  "pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "examples/**", "Dockerfile", ".dockerignore",
+  "setup.py", "setup.cfg",
+]
+jobs = ["pack"]
+
+# test configuration and project metadata.
+[[rule]]
+paths = [
+  "pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini", "conftest.py", "tests/**", "ci/**",
+  "tools/**", ".gitattributes",
+]
+jobs = ["pytest", "pytest_py311", "pytest_py313"]
+
+# os-boundary files select direct windows tests; macos stays in the off-peak pytest-os workflow.
+# the shared os workflow intersects each change with rco tests --os windows.
+[[rule]]
+paths = [
+  "src/hybrid_classifier/governor/**", "src/hybrid_classifier/bundles/**", "src/hybrid_classifier/runtime/**",
+  "src/hybrid_classifier/daemon/**", "src/hybrid_classifier/judges/cli_stdio.py",
+  "src/hybrid_classifier/judges/file_queue.py", "src/hybrid_classifier/loop/governor.py",
+  "src/hybrid_classifier/loop/tracks.py", "src/hybrid_classifier/monitor/**",
+  "src/hybrid_classifier/telemetry/bundles.py", "pyproject.toml", ".gitattributes", "ci/**",
+  ".github/workflows/ci.yml", ".github/workflows/pytest-os.yml", "tests/dashboard/test_020_dashboard_ui.py",
+  "tests/runtime/test_020_omen_dogfood_fixes.py", "tests/runtime/test_budget_ledger.py",
+  "tests/bundles/test_bundle_security_and_manifest.py", "tests/runtime/test_concurrency_stress.py", "tests/daemon/test_daemon.py",
+  "tests/governor/test_host_governor.py", "tests/loop/test_loop_3layer_concurrency.py", "tests/loop/test_promotion_protocol.py",
+  "tests/loop/test_empty_text_dedup_leak.py", "tests/governor/**", "tests/bundles/**", "tests/runtime/**",
+  "tests/daemon/**",
+]
+jobs = ["pytest_windows"]
+
+# spin and protocol conformance.
+[[rule]]
+paths = [
+  "verify/spin/**", "docs/protocol/**", "src/hybrid_classifier/loop/**",
+  "src/hybrid_classifier/search/protocol*", "tests/loop/test_loop_3layer_concurrency.py",
+  "src/hybrid_classifier/runtime/budget*", "src/hybrid_classifier/loop/promote*",
+  "src/hybrid_classifier/runtime/locks*", "src/hybrid_classifier/runtime/artifacts*",
+  "src/hybrid_classifier/daemon/**", "src/hybrid_classifier/judges/**", "src/hybrid_classifier/governor/**",
+  "tests/support/trace_validator.py", "tests/runtime/test_budget_ledger.py", "tests/loop/test_promotion_protocol.py",
+  "tests/runtime/test_concurrency_stress.py", "tests/judges/test_judges.py", "tests/runtime/test_artifacts.py",
+  "tests/daemon/test_daemon.py", ".github/workflows/ci.yml", "ci/**",
+]
+jobs = ["protocol_conformance"]
+
+# code files shared by every subsystem run the full suite.
+[code_buckets]
+paths = ["src/**", "pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini", "conftest.py", "tests/support/**", "tests/**/conftest.py", "ci/**", "tools/**", ".gitattributes"]
+fallback_job = "pytest"
+
+# declarations for each changed path. an unmapped code path falls back to the full suite.
+[path_map]
+"src/hybrid_classifier/actions/**" = ["tests/mcp/test_022_derivatives_mcp_webhooks.py", "tests/actions/test_actions.py"]
+"src/hybrid_classifier/augmentation/**" = [
+  "tests/calibration/test_021_dogfood_fixes.py", "tests/augmentation/test_hard_negatives.py",
+]
+"src/hybrid_classifier/bundles/**" = [
+  "tests/runtime/test_artifacts.py", "tests/bundles/test_bundle_security_and_manifest.py",
+  "tests/bundles/test_bundles_and_collate.py",
+]
+"src/hybrid_classifier/calibration/**" = [
+  "tests/calibration/test_020_dogfood_fixes.py", "tests/calibration/test_023_slice_by_and_source_thresholds.py",
+  "tests/heads/test_heads_and_calibration.py", "tests/loop/test_loop_fixes_013.py",
+  "tests/tasks/test_task_registry_and_gray.py", "tests/calibration/test_val_calibration_complementarity.py",
+]
+"src/hybrid_classifier/cli/**" = [
+  "tests/cli/test_014_polish.py", "tests/loop/test_014_remeasure_fixes.py", "tests/cli/test_015_remeasure_fixes.py",
+  "tests/cli/test_016_cli_errors.py", "tests/telemetry/test_016_nits.py", "tests/telemetry/test_016_remeasure_nits.py",
+  "tests/cli/test_020_cli_self_describing.py", "tests/dashboard/test_020_dashboard.py",
+  "tests/dashboard/test_020_dashboard_endpoints.py", "tests/calibration/test_020_dogfood_fixes.py",
+  "tests/mcp/test_020_mcp_and_docker.py", "tests/runtime/test_020_omen_dogfood_fixes.py",
+  "tests/cli/test_020_remeasure_error_nits.py", "tests/calibration/test_021_dogfood_fixes.py",
+  "tests/cli/test_021_unfitted_cli.py", "tests/mcp/test_022_derivatives_mcp_webhooks.py",
+  "tests/search/test_022_search_persist_and_cal_fixes.py", "tests/cli/test_023_cli_unknown_objective_and_slice.py",
+  "tests/dashboard/test_023_dashboard_token_and_loop_api.py", "tests/calibration/test_023_slice_by_and_source_thresholds.py",
+  "tests/loop/test_023_wave_verify_atomic_ledger.py", "tests/meta/test_024_meta_shadow.py",
+  "tests/encoders/test_024_onnx_encoder.py", "tests/cli/test_cli.py", "tests/cli/test_cli_output_format.py",
+  "tests/daemon/test_daemon.py", "tests/loop/test_empty_text_dedup_leak.py", "tests/estimators/test_estimator_mode.py",
+  "tests/augmentation/test_hard_negatives.py", "tests/runtime/test_legacy_010_compat.py", "tests/loop/test_loop.py",
+  "tests/miners/test_miners.py", "tests/tasks/test_task_binary.py", "tests/tasks/test_task_cascade.py",
+  "tests/tasks/test_task_pairwise.py", "tests/tasks/test_task_ranker.py", "tests/calibration/test_val_calibration_complementarity.py",
+]
+"src/hybrid_classifier/config/**" = [
+  "tests/cli/test_014_polish.py", "tests/loop/test_014_remeasure_fixes.py", "tests/cli/test_015_remeasure_fixes.py",
+  "tests/dashboard/test_020_dashboard.py", "tests/dashboard/test_020_dashboard_endpoints.py", "tests/calibration/test_020_dogfood_fixes.py",
+  "tests/runtime/test_020_omen_dogfood_fixes.py", "tests/cli/test_020_remeasure_error_nits.py",
+  "tests/calibration/test_021_dogfood_fixes.py", "tests/search/test_022_search_persist_and_cal_fixes.py",
+  "tests/dashboard/test_023_dashboard_token_and_loop_api.py", "tests/calibration/test_023_slice_by_and_source_thresholds.py",
+  "tests/meta/test_024_meta_shadow.py", "tests/encoders/test_024_onnx_encoder.py", "tests/runtime/test_artifacts.py",
+  "tests/runtime/test_budget_ledger.py", "tests/runtime/test_catalog_and_pool.py", "tests/runtime/test_concurrency_stress.py",
+  "tests/config/test_config.py", "tests/daemon/test_daemon.py", "tests/encoders/test_encoder_finetune.py",
+  "tests/estimators/test_estimator_mode.py", "tests/features/test_feature_adapters.py", "tests/augmentation/test_hard_negatives.py",
+  "tests/heads/test_heads_and_calibration.py", "tests/runtime/test_legacy_010_compat.py", "tests/loop/test_loop.py",
+  "tests/loop/test_loop_fixes_013.py", "tests/miners/test_miners.py", "tests/loop/test_promotion_protocol.py",
+  "tests/search/test_search_runner_and_collate.py", "tests/features/test_signal_packs.py", "tests/tasks/test_task_anomaly.py",
+  "tests/tasks/test_task_binary.py", "tests/tasks/test_task_cascade.py", "tests/tasks/test_task_multiclass.py",
+  "tests/tasks/test_task_pairwise.py", "tests/tasks/test_task_ranker.py", "tests/tasks/test_task_registry_and_gray.py",
+  "tests/calibration/test_val_calibration_complementarity.py",
+]
+"src/hybrid_classifier/daemon/**" = [
+  "tests/loop/test_014_remeasure_fixes.py", "tests/cli/test_015_remeasure_fixes.py", "tests/dashboard/test_020_dashboard.py",
+  "tests/dashboard/test_020_dashboard_endpoints.py", "tests/calibration/test_020_dogfood_fixes.py",
+  "tests/dashboard/test_023_dashboard_token_and_loop_api.py", "tests/runtime/test_concurrency_stress.py",
+  "tests/daemon/test_daemon.py", "tests/estimators/test_estimator_mode.py", "tests/runtime/test_legacy_010_compat.py",
+  "tests/loop/test_promotion_protocol.py", "tests/tasks/test_task_anomaly.py", "tests/tasks/test_task_binary.py",
+  "tests/tasks/test_task_cascade.py", "tests/tasks/test_task_multiclass.py", "tests/tasks/test_task_ranker.py",
+]
+"src/hybrid_classifier/dashboard/**" = [
+  "tests/dashboard/test_020_dashboard.py", "tests/dashboard/test_020_dashboard_endpoints.py", "tests/dashboard/test_020_dashboard_ui.py",
+  "tests/calibration/test_020_dogfood_fixes.py", "tests/dashboard/test_023_dashboard_token_and_loop_api.py",
+  "tests/dashboard/test_024_dashboard_null_fields.py",
+]
+"src/hybrid_classifier/encoders/**" = [
+  "tests/encoders/test_024_onnx_encoder.py", "tests/runtime/test_budget_ledger.py", "tests/encoders/test_encoder_cache.py",
+  "tests/encoders/test_encoder_finetune.py", "tests/heads/test_heads_and_calibration.py", "tests/loop/test_loop_fixes_013.py",
+]
+"src/hybrid_classifier/estimators/**" = [
+  "tests/meta/test_024_meta_shadow.py", "tests/estimators/test_estimator_mode.py", "tests/tasks/test_task_registry_and_gray.py",
+]
+"src/hybrid_classifier/precheck/**" = ["tests/precheck/test_card_1704_precheck.py", "tests/config/test_config.py", "tests/cli/test_cli.py"]
+"src/hybrid_classifier/features/**" = [
+  "tests/runtime/test_020_omen_dogfood_fixes.py", "tests/features/test_feature_adapters.py", "tests/features/test_signal_packs.py",
+]
+"src/hybrid_classifier/governor/**" = [
+  "tests/runtime/test_concurrency_stress.py", "tests/governor/test_host_governor.py", "tests/loop/test_loop.py",
+  "tests/loop/test_loop_3layer_concurrency.py", "tests/loop/test_loop_fixes_013.py",
+]
+"src/hybrid_classifier/heads/**" = [
+  "tests/runtime/test_020_omen_dogfood_fixes.py", "tests/meta/test_024_meta_shadow.py", "tests/runtime/test_artifacts.py",
+  "tests/runtime/test_budget_ledger.py", "tests/runtime/test_concurrency_stress.py", "tests/heads/test_heads_and_calibration.py",
+  "tests/loop/test_loop.py", "tests/loop/test_loop_fixes_013.py", "tests/loop/test_promotion_protocol.py",
+]
+"src/hybrid_classifier/judge/**" = [
+  "tests/runtime/test_budget_ledger.py", "tests/runtime/test_concurrency_stress.py", "tests/judges/test_judges.py",
+]
+"src/hybrid_classifier/judges/**" = [
+  "tests/calibration/test_020_dogfood_fixes.py", "tests/runtime/test_budget_ledger.py", "tests/loop/test_empty_text_dedup_leak.py",
+  "tests/augmentation/test_hard_negatives.py", "tests/judges/test_judges.py", "tests/loop/test_loop_fixes_013.py",
+]
+"src/hybrid_classifier/loop/**" = [
+  "tests/cli/test_014_polish.py", "tests/loop/test_014_remeasure_fixes.py", "tests/runtime/test_020_omen_dogfood_fixes.py",
+  "tests/calibration/test_021_dogfood_fixes.py", "tests/mcp/test_022_derivatives_mcp_webhooks.py",
+  "tests/calibration/test_023_slice_by_and_source_thresholds.py", "tests/loop/test_023_wave_verify_atomic_ledger.py",
+  "tests/meta/test_024_meta_shadow.py", "tests/runtime/test_concurrency_stress.py", "tests/loop/test_empty_text_dedup_leak.py",
+  "tests/encoders/test_encoder_finetune.py", "tests/augmentation/test_hard_negatives.py", "tests/governor/test_host_governor.py",
+  "tests/loop/test_loop.py", "tests/loop/test_loop_3layer_concurrency.py", "tests/loop/test_loop_fixes_013.py",
+  "tests/miners/test_miners.py", "tests/loop/test_promotion_protocol.py", "tests/search/test_search_runner_and_collate.py",
+  "tests/tasks/test_task_multiclass.py", "tests/tasks/test_task_pairwise.py", "tests/tasks/test_task_registry_and_gray.py",
+  "tests/calibration/test_val_calibration_complementarity.py",
+]
+"src/hybrid_classifier/mcp/**" = [
+  "tests/mcp/test_020_mcp_and_docker.py", "tests/mcp/test_022_derivatives_mcp_webhooks.py",
+  "tests/cli/test_cli_output_format.py",
+]
+"src/hybrid_classifier/meta/**" = ["tests/meta/test_024_meta_shadow.py", "tests/runtime/test_artifacts.py"]
+"src/hybrid_classifier/miners/**" = ["tests/calibration/test_020_dogfood_fixes.py", "tests/miners/test_miners.py"]
+"src/hybrid_classifier/models/**" = [
+  "tests/meta/test_024_meta_shadow.py", "tests/heads/test_heads_and_calibration.py", "tests/judges/test_judges.py",
+]
+"src/hybrid_classifier/monitor/**" = [
+  "tests/runtime/test_020_omen_dogfood_fixes.py", "tests/governor/test_host_governor.py",
+  "tests/loop/test_loop_3layer_concurrency.py", "tests/monitor/test_monitor.py",
+]
+"src/hybrid_classifier/runtime/**" = [
+  "tests/cli/test_014_polish.py", "tests/loop/test_014_remeasure_fixes.py", "tests/cli/test_015_remeasure_fixes.py",
+  "tests/dashboard/test_020_dashboard.py", "tests/dashboard/test_020_dashboard_endpoints.py", "tests/calibration/test_020_dogfood_fixes.py",
+  "tests/runtime/test_020_omen_dogfood_fixes.py", "tests/calibration/test_021_dogfood_fixes.py",
+  "tests/search/test_022_search_persist_and_cal_fixes.py", "tests/dashboard/test_023_dashboard_token_and_loop_api.py",
+  "tests/calibration/test_023_slice_by_and_source_thresholds.py", "tests/encoders/test_024_onnx_encoder.py",
+  "tests/runtime/test_artifacts.py", "tests/runtime/test_budget_ledger.py", "tests/runtime/test_catalog_and_pool.py",
+  "tests/runtime/test_concurrency_stress.py", "tests/daemon/test_daemon.py", "tests/encoders/test_encoder_cache.py",
+  "tests/encoders/test_encoder_finetune.py", "tests/estimators/test_estimator_mode.py", "tests/features/test_feature_adapters.py",
+  "tests/runtime/test_legacy_010_compat.py", "tests/loop/test_loop.py", "tests/loop/test_loop_fixes_013.py",
+  "tests/miners/test_miners.py", "tests/loop/test_promotion_protocol.py", "tests/features/test_signal_packs.py",
+  "tests/runtime/test_single_pass_profiles_and_judge.py", "tests/tasks/test_task_anomaly.py", "tests/tasks/test_task_binary.py",
+  "tests/tasks/test_task_cascade.py", "tests/tasks/test_task_multiclass.py", "tests/tasks/test_task_pairwise.py",
+  "tests/tasks/test_task_ranker.py", "tests/tasks/test_task_registry_and_gray.py",
+]
+"src/hybrid_classifier/search/**" = [
+  "tests/cli/test_015_remeasure_fixes.py", "tests/runtime/test_020_omen_dogfood_fixes.py",
+  "tests/calibration/test_021_dogfood_fixes.py", "tests/search/test_022_search_persist_and_cal_fixes.py",
+  "tests/cli/test_023_cli_unknown_objective_and_slice.py", "tests/meta/test_024_meta_shadow.py",
+  "tests/encoders/test_encoder_finetune.py", "tests/loop/test_loop_3layer_concurrency.py",
+  "tests/search/test_search_runner_and_collate.py", "tests/search/test_search_strategies.py",
+  "tests/search/test_search_strategies_and_stats.py", "tests/calibration/test_val_calibration_complementarity.py",
+]
+"src/hybrid_classifier/tasks/**" = [
+  "tests/cli/test_014_polish.py", "tests/tasks/test_task_anomaly.py", "tests/tasks/test_task_binary.py",
+  "tests/tasks/test_task_cascade.py", "tests/tasks/test_task_multiclass.py", "tests/tasks/test_task_pairwise.py",
+  "tests/tasks/test_task_ranker.py", "tests/tasks/test_task_registry_and_gray.py",
+]
+"src/hybrid_classifier/telemetry/**" = [
+  "tests/cli/test_015_remeasure_fixes.py", "tests/telemetry/test_016_nits.py", "tests/telemetry/test_016_remeasure_nits.py",
+  "tests/runtime/test_020_omen_dogfood_fixes.py", "tests/runtime/test_budget_ledger.py", "tests/bundles/test_bundles_and_collate.py",
+  "tests/runtime/test_concurrency_stress.py", "tests/estimators/test_estimator_mode.py", "tests/judges/test_judges.py",
+  "tests/runtime/test_legacy_010_compat.py", "tests/monitor/test_monitor.py", "tests/loop/test_promotion_protocol.py",
+  "tests/search/test_search_runner_and_collate.py", "tests/search/test_search_strategies.py",
+  "tests/calibration/test_val_calibration_complementarity.py",
+]
+"README.md" = ["tests/telemetry/test_016_remeasure_nits.py", "tests/mcp/test_020_mcp_and_docker.py"]
+"docs/protocol/**" = ["tests/loop/test_loop_3layer_concurrency.py"]
+"verify/spin/**" = [
+  "tests/runtime/test_budget_ledger.py", "tests/loop/test_loop_3layer_concurrency.py", "tests/loop/test_promotion_protocol.py",
+]
+"pyproject.toml" = [
+  "tests/mcp/test_020_mcp_and_docker.py", "tests/cli/test_cli_output_format.py", "tests/config/test_config.py",
+]
+"MANIFEST.in" = ["tests/mcp/test_020_mcp_and_docker.py"]
+"Dockerfile" = ["tests/mcp/test_020_mcp_and_docker.py"]
+".dockerignore" = ["tests/mcp/test_020_mcp_and_docker.py"]
+"LICENSE" = ["tests/mcp/test_020_mcp_and_docker.py"]
+"examples/**" = [
+  "tests/cli/test_015_remeasure_fixes.py", "tests/cli/test_020_cli_self_describing.py",
+  "tests/mcp/test_020_mcp_and_docker.py", "tests/cli/test_020_remeasure_error_nits.py",
+  "tests/mcp/test_022_derivatives_mcp_webhooks.py", "tests/meta/test_024_meta_shadow.py",
+  "tests/cli/test_cli_output_format.py", "tests/config/test_config.py", "tests/estimators/test_estimator_mode.py",
+  "tests/runtime/test_legacy_010_compat.py", "tests/search/test_search_runner_and_collate.py",
+  "tests/search/test_search_strategies.py",
+]
+".github/workflows/**" = ["tests/ci/test_ci_workflows.py"]
+".github/actions/**" = ["tests/ci/test_ci_workflows.py"]
+"ci/**" = ["tests/ci/test_ci_workflows.py"]
+
+# per-job input hashes. a job reuses a pass only when all of these files are unchanged.
+[job_inputs]
+pytest = [
+  "src/**", "tests/**", "pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini", "conftest.py",
+  "tools/**", "ci/**", "README.md", "MANIFEST.in", "LICENSE", "Dockerfile", ".dockerignore", "docs/**",
+  "examples/**", "verify/**", ".gitattributes", ".github/workflows/ci.yml", ".github/workflows/**",
+]
+pytest_py311 = [
+  "src/**",
+  "tests/**",
+  "pyproject.toml",
+  "setup.py",
+  "setup.cfg",
+  "pytest.ini",
+  "tox.ini",
+  "conftest.py",
+  "tools/**",
+  "ci/**",
+  "README.md",
+  "MANIFEST.in",
+  "LICENSE",
+  "Dockerfile",
+  ".dockerignore",
+  "docs/**",
+  "examples/**",
+  "verify/**",
+  ".gitattributes",
+  ".github/workflows/ci.yml",
+  ".github/workflows/**",
+]
+pytest_py313 = [
+  "src/**",
+  "tests/**",
+  "pyproject.toml",
+  "setup.py",
+  "setup.cfg",
+  "pytest.ini",
+  "tox.ini",
+  "conftest.py",
+  "tools/**",
+  "ci/**",
+  "README.md",
+  "MANIFEST.in",
+  "LICENSE",
+  "Dockerfile",
+  ".dockerignore",
+  "docs/**",
+  "examples/**",
+  "verify/**",
+  ".gitattributes",
+  ".github/workflows/ci.yml",
+  ".github/workflows/**",
+]
+pytest_windows = [
+  "src/**", "tests/**", "pyproject.toml", "conftest.py", "tools/**", "ci/**", "README.md", "MANIFEST.in",
+  "examples/**", "docs/protocol/**", ".gitattributes", ".github/workflows/ci.yml",
+  ".github/workflows/pytest-os.yml",
+]
+codeql_python = ["src/**", "tests/**", "tools/**", "pyproject.toml", ".github/workflows/ci.yml"]
+codeql_actions = [".github/workflows/**", ".github/actions/**"]
+actionlint = [".github/workflows/**", ".github/actions/**", "ci/**"]
+pack = [
+  "src/**", "pyproject.toml", "MANIFEST.in", "LICENSE", "README.md", "examples/**", "Dockerfile",
+  ".dockerignore", "setup.py", "setup.cfg", "ci/**", ".github/workflows/ci.yml",
+]
+protocol_conformance = [
+  "verify/spin/**", "docs/protocol/**", "src/hybrid_classifier/loop/**",
+  "src/hybrid_classifier/search/protocol*", "tests/loop/test_loop_3layer_concurrency.py",
+  "src/hybrid_classifier/runtime/budget*", "src/hybrid_classifier/loop/promote*",
+  "src/hybrid_classifier/runtime/locks*", "src/hybrid_classifier/runtime/artifacts*",
+  "src/hybrid_classifier/daemon/**", "src/hybrid_classifier/judges/**", "src/hybrid_classifier/governor/**",
+  "tests/support/trace_validator.py", "tests/runtime/test_budget_ledger.py", "tests/loop/test_promotion_protocol.py",
+  "tests/runtime/test_concurrency_stress.py", "tests/judges/test_judges.py", "tests/runtime/test_artifacts.py",
+  "tests/daemon/test_daemon.py", ".github/workflows/ci.yml", "ci/**", "src/**", "tests/support/**", "pyproject.toml",
+]

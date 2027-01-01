@@ -1,238 +1,70 @@
+# Thin CI caller delegating common checks to si4ai/.github ci-core.yml.
+# Replace 5e6ca1e758c6caf598e508f8ccf95707f35ee77c, <DIST_NAME>, <CLI_NAME>, and <PKG_NAME> before committing.
+# Also copy workflow-templates/pr_text.yml for PR title/body hygiene and
+# workflow-templates/pytest-os.yml for daily macOS and linux ARM64 checks.
+# every repo needs all three workflows at the same pinned sha.
+# Drift is checked deterministically by: si4ai ci check-drift
 name: ci
 
 on:
-  push:
-    branches: ["main", "release/**"]
   pull_request:
-    # edited: the pr_text job checks the PR title and body, so a text edit
-    # re-runs ci for the same commit.
-    types: [opened, synchronize, reopened, edited]
-  # main requires ci_gate; the merge queue needs ci on its merge-group commit.
+    types: [opened, synchronize, reopened]
   merge_group:
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      suite:
+        description: "test suite override (auto, all, or job name)"
+        type: string
+        required: false
+        default: auto
+      os_scope:
+        description: "OS test scope (selected or full)"
+        type: choice
+        required: false
+        default: selected
+        options: [selected, full]
   # release.yml calls this workflow at a v* tag, so the ci_gate runs
   # before anything is built for pypi.
   workflow_call:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  pytest:
-    name: pytest (${{ matrix.python-version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install package and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-      - name: Run unit and integration tests
-        run: pytest -n 1
-
-  pytest_os:
-    if: >-
-      (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') ||
-      (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'main') ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'workflow_call'
+  core:
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@86c8d0199e066e45e4a4dea4524d9508fc7305a2
-    with:
-      python_versions: '["3.10", "3.13"]'
-      install_cmd: 'pip install -e ".[dev]"'
-      pytest_args: "-n 1"
-      # macos pytest runs off-peak in macos-check.yml, never in ci_gate
-      run_macos: false
-
-  package:
-    name: package
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Build sdist and wheel
-        run: |
-          python -m pip install --upgrade pip
-          pip install build twine
-          python -m build
-      - name: Check distribution metadata
-        run: twine check dist/*
-      - name: Smoke test the installed wheel and CLI
-        run: |
-          python -m venv /tmp/hc-smoke
-          /tmp/hc-smoke/bin/pip install dist/*.whl
-          cd /tmp
-          /tmp/hc-smoke/bin/hc --help
-          /tmp/hc-smoke/bin/hc serve --help
-          /tmp/hc-smoke/bin/hc loop --help
-          /tmp/hc-smoke/bin/hc classify --help
-          /tmp/hc-smoke/bin/hc validate-config --config "$GITHUB_WORKSPACE/examples/hybrid-classifier.toml"
-          /tmp/hc-smoke/bin/hc monitor --no-gpu
-
-  # The shared si4ai/.github hygiene scan over the commit range, plus the
-  # PR title and body on a pull request. strict: findings fail the job.
-  hygiene:
-    permissions:
-      contents: read
+      actions: read
+      checks: read
       pull-requests: read
-    uses: si4ai/.github/.github/workflows/hygiene.yml@01a85e5f5415e6682930eecc1485723719c457df
-    with:
-      strict: true
-
-  # Hidden-code report (shared), which carries the action-pin check.
-  # Report only (strict: false), as in repo-context-optimizer and md2xarticle.
-  hidden_code:
-    permissions:
-      contents: read
-    uses: si4ai/.github/.github/workflows/hidden_code.yml@01a85e5f5415e6682930eecc1485723719c457df
-
-  # Shared build_pack, check_pack and cli_smoke. check_pack is report only
-  # (strict: false): the sdist ships examples/, which the pack allowlist
-  # does not list yet. install_deps lets pip resolve tomli on Python 3.10.
-  pack:
-    permissions:
-      contents: read
-    uses: si4ai/.github/.github/workflows/pack.yml@01a85e5f5415e6682930eecc1485723719c457df
+      statuses: read
+      security-events: write
+    uses: si4ai/.github/.github/workflows/ci-core.yml@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
     with:
       dist_name: hybrid-classifier
       cli: hc
       packages: hybrid_classifier
       src: src
-      strict: false
-      install_deps: true
-
-  # PR title and body text on pull requests. The shared event scan reads
-  # only pull_request events, so this job runs on pull_request only and is
-  # skipped (which ci_gate counts as passing) on push, merge_group and tags.
-  # The issue, comment and daily sweeps stay in pr_text.yml.
-  pr_text:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-    uses: si4ai/.github/.github/workflows/pr_text.yml@01a85e5f5415e6682930eecc1485723719c457df
-
-  # CodeQL (python and actions), the shared workflow. The weekly run stays
-  # in codeql.yml.
-  codeql:
-    permissions:
-      contents: read
-      security-events: write
-    uses: si4ai/.github/.github/workflows/codeql.yml@01a85e5f5415e6682930eecc1485723719c457df
-
-  # In-workflow path filter for the protocol job. This job always runs and
-  # always reports, so an unrelated change gets a finished skip, never a
-  # missing check. Base and head follow repo-context-optimizer ci/test_select.py:
-  # pull_request uses the merge base of base and head, merge_group uses
-  # merge_group.base_sha..head_sha, push uses before..sha. No usable base
-  # (first push, workflow_dispatch, tag via workflow_call) runs the job.
-  protocol_select:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.filter.outputs.run }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: select the protocol job by changed paths
-        id: filter
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          MQ_BASE: ${{ github.event.merge_group.base_sha }}
-          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import fnmatch, os, subprocess
-
-          patterns = [
-              "verify/spin/**",
-              "docs/protocol/**",
-              "src/hybrid_classifier/loop/**",
-              "src/hybrid_classifier/search/protocol*",
-              "tests/test_loop_3layer_concurrency.py",
-              "src/hybrid_classifier/runtime/budget*",
-              "src/hybrid_classifier/loop/promote*",
-              "src/hybrid_classifier/runtime/locks*",
-              "src/hybrid_classifier/runtime/artifacts*",
-              "src/hybrid_classifier/daemon/**",
-              "src/hybrid_classifier/judges/**",
-              "tests/support/trace_validator.py",
-              "tests/test_budget_ledger.py",
-              "tests/test_promotion_protocol.py",
-              "tests/test_concurrency_stress.py",
-              "tests/test_judges.py",
-              "tests/test_artifacts.py",
-              "tests/test_daemon.py",
-              ".github/workflows/ci.yml",
-          ]
-
-          def git(*args):
-              return subprocess.run(["git", *args], check=(1 == 1), capture_output=(1 == 1), text=(1 == 1)).stdout.strip()
-
-          def have(sha):
-              if not sha or set(sha) == {"0"}:
-                  return 1 == 0
-              return subprocess.run(["git", "cat-file", "-e", sha + "^{commit}"]).returncode == 0
-
-          event = os.environ.get("EVENT_NAME", "")
-          base = head = ""
-          if event == "pull_request":
-              head = os.environ.get("PR_HEAD", "")
-              pr_base = os.environ.get("PR_BASE", "")
-              if have(pr_base) and have(head):
-                  base = git("merge-base", pr_base, head)
-          elif event == "merge_group":
-              base, head = os.environ.get("MQ_BASE", ""), os.environ.get("MQ_HEAD", "")
-          elif event == "push":
-              base, head = os.environ.get("PUSH_BEFORE", ""), os.environ.get("PUSH_SHA", "")
-
-          run = 1 == 1
-          if have(base) and have(head):
-              changed = git("diff", "--name-only", base, head).splitlines()
-              run = any(fnmatch.fnmatch(path, pat) for path in changed for pat in patterns)
-              print("changed files:", len(changed))
-          else:
-              print("no usable base for", event or "this event", "- running the protocol job")
-          print("protocol job selected:", run)
-          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-              out.write("run=" + ("true" if run else "false") + "\n")
-          PY
+      # check_pack is report only: the sdist ships examples/, which the pack
+      # allowlist does not list yet.
+      pack_strict: false
+      suite: ${{ inputs.suite || 'auto' }}
+      os_scope: ${{ inputs.os_scope || 'selected' }}
 
   # SPIN models plus the code-to-protocol conformance tests (trace replay,
   # DispatchedLease checks, fault injection, HC_STRICT_PROTOCOL=1).
   protocol_conformance:
-    needs: protocol_select
-    if: needs.protocol_select.outputs.run == 'true'
+    needs: core
+    if: >-
+      needs.core.outputs.pre_ci_ok == 'true' &&
+      contains(fromJSON(needs.core.outputs.plan || '[]'), 'protocol_conformance')
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -265,45 +97,63 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
           pytest -n 2 \
-            tests/test_budget_ledger.py \
-            tests/test_promotion_protocol.py \
-            tests/test_concurrency_stress.py \
-            tests/test_judges.py \
-            tests/test_artifacts.py \
-            tests/test_daemon.py \
-            tests/test_loop_3layer_concurrency.py
+            tests/runtime/test_budget_ledger.py \
+            tests/loop/test_promotion_protocol.py \
+            tests/runtime/test_concurrency_stress.py \
+            tests/judges/test_judges.py \
+            tests/runtime/test_artifacts.py \
+            tests/daemon/test_daemon.py \
+            tests/loop/test_loop_3layer_concurrency.py
       - name: conformance tests with HC_STRICT_PROTOCOL=1
         env:
           HC_STRICT_PROTOCOL: "1"
         run: |
           set -euo pipefail
           pytest -n 2 \
-            tests/test_budget_ledger.py \
-            tests/test_promotion_protocol.py \
-            tests/test_concurrency_stress.py \
-            tests/test_loop_3layer_concurrency.py
+            tests/runtime/test_budget_ledger.py \
+            tests/loop/test_promotion_protocol.py \
+            tests/runtime/test_concurrency_stress.py \
+            tests/loop/test_loop_3layer_concurrency.py
+      - id: reuse_key
+        if: success()
+        uses: si4ai/.github/.github/actions/reuse-key@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+        with:
+          job: protocol_conformance
+          input-hash: "true"
+          scope-mode: ${{ needs.core.outputs.scope_mode }}
+      - name: ${{ steps.reuse_key.outputs.key }}
+        if: success() && steps.reuse_key.outputs.key != ''
+        run: "true"
 
   ci_gate:
-    name: ci_gate
-    needs: [pytest, pytest_os, package, hygiene, hidden_code, pack, pr_text, codeql, protocol_select, protocol_conformance]
+    needs:
+      - core
+      - protocol_conformance
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
-      - name: Require every CI job to succeed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: si4ai/.github
+          ref: 5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+          path: .si4ai-github
+          persist-credentials: false
+      - name: judge caller gate
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          python -c "
-          import json, os, sys
-          needs = json.loads(os.environ['NEEDS'])
-          for name, info in sorted(needs.items()):
-              print(name + ': ' + info['result'])
-          # A job skipped by its own if: (pr_text off pull requests) passes;
-          # a failed or cancelled job is red.
-          failed = [n for n, i in needs.items() if i['result'] not in ('success', 'skipped')]
-          if failed:
-              print('ci_gate failed:', failed)
-              sys.exit(1)
-          print('ci_gate passed')
-          "
+          PLAN: ${{ needs.core.outputs.plan }}
+          CORE_OK: ${{ needs.core.outputs.core_ok }}
+        run: python3 .si4ai-github/tools/gate_plan.py judge --caller
+      - name: check PR text
+        if: always() && !cancelled() && github.event_name == 'merge_group'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SI4AI_CHECK_ROOT: ${{ github.workspace }}
+        run: python3 .si4ai-github/tools/check_pr_text.py current --hygiene strict

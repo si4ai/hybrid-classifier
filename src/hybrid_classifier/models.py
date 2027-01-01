@@ -162,6 +162,8 @@ class Prediction:
     by_profile: dict[str, ProfileDecision]
     artifact_version: str = "unversioned"
     escalations: tuple[EscalationRecord, ...] = ()
+    # set when the classifier configures a deterministic precheck stage
+    precheck: dict | None = None
 
     def for_profile(self, profile: str) -> ProfileDecision:
         if profile not in self.by_profile:

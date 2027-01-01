@@ -360,6 +360,9 @@ preds: Sequence[Any]) -> list[dict[str, object]]:
                 },
             }
         )
+        precheck = getattr(p, "precheck", None)
+        if precheck is not None:
+            out[-1]["precheck"] = precheck
     return out
 
 
@@ -816,7 +819,57 @@ def _cmd_wave_verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_collate_wave(args: argparse.Namespace) -> int:
+    """run the two-loop collate barrier for one wave manifest."""
+
+    from hybrid_classifier.loop.collate_barrier import CollateBarrier, CollateBarrierConfig
+    from hybrid_classifier.loop.drift_gates import DriftGateConfig, SliceGateSpec
+
+    try:
+        slice_gates = tuple(SliceGateSpec.parse(text) for text in (args.slice_gate or []))
+        drift = DriftGateConfig(
+            min_holdout_metric=args.min_holdout_metric,
+            max_step_delta=args.max_step_delta,
+            slice_gates=slice_gates,
+        )
+        config = CollateBarrierConfig(
+            strict_quorum=args.strict_quorum,
+            shadow_only=args.shadow_only,
+            require_reload_zero=args.require_reload_zero,
+            calibration_method=args.calibration_method,
+            drift=drift,
+        )
+        history = None
+        if args.history:
+            history = [float(x) for x in args.history.split(",") if x.strip()]
+        baseline = None
+        if args.baseline_slices:
+            baseline = json.loads(Path(args.baseline_slices).read_text(encoding="utf-8"))
+        summary = CollateBarrier(config).run(
+            args.wave_manifest,
+            history=history,
+            baseline_slice_metrics=baseline,
+            reload_scores_path=args.reload_scores,
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        emit_error({"error": str(exc)}, cli_usage.CURRENT_ARGV)
+        return 2
+    payload = summary.to_dict()
+    if args.json_out:
+        atomic_write_text(args.json_out, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    cli_output.emit(payload, args)
+    return 0 if summary.verdict in ("promote", "shadow_only") else 1
+
+
 def _cmd_collate(args: argparse.Namespace) -> int:
+    if getattr(args, "wave_manifest", None):
+        return _cmd_collate_wave(args)
+    if not args.input:
+        emit_error(
+            {"error": "hc collate needs --input PATH or --wave-manifest PATH"},
+            cli_usage.CURRENT_ARGV,
+        )
+        return 2
     try:
         merged = collate_inputs(args.input)
     except (CorruptAuditLineError, FileNotFoundError) as exc:
@@ -869,6 +922,21 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     items, gold = _load_jsonl_items(args.input)
     metrics = catalog.evaluate(args.classifier, items, gold, profiles=profiles)
     payload: dict[str, Any] = {pname: asdict(m) for pname, m in metrics.items()}
+    spec = cfg.classifiers[args.classifier]
+    active = profiles or tuple(spec.active_profiles) or (spec.default_profile,)
+    if spec.precheck.enabled:
+        from hybrid_classifier.precheck.engine import (
+            combined_precheck_metrics,
+            summarize_precheck,
+        )
+
+        shadow_preds = catalog.predict(
+            args.classifier, items, profiles=active, allow_judge=False
+        )
+        summary = summarize_precheck(shadow_preds)
+        if summary is not None:
+            payload["precheck"] = summary
+            payload["combined"] = combined_precheck_metrics(shadow_preds, gold, active)
     top_misses = int(getattr(args, "top_misses", 0) or 0)
     slice_by = getattr(args, "slice_by", None)
     preds = None
@@ -1179,8 +1247,74 @@ def build_parser() -> argparse.ArgumentParser:
     p_col.add_argument(
         "--input",
         action="append",
-        required=True,
-        help="Input JSONL file, bundle JSON file, or directory (repeatable).",
+        required=False,
+        default=None,
+        help="Input JSONL file, bundle JSON file, or directory (repeatable). Required unless --wave-manifest is given.",
+    )
+    p_col.add_argument(
+        "--wave-manifest",
+        default=None,
+        help="two-loop wave manifest path; runs the collate barrier (quorum, quarantine, frozen-validation recalibration, drift gates).",
+    )
+    p_col.add_argument(
+        "--shadow-only",
+        action="store_true",
+        help="record the wave verdict as shadow_only; never promotes.",
+    )
+    p_col.add_argument(
+        "--strict-quorum",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="fail when any expected shard is missing (default true; --no-strict-quorum allows quorum_min_shards). The lineage check covers admitted shards only.",
+    )
+    p_col.add_argument(
+        "--require-reload-zero",
+        action="store_true",
+        help="require reloaded scores to match recorded frozen-validation scores (reload_diff within tolerance, default 0.0).",
+    )
+    p_col.add_argument(
+        "--reload-scores",
+        default=None,
+        help="reloaded scores JSONL for --require-reload-zero (default reload_scores.jsonl beside the wave manifest).",
+    )
+    p_col.add_argument(
+        "--json-out",
+        default=None,
+        help="write the collate barrier summary JSON to this path (atomic write).",
+    )
+    p_col.add_argument(
+        "--slice-gate",
+        action="append",
+        default=[],
+        help="named slice gate NAME:METRIC:MIN_DELTA versus baseline slices (repeatable), for example gold:micro_f1:0.0.",
+    )
+    p_col.add_argument(
+        "--baseline-slices",
+        default=None,
+        help="JSON file of baseline slice metrics {slice: {metric: value}} for --slice-gate.",
+    )
+    p_col.add_argument(
+        "--calibration-method",
+        choices=["none", "temperature", "platt"],
+        default="temperature",
+        help="probability recalibration fitted on the frozen validation split only (default temperature).",
+    )
+    p_col.add_argument(
+        "--min-holdout-metric",
+        type=float,
+        default=None,
+        help="frozen holdout floor for micro_f1 on the frozen test split.",
+    )
+    p_col.add_argument(
+        "--max-step-delta",
+        type=float,
+        default=None,
+        help="reject a single-step jump larger than this in --history.",
+    )
+    p_col.add_argument(
+        "--history",
+        default=None,
+        help="comma-separated recent metric or threshold history for step and flip-flop checks.",
     )
     p_col.add_argument("--output", default=None, help="Optional output path (atomic write).")
     p_col.add_argument(
@@ -1261,6 +1395,14 @@ def build_parser() -> argparse.ArgumentParser:
     from hybrid_classifier.encoders.onnx_export import register_export_onnx_subcommand
 
     register_export_onnx_subcommand(sub)
+
+    from hybrid_classifier.bundles.cli import register_bundle_subcommands
+
+    register_bundle_subcommands(sub)
+
+    from hybrid_classifier.telemetry.cli import register_telemetry_subcommands
+
+    register_telemetry_subcommands(sub)
 
     p_mcp = sub.add_parser(
         "mcp",

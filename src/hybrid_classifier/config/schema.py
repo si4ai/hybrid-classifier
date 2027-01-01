@@ -124,6 +124,30 @@ class JudgeConfig:
     poll_timeout_s: float = 0.0
 
 
+@dataclass(frozen=True)
+class PrecheckRuleConfig:
+    """one custom deterministic rule in the optional precheck stage."""
+
+    id: str
+    kind: str
+    label: str | None = None
+    pattern: str = ""
+    field: str = "text"
+    value: str = ""
+    limit: int = 0
+    ignore_case: bool = False
+
+
+@dataclass(frozen=True)
+class PrecheckConfig:
+    """optional deterministic stage that runs before the ML head."""
+
+    enabled: bool = False
+    preset: str = ""
+    labels: tuple[tuple[str, str], ...] = ()
+    rules: tuple[PrecheckRuleConfig, ...] = ()
+
+
 TASK_KINDS = ("classifier", "estimator")
 
 
@@ -176,6 +200,7 @@ class ClassifierConfig:
     # cascade only: None turns the stage 1 top-2 coarse fallback on for the recall preset only.
     cascade_top2_fallback: bool | None = None
     miners: tuple[MinerConfig, ...] = ()
+    precheck: PrecheckConfig = field(default_factory=PrecheckConfig)
 
     @property
     def is_estimator(self) -> bool:
@@ -206,6 +231,15 @@ class ClassifierConfig:
                 raise ValueError(
                     f"classifier {self.name!r} miner {miner.type!r} requires a path"
                 )
+        if self.precheck.enabled or self.precheck.preset or self.precheck.rules:
+            from hybrid_classifier.precheck.engine import validate_precheck
+
+            validate_precheck(
+                self.precheck,
+                classifier=self.name,
+                labels=self.labels,
+                task=self.task,
+            )
         return
 
     def _validate_classifier(self) -> None:

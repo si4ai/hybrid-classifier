@@ -1,0 +1,3 @@
+# Bundled meta-classifier artifacts are verified by byte-for-byte SHA-256, so keep
+# LF line endings on every checkout (Windows would otherwise convert them to CRLF).
+src/hybrid_classifier/models/** text eol=lf

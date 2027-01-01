@@ -135,7 +135,7 @@ class ClassifierTask(TaskStrategy):
         return LoopPipeline(catalog, name, **options)
 
     def prediction_to_dict(self, pred: Any) -> dict[str, Any]:
-        return {
+        payload = {
             "classifier": pred.classifier,
             "item_id": pred.item_id,
             "artifact_version": pred.artifact_version,
@@ -151,6 +151,10 @@ class ClassifierTask(TaskStrategy):
                 for pname, pdec in pred.by_profile.items()
             },
         }
+        precheck = getattr(pred, "precheck", None)
+        if precheck is not None:
+            payload["precheck"] = precheck
+        return payload
 
     def prediction_from_wire(self, payload: dict[str, Any]) -> Any:
         from hybrid_classifier.daemon.client import _prediction_from_dict

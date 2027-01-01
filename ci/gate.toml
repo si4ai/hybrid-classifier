@@ -1,0 +1,15 @@
+# jobs planned by the shared si4ai/.github planner.
+# macos pytest is deliberately absent: pytest-os.yml runs macOS and linux ARM64 off-peak.
+always = ["reuse", "hygiene", "hidden_code"]
+flagged = ["actionlint", "pytest", "pytest_py311", "pytest_py313", "pack", "codeql_python", "codeql_actions", "protocol_conformance"]
+into_release = ["pytest_windows"]
+into_main = ["pytest_windows"]
+tag = ["pytest", "pytest_py311", "pytest_py313", "pytest_windows", "pack", "codeql_python", "codeql_actions", "protocol_conformance", "actionlint"]
+
+[event_jobs]
+workflow_dispatch = ["pytest", "pytest_py311", "pytest_py313", "pytest_windows", "pack", "codeql_python", "codeql_actions", "protocol_conformance", "actionlint"]
+
+[fold]
+jobs = ["pytest", "pytest_py311", "pytest_py313", "pytest_windows", "pack", "codeql_python", "codeql_actions", "protocol_conformance", "actionlint"]
+base = "main"
+head_prefix = "release/"
