@@ -65,3 +65,48 @@ jobs:
       id-token: write
     steps:
       - uses: si4ai/.github/actions/publish-pypi@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+
+  # Build the standalone hc-runtime distribution from the same tagged tree.
+  build_runtime:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, pass_gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: build hc-runtime
+        run: |
+          set -eu
+          python -m pip install build==1.6.1 twine==7.0.0
+          python tools/build_runtime_pkg.py
+          python -m build --outdir dist-runtime runtime_pkg
+          python -m twine check --strict dist-runtime/*
+          main_version=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          runtime_version=$(python -c "import tomllib; print(tomllib.load(open('runtime_pkg/pyproject.toml','rb'))['project']['version'])")
+          test "$main_version" = "$runtime_version"
+          test "v$runtime_version" = "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-runtime
+          path: dist-runtime/
+          if-no-files-found: error
+
+  publish_hc_runtime:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build_runtime, pass_gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/hc-runtime/
+    permissions:
+      id-token: write
+    steps:
+      - uses: si4ai/.github/actions/publish-pypi@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+        with:
+          artifact: dist-runtime

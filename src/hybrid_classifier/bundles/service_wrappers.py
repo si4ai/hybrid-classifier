@@ -88,15 +88,22 @@ def resolve_default_executable(name: str = "hc-artifactd") -> str:
     candidates = [name]
     if os.name == "nt" and not name.lower().endswith(".exe"):
         candidates.insert(0, f"{name}.exe")
-    env_bin = Path(sys.executable).resolve().parent
-    for cand in candidates:
-        path = env_bin / cand
-        if path.is_file():
-            resolved = str(path)
-            try:
-                return validate_safe_path(resolved, field_name="executable")
-            except ServiceWrapperError:
-                pass
+    # Do not resolve symlinks: a venv python often links to the base interpreter,
+    # and resolving it would look beside the base interpreter instead of the venv.
+    exe = Path(sys.executable)
+    search_dirs = [exe.parent]
+    resolved_parent = exe.resolve().parent
+    if resolved_parent != exe.parent:
+        search_dirs.append(resolved_parent)
+    for directory in search_dirs:
+        for cand in candidates:
+            path = directory / cand
+            if path.is_file():
+                resolved = str(path if path.is_absolute() else path.absolute())
+                try:
+                    return validate_safe_path(resolved, field_name="executable")
+                except ServiceWrapperError:
+                    pass
     found = shutil.which(name)
     if found:
         try:
