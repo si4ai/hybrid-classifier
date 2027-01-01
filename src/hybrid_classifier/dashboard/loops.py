@@ -957,20 +957,53 @@ def build_operational_stat_block(
     gray_fallback = None
     encoder_type = None
     artifact_bytes = None
+    operating_profile = None
+    model_backend = None
+    cycle_id = None
+    target_perf_range: dict[str, Any] | None = None
     if catalog_row:
         encoder_type = catalog_row.get("encoder_type")
         artifact_bytes = catalog_row.get("artifact_bytes")
-        dprof = catalog_row.get("default_profile")
+        operating_profile = catalog_row.get("default_profile") or catalog_row.get("operating_profile")
+        model_backend = catalog_row.get("model_backend") or catalog_row.get("head_type") or encoder_type
+        dprof = operating_profile
         for p in catalog_row.get("profiles") or []:
             if p.get("profile") == dprof:
                 gray_fallback = p.get("gray_fallback")
+                band = p.get("default_band") if isinstance(p.get("default_band"), dict) else None
+                perf: dict[str, Any] = {}
+                if band:
+                    if band.get("low") is not None:
+                        perf["gray_low"] = float(band["low"])
+                    if band.get("high") is not None:
+                        perf["gray_high"] = float(band["high"])
+                for pkey in ("preferred_error", "target_precision", "target_recall", "min_precision", "min_recall"):
+                    if p.get(pkey) is not None:
+                        perf[pkey] = p[pkey]
+                if perf:
+                    target_perf_range = perf
                 break
-    if ledger_entry and artifact_bytes is None:
+    if ledger_entry:
+        if operating_profile is None and ledger_entry.get("operating_profile"):
+            operating_profile = str(ledger_entry["operating_profile"])
+        if model_backend is None and ledger_entry.get("model_backend"):
+            model_backend = str(ledger_entry["model_backend"])
+        if target_perf_range is None and isinstance(ledger_entry.get("target_perf_range"), dict):
+            target_perf_range = dict(ledger_entry["target_perf_range"])
         cycles = ledger_entry.get("cycles")
         if isinstance(cycles, list) and cycles:
-            cb = cycles[-1].get("candidate_bytes")
-            if isinstance(cb, int):
-                artifact_bytes = cb
+            last_cycle = cycles[-1] if isinstance(cycles[-1], dict) else {}
+            if artifact_bytes is None:
+                cb = last_cycle.get("candidate_bytes")
+                if isinstance(cb, int):
+                    artifact_bytes = cb
+            cid = last_cycle.get("cycle_id") or last_cycle.get("cycle")
+            if cid is not None:
+                cycle_id = str(cid)
+            if model_backend is None and last_cycle.get("model_backend"):
+                model_backend = str(last_cycle["model_backend"])
+        if cycle_id is None and ledger_entry.get("cycle_id"):
+            cycle_id = str(ledger_entry["cycle_id"])
 
     live_volume = int(live_traffic.get("predictions", 0))
     shadow_volume = int(shadow_traffic.get("predictions", 0))
@@ -982,6 +1015,10 @@ def build_operational_stat_block(
     return {
         "state": state,
         "training_status": training_status,
+        "cycle_id": cycle_id,
+        "model_backend": model_backend,
+        "operating_profile": operating_profile or "balanced",
+        "target_perf_range": target_perf_range,
         "outcome": outcome,
         "error_stance": error_stance,
         "operational_errors": operational_errors,

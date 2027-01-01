@@ -217,6 +217,33 @@ def _load_signing_key(path: str | Path) -> bytes:
     return raw
 
 
+def _infer_target_perf_range(
+    source_manifest: Mapping[str, Any],
+    calibration: Mapping[str, Any],
+    operating_profile: str,
+) -> dict[str, Any] | None:
+    existing = source_manifest.get("target_perf_range")
+    if isinstance(existing, Mapping) and existing:
+        return dict(existing)
+    profiles = calibration.get("profiles")
+    if isinstance(profiles, Mapping):
+        prof = profiles.get(operating_profile)
+        if isinstance(prof, Mapping):
+            out: dict[str, Any] = {"operating_profile": operating_profile}
+            band = prof.get("default_band")
+            if isinstance(band, Mapping):
+                if isinstance(band.get("low"), (int, float)):
+                    out["gray_low"] = float(band["low"])
+                if isinstance(band.get("high"), (int, float)):
+                    out["gray_high"] = float(band["high"])
+            for key in ("preferred_error", "target_precision", "target_recall", "min_precision", "min_recall"):
+                if prof.get(key) is not None:
+                    out[key] = prof[key]
+            if len(out) > 1:
+                return out
+    return None
+
+
 def _default_stat_block(
     *,
     target: str,
@@ -226,6 +253,9 @@ def _default_stat_block(
     classifier: str,
     version: str,
     overrides: Mapping[str, Any] | None,
+    cycle_id: str | None = None,
+    model_backend: str | None = None,
+    target_perf_range: Mapping[str, Any] | None = None,
 ) -> AdvisoryStatBlock:
     raw: dict[str, Any] = {
         "hardware_target": "cpu-fp32" if target in ("cpu", "dual") else "gpu-fp32",
@@ -244,6 +274,12 @@ def _default_stat_block(
             "producer_loop": "export",
         },
     }
+    if cycle_id is not None:
+        raw["cycle_id"] = cycle_id
+    if model_backend is not None:
+        raw["model_backend"] = model_backend
+    if target_perf_range is not None:
+        raw["target_perf_range"] = dict(target_perf_range)
     if overrides:
         raw.update(dict(overrides))
     return AdvisoryStatBlock.from_dict(raw)
@@ -340,6 +376,9 @@ def export_standalone_bundle(
     feature_schema: Sequence[Any] | None = None,
     text_preprocess: Mapping[str, Any] | Any | None = None,
     min_runner_version: str | None = None,
+    cycle_id: str | None = None,
+    model_backend: str | None = None,
+    target_perf_range: Mapping[str, Any] | None = None,
 ) -> ExportResult:
     """export one artifact version directory as a standalone bundle.
 
@@ -385,6 +424,23 @@ def export_standalone_bundle(
     if min_runner_version is not None and not is_valid_runner_version(min_runner_version):
         raise ExportError(f"min_runner_version {min_runner_version!r} is not a valid PEP 440 version")
 
+    resolved_cycle_id = (
+        cycle_id
+        or (str(source_manifest["cycle_id"]) if source_manifest.get("cycle_id") else None)
+        or (str(source_manifest["loop_run_id"]) if source_manifest.get("loop_run_id") else None)
+    )
+    default_backend = (
+        "onnxruntime-gpu"
+        if ONNX_MODEL_FILE in files and target == "gpu"
+        else ("onnxruntime-cpu" if ONNX_MODEL_FILE in files else str(source_manifest.get("model_backend") or head.get("type") or "blas_linear"))
+    )
+    resolved_backend = model_backend or default_backend
+    resolved_perf_range = (
+        dict(target_perf_range)
+        if target_perf_range is not None
+        else _infer_target_perf_range(source_manifest, calibration, operating_profile)
+    )
+
     def make_manifest(bundle_target: str, siblings: Sequence[str] = ()) -> BundleManifest:
         return BundleManifest(
             artifact_type=artifact_type,
@@ -399,6 +455,9 @@ def export_standalone_bundle(
                 classifier=classifier,
                 version=version,
                 overrides=stat_block,
+                cycle_id=resolved_cycle_id,
+                model_backend=resolved_backend,
+                target_perf_range=resolved_perf_range,
             ),
             target=bundle_target,
             runtime_hint="blas_linear" if artifact_type == "linear_classifier" else "onnxruntime-cpu",

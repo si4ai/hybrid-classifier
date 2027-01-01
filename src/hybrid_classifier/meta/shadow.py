@@ -51,6 +51,10 @@ SHADOW_FIELDS = (
     "confidence",
     "shadow_status",
     "latency_ms",
+    "cycle_id",
+    "model_backend",
+    "operating_profile",
+    "target_perf_range",
 )
 
 
@@ -88,6 +92,27 @@ def _record(
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
+    manifest = model.manifest if model is not None else {}
+    operating_profile = str(manifest.get("operating_profile") or "balanced")
+    model_backend = str(
+        manifest.get("model_backend")
+        or manifest.get("head_type")
+        or (model.head.name if model is not None else "unknown")
+    )
+    cycle_id = manifest.get("cycle_id") or manifest.get("trial_id") or manifest.get("loop_run_id")
+    target_perf_range: dict[str, Any] | None = None
+    if isinstance(manifest.get("target_perf_range"), Mapping):
+        target_perf_range = dict(manifest["target_perf_range"])
+    elif model is not None:
+        prof = model.profiles.get(operating_profile) or model.profiles.get("balanced")
+        if isinstance(prof, Mapping):
+            band = prof.get("default_band")
+            if isinstance(band, Mapping) and "low" in band and "high" in band:
+                target_perf_range = {
+                    "operating_profile": operating_profile,
+                    "gray_low": float(band["low"]),
+                    "gray_high": float(band["high"]),
+                }
     rec: dict[str, Any] = {
         "classifier": classifier,
         "version": BUNDLED_VERSION,
@@ -100,6 +125,10 @@ def _record(
         "confidence": None,
         "shadow_status": "skipped",
         "applied": False,
+        "cycle_id": str(cycle_id) if cycle_id is not None else None,
+        "model_backend": model_backend,
+        "operating_profile": operating_profile,
+        "target_perf_range": target_perf_range,
     }
     if model is None:
         rec["shadow_status"] = "unavailable"

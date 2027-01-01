@@ -33,7 +33,8 @@ hc-artifactd --bundle dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1
 - `--target both` replays `parity_fixtures.jsonl` on the cpu and gpu runtimes. It writes one
   `dual` bundle only when both pass within `--eps`; otherwise it writes `<output>-cpu` and
   `<output>-gpu` sibling bundles with separate manifests and `sibling_bundles` references.
-- `--signing-key` is an ed25519 private key (32 raw bytes or base64) and needs `--key-id`.
+- `--signing-key` is an ed25519 private key (32 raw bytes or base64) and needs `--key-id` (install with `pip install 'hybrid-classifier[signing]'`).
+- `--feature-schema`, `--text-preprocess`, `--min-runner-version`, `--cycle-id`, `--model-backend`, and `--target-perf-range` freeze input/preprocessing contracts and `stat_block` metadata directly from the CLI (JSON string or `@path/to/file.json`).
   Without it the bundle is unsigned, and verification rejects unsigned bundles unless
   `--allow-unsigned` is given.
 - `--pubkey-file` (alias `--keyring`) is a pinned trust keyring JSON: `{"keys": [{"key_id": ..., "alg": "ed25519", "pubkey_b64": ...}]}`.
