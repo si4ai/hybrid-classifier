@@ -43,6 +43,8 @@ EXPORT_DESCRIPTION = (
     "bundle only when both pass within --eps, otherwise it writes <output>-cpu and <output>-gpu "
     "sibling bundles with separate manifests. Without --signing-key the bundle is unsigned, and "
     "hc bundle verify rejects unsigned bundles unless --allow-unsigned is given. "
+    "Optional manifest contract flags: --feature-schema (JSON or @file), --text-preprocess (JSON or @file), "
+    "--min-runner-version (PEP 440), --cycle-id, --model-backend, and --target-perf-range (JSON or @file). "
     "Output: md by default, json with --json. Exit codes: 0 ok, 2 usage or export error."
 )
 
@@ -173,6 +175,22 @@ def _resolve_bundle_arg(args: argparse.Namespace) -> str | None:
     return opt_bundle or pos_bundle
 
 
+def _load_json_arg(raw: str | None, *, flag: str) -> Any:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        raise ValueError(f"{flag} must not be empty")
+    if text.startswith("@"):
+        path = Path(text[1:])
+        return json.loads(path.read_text(encoding="utf-8"))
+    if text[0] not in "{[":
+        path = Path(text)
+        if path.is_file():
+            return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(text)
+
+
 def _cmd_export(args: argparse.Namespace) -> int:
     from hybrid_classifier.bundles.export import export_standalone_bundle, resolve_artifact_version_dir
 
@@ -188,6 +206,9 @@ def _cmd_export(args: argparse.Namespace) -> int:
             fixture_inputs = [
                 json.loads(line) for line in Path(args.fixtures).read_text(encoding="utf-8").splitlines() if line.strip()
             ]
+        feature_schema = _load_json_arg(getattr(args, "feature_schema", None), flag="--feature-schema")
+        text_preprocess = _load_json_arg(getattr(args, "text_preprocess", None), flag="--text-preprocess")
+        target_perf_range = _load_json_arg(getattr(args, "target_perf_range", None), flag="--target-perf-range")
         result = export_standalone_bundle(
             version_dir,
             args.output,
@@ -200,6 +221,12 @@ def _cmd_export(args: argparse.Namespace) -> int:
             fixture_inputs=fixture_inputs,
             onnx_model=args.onnx_model,
             operating_profile=args.operating_profile,
+            feature_schema=feature_schema,
+            text_preprocess=text_preprocess,
+            min_runner_version=getattr(args, "min_runner_version", None),
+            cycle_id=getattr(args, "cycle_id", None),
+            model_backend=getattr(args, "model_backend", None),
+            target_perf_range=target_perf_range,
         )
     except (BundleError, OSError, ValueError) as exc:
         return _error(str(exc))
@@ -317,10 +344,12 @@ def _cmd_service_template(args: argparse.Namespace) -> int:
         ServiceWrapperConfig,
         ServiceWrapperError,
         render_service_template,
+        resolve_default_executable,
         write_service_template,
     )
 
     keyring = args.keyring or args.pubkey_file
+    executable = args.executable if args.executable is not None else resolve_default_executable()
     try:
         cfg = ServiceWrapperConfig(
             platform=args.platform,
@@ -330,7 +359,7 @@ def _cmd_service_template(args: argparse.Namespace) -> int:
             port=args.port,
             service_name=args.service_name,
             allow_non_local=bool(args.allow_non_local),
-            executable=args.executable,
+            executable=executable,
             env_file=args.env_file,
             log_dir=args.log_dir,
         )
@@ -376,6 +405,12 @@ def register_bundle_subcommands(sub: Any) -> None:
     p_exp.add_argument("--fixtures", default=None, help='optional JSONL of fixture inputs ({"features": [...], "operating_profile": "balanced"}); default deterministic inputs.')
     p_exp.add_argument("--onnx-model", default=None, help="optional model.onnx taking a float feature vector, copied into the bundle.")
     p_exp.add_argument("--operating-profile", default="balanced", help="operating profile recorded in stat_block (default balanced).")
+    p_exp.add_argument("--feature-schema", default=None, help="frozen ordered feature_schema[] as a JSON array or @path/to/schema.json.")
+    p_exp.add_argument("--text-preprocess", default=None, help="frozen text_preprocess contract as a JSON object or @path/to/preprocess.json.")
+    p_exp.add_argument("--min-runner-version", default=None, help="minimum PEP 440 runner version required to load this bundle (e.g. 0.3.1).")
+    p_exp.add_argument("--cycle-id", default=None, help="optional training cycle_id recorded in stat_block.")
+    p_exp.add_argument("--model-backend", default=None, help="optional model_backend recorded in stat_block (default inferred from head/runtime).")
+    p_exp.add_argument("--target-perf-range", default=None, help="optional target_perf_range JSON object or @path/to/perf.json recorded in stat_block.")
     p_exp.set_defaults(func=_cmd_export)
 
     p_bundle = sub.add_parser(
@@ -438,7 +473,7 @@ def register_bundle_subcommands(sub: Any) -> None:
     p_svc.add_argument("--port", type=int, default=8765, help="TCP bind port in 1..65535 (default 8765).")
     p_svc.add_argument("--service-name", default="hc-artifactd", help="service or task name (default hc-artifactd).")
     p_svc.add_argument("--allow-non-local", action="store_true", help="explicitly allow binding to a non-loopback host.")
-    p_svc.add_argument("--executable", default="hc-artifactd", help="hc-artifactd executable path (default hc-artifactd).")
+    p_svc.add_argument("--executable", default=None, help="hc-artifactd executable path (default: auto-resolved from current Python env or PATH, else hc-artifactd).")
     p_svc.add_argument("--env-file", default=None, help="optional systemd EnvironmentFile path for reload/webhook secrets.")
     p_svc.add_argument("--log-dir", default=None, help="optional launchd log directory path.")
     p_svc.add_argument("--output", default=None, help="optional file path to write the rendered template (and Windows .ps1 companion).")

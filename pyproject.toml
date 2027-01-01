@@ -33,6 +33,7 @@ lora = ["sentence-transformers>=3.0", "torch>=2.1", "transformers>=4.40", "peft>
 onnx = ["onnxruntime>=1.17", "tokenizers>=0.15", "numpy>=1.24"]
 http = ["fastapi>=0.110", "uvicorn>=0.29"]
 mcp = ["mcp>=1.0"]
+signing = ["cryptography>=42.0"]
 dev = ["pytest>=8.0", "pytest-xdist>=3.5"]
 
 [project.scripts]

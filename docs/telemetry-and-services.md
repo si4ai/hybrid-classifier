@@ -95,3 +95,7 @@ Security defaults enforced by `ServiceWrapperConfig`:
 - Default loopback binding (`127.0.0.1`, `::1`, or `localhost`) is required unless `--allow-non-local` is explicitly set.
 - Paths, service names, and hosts reject shell metacharacters, control characters, and newlines; ports must be in `1..65535`.
 - Plaintext secrets are never embedded in unit files, plists, XML, or scripts; pass `HC_ARTIFACTD_RELOAD_TOKEN` and `HC_ARTIFACTD_WEBHOOK_SECRET` via a mode-`0600` `EnvironmentFile` (systemd) or OS environment/keychain storage.
+
+### virtualenv executable resolution
+
+`hc bundle service-template` auto-resolves the `hc-artifactd` executable from the active Python environment (`sys.executable`'s directory) or `PATH` so virtualenv installs emit an absolute `ExecStart` / `ProgramArguments` path. Pass `--executable /path/to/hc-artifactd` to override.

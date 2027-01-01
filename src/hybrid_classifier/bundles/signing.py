@@ -62,7 +62,7 @@ class Ed25519Provider:
         except ImportError as exc:
             raise SignatureDependencyError(
                 "ed25519 signing and verification need the optional 'cryptography' package; "
-                "install it with: pip install cryptography"
+                "install it with: pip install 'hybrid-classifier[signing]' (or pip install cryptography)"
             ) from exc
         return Ed25519PrivateKey, Ed25519PublicKey, InvalidSignature
 

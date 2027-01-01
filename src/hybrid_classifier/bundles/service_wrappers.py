@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import ipaddress
+import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
+import sys
 from typing import Any, Literal
 import xml.etree.ElementTree as ET
 
@@ -73,6 +76,42 @@ def validate_host(host: str, *, allow_non_local: bool = False) -> str:
             "(use 127.0.0.1, ::1, or localhost)"
         )
     return clean
+
+
+def resolve_default_executable(name: str = "hc-artifactd") -> str:
+    """resolve an executable path from the current Python environment or PATH.
+
+    Prefer the sibling script next to sys.executable so virtualenv installs emit a
+    runnable absolute ExecStart/ProgramArguments path instead of a bare name.
+    """
+
+    candidates = [name]
+    if os.name == "nt" and not name.lower().endswith(".exe"):
+        candidates.insert(0, f"{name}.exe")
+    env_bin = Path(sys.executable).resolve().parent
+    for cand in candidates:
+        path = env_bin / cand
+        if path.is_file():
+            resolved = str(path)
+            try:
+                return validate_safe_path(resolved, field_name="executable")
+            except ServiceWrapperError:
+                pass
+    found = shutil.which(name)
+    if found:
+        try:
+            return validate_safe_path(found, field_name="executable")
+        except ServiceWrapperError:
+            pass
+    return name
+
+
+def _bare_executable_note(executable: str) -> tuple[str, ...]:
+    if "/" not in executable and "\\" not in executable:
+        return (
+            "executable is a bare command name; pass --executable /full/path/to/hc-artifactd for virtualenv installs.",
+        )
+    return ()
 
 
 def validate_port(port: int) -> int:
@@ -350,12 +389,25 @@ def render_service_template(config: ServiceWrapperConfig) -> RenderedServiceTemp
     """render a validated OS service wrapper template for systemd, launchd, or windows."""
 
     if config.platform == "systemd":
-        return _render_systemd(config)
-    if config.platform == "launchd":
-        return _render_launchd(config)
-    if config.platform == "windows":
-        return _render_windows(config)
-    raise ServiceWrapperError(f"unsupported platform: {config.platform!r}")
+        rendered = _render_systemd(config)
+    elif config.platform == "launchd":
+        rendered = _render_launchd(config)
+    elif config.platform == "windows":
+        rendered = _render_windows(config)
+    else:
+        raise ServiceWrapperError(f"unsupported platform: {config.platform!r}")
+    extra_notes = _bare_executable_note(config.executable)
+    if not extra_notes:
+        return rendered
+    return RenderedServiceTemplate(
+        platform=rendered.platform,
+        service_name=rendered.service_name,
+        filename=rendered.filename,
+        content=rendered.content,
+        command_preview=rendered.command_preview,
+        auxiliary_files=rendered.auxiliary_files,
+        notes=rendered.notes + extra_notes,
+    )
 
 
 def write_service_template(

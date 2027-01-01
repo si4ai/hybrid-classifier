@@ -11,6 +11,7 @@ from typing import Any, Mapping
 import uuid
 
 from hybrid_classifier.calibration.protocol import ProbabilityCalibrator
+from hybrid_classifier.governor.slots import pid_alive
 from hybrid_classifier.calibration.strategies import calibrator_from_dict
 from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
 from hybrid_classifier.heads.prototype import PrototypeHead
@@ -260,15 +261,9 @@ class ArtifactStore:
 
     @staticmethod
     def _pid_alive(pid: int) -> bool:
-        if pid <= 0:
-            return False
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
-        return True
+        # os.kill(pid, 0) raises a bare OSError for dead pids on Windows, so use the
+        # governor's cross-platform probe (OpenProcess on Windows).
+        return pid_alive(pid)
 
     def cleanup_temp_files(self, *, keep: set[str] | None = None) -> int:
         """remove leftover .staging.* (dead pids), .current.tmp.*, and .promotions.tmp.* files."""
@@ -369,15 +364,19 @@ class ArtifactStore:
 
         self.root.mkdir(parents=True, exist_ok=True)
         version = self._next_version()
+        default_profile = "balanced" if "balanced" in profiles else (sorted(profiles.keys())[0] if profiles else None)
         manifest: dict[str, Any] = {
             "classifier": self.classifier,
             "version": version,
             "head_type": head.name,
+            "model_backend": head.name,
             "labels": list(head.labels),
             "profiles": sorted(profiles.keys()),
             "status": status,
             "files": dict(sorted(file_hashes.items())),
         }
+        if default_profile is not None:
+            manifest["operating_profile"] = default_profile
         if manifest_extra:
             manifest.update(manifest_extra)
         manifest["manifest_sha256"] = compute_manifest_sha256(manifest)
