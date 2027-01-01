@@ -6,7 +6,10 @@ import json
 import os
 from pathlib import Path
 import sys
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    import tomli as tomllib
 from unittest import mock
 
 import pytest
