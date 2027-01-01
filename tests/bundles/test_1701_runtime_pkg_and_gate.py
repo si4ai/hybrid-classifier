@@ -84,7 +84,11 @@ def test_build_runtime_pkg_sync_is_self_contained_without_hybrid_classifier(tmp_
 
     # Verify standalone hc_runtime CLI runs with ONLY runtime_pkg/src on PYTHONPATH (no hybrid_classifier).
     bundle = _make_bundle(tmp_path)
-    env = {"PATH": os.environ.get("PATH", ""), "PYTHONPATH": str(stage / "runtime_pkg" / "src")}
+    # Keep the child isolated to runtime_pkg/src, but preserve OS variables
+    # Windows needs to start Python (SYSTEMROOT) and locate executables.
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(stage / "runtime_pkg" / "src")
+    env.pop("PYTHONHOME", None)
     verify_proc = subprocess.run(
         [sys.executable, "-m", "hc_runtime.cli", "verify", str(bundle), "--allow-unsigned"],
         env=env,
