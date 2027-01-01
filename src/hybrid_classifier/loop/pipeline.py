@@ -302,6 +302,7 @@ class LoopPipeline:
             encoder_cache=self.catalog.encoder_cache,
             labels=self.spec.labels,
             feature_adapter=adapter,
+            precheck=self.spec.precheck,
         )
         candidate_eval = evaluator.evaluate(
             head,

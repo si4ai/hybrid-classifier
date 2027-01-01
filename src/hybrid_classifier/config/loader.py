@@ -24,6 +24,8 @@ from hybrid_classifier.config.schema import (
     HeadConfig,
     JudgeConfig,
     MinerConfig,
+    PrecheckConfig,
+    PrecheckRuleConfig,
     RuntimeConfig,
     build_profile,
 )
@@ -304,6 +306,53 @@ def _parse_classifier(
             else bool(table["cascade_top2_fallback"])
         ),
         miners=tuple(miners),
+        precheck=_parse_precheck(name, table),
+    )
+
+
+
+def _parse_precheck(name: str, table: dict[str, Any]) -> PrecheckConfig:
+    raw = table.get("precheck")
+    if raw is None:
+        return PrecheckConfig()
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"classifier {name!r} precheck must be a table, for example "
+            "[classifiers.<name>.precheck] with preset = 'ci_triage'"
+        )
+    labels_raw = raw.get("labels", {})
+    if labels_raw and not isinstance(labels_raw, dict):
+        raise ValueError(
+            f"classifier {name!r} precheck.labels must be a table of decision = label"
+        )
+    rules_raw = raw.get("rules", ())
+    rules: list[PrecheckRuleConfig] = []
+    if isinstance(rules_raw, (list, tuple)):
+        for idx, rule in enumerate(rules_raw):
+            if not isinstance(rule, dict):
+                raise ValueError(f"classifier {name!r} precheck.rules[{idx}] must be a table")
+            label = rule.get("label")
+            rules.append(
+                PrecheckRuleConfig(
+                    id=str(rule.get("id", "")),
+                    kind=str(rule.get("kind", "")),
+                    label=None if label is None else str(label),
+                    pattern=str(rule.get("pattern", "")),
+                    field=str(rule.get("field", "text")),
+                    value=str(rule.get("value", "")),
+                    limit=int(rule.get("limit", 0)),
+                    ignore_case=bool(rule.get("ignore_case", False)),
+                )
+            )
+    elif rules_raw:
+        raise ValueError(f"classifier {name!r} precheck.rules must be an array of tables")
+    preset = str(raw.get("preset", "") or "")
+    enabled = bool(raw.get("enabled", True if preset or rules else False))
+    return PrecheckConfig(
+        enabled=enabled,
+        preset=preset,
+        labels=tuple((str(k), str(v)) for k, v in dict(labels_raw).items()),
+        rules=tuple(rules),
     )
 
 

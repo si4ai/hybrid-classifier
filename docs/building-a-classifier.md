@@ -230,3 +230,7 @@ passes. The 0.2.1 library adds a shadow step on top, through
 
 See [protocol/three-layer-loop.md](protocol/three-layer-loop.md) for the
 SPIN-verified diagrams of these transitions.
+
+### Deterministic precheck (optional)
+
+Put exact invariants in the classifier precheck table so they run before the ML head on hc predict, hc eval, and the loop held-out pass. Choose preset ci_triage, pr_gating, or hygiene, and add custom rules. See the README section Deterministic precheck stage.

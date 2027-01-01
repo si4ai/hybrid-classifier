@@ -227,6 +227,36 @@ hc predict --config examples/hybrid-classifier.toml --classifier rco_concepts --
 See `docs/ARCHITECTURE.md` and `docs/building-a-classifier.md` for the full design and roadmap,
 and `docs/protocol/three-layer-loop.md` for the SPIN-verified 0.2.1 three-layer loop diagrams.
 
+
+## Deterministic precheck stage
+
+An optional precheck table runs exact, fail-closed rules on the original item **before** feature adaptation and ML scoring. Caught items skip the model and the Judge. Items that match nothing are scored by `hc` as usual (`precheck.decision = "pass_to_hc"`).
+
+Supported tasks: `classifier` and `binary`. Unknown presets, rule kinds, labels, or invalid regexes fail at config load with the accepted values.
+
+```toml
+[classifiers.hc_ci_triage.precheck]
+preset = "ci_triage"   # ci_triage | pr_gating | hygiene
+
+[classifiers.hc_ci_triage.precheck.labels]
+emitter_silent = "flaky_infra"
+known_signature = "flaky_infra"
+
+[[classifiers.hc_ci_triage.precheck.rules]]
+id = "docs_marker"
+kind = "regex"         # regex | metadata_truthy | metadata_equals | max_chars | min_nonempty_lines
+pattern = "DOCS_ONLY"
+label = "real_regression"
+```
+
+Built-in presets:
+
+- `ci_triage`: `emitter_silent` (missing, tiny, or single-line logs) and `known_signature` (runner shutdown, lost communication, HTTP 502/503/504, no space left, TLS handshake timeout, rate limit, image pull backoff, node eviction, DNS temporary failure).
+- `pr_gating`: `docs_only` -> `routine_change`, `lockfile_only` and `workflow_or_auth_touch` -> `needs_deep_review`. Uses stored path flags in metadata when present (`n_files`, `docs_only`, `lock_only`, `workflow_touch`, `auth_touch`); otherwise parses `diff --git` paths from the item text. `tests_only` is not treated as exact and passes to `hc`.
+- `hygiene`: hard `secret`, `email`, and `private_path` rules.
+
+Preset rules run first, then custom rules, in order. A label is applied only when the preset defines one or `precheck.labels` / the rule sets one that belongs to the classifier labels. `hc predict` and `hc classify` include a `precheck` object on each row when the stage is enabled. `hc eval` adds `precheck` counts (`caught`, `pass_to_hc`, `by_decision`) and `combined` exact-match rates for the precheck-plus-model decision and for the residual rows that reached the model. The loop held-out evaluation uses the same stage, so loop metrics match serving.
+
 ## Self-describing CLI and dashboard (0.2.0)
 
 - **Self-describing `--help`:** every `hc` command and subcommand `--help` ends with

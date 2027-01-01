@@ -82,12 +82,14 @@ class HeldoutEvaluator:
         encoder_cache: EncoderCache,
         labels: Sequence[str],
         feature_adapter: Any = None,
+        precheck: Any = None,
     ) -> None:
         self.classifier = classifier
         self.encoder_key = encoder_key
         self.encoder_cache = encoder_cache
         self.labels = tuple(labels)
         self.feature_adapter = feature_adapter
+        self.precheck = precheck
 
     def predict(
         self,
@@ -111,8 +113,34 @@ class HeldoutEvaluator:
         )
         # Apply the configured feature adapter here, matching hc predict, so a
         # direct caller of the evaluator does not score unadapted text.
-        items: list[Item] = [r.item for r in adapt_rows(self.feature_adapter, rows)]
-        return scorer.score_items(items, profiles=tuple(profile_names), allow_judge=False)
+        raw_items: list[Item] = [r.item for r in rows]
+        adapted_items: list[Item] = [r.item for r in adapt_rows(self.feature_adapter, rows)]
+
+        def _score(residual: list[Item]) -> list[Prediction]:
+            if not residual:
+                return []
+            index = {id(item): i for i, item in enumerate(raw_items)}
+            chosen = []
+            for item in residual:
+                pos = index.get(id(item))
+                chosen.append(adapted_items[pos] if pos is not None else item)
+            return scorer.score_items(chosen, profiles=tuple(profile_names), allow_judge=False)
+
+        precheck = self.precheck
+        if precheck is None or not getattr(precheck, "enabled", False):
+            return _score(raw_items)
+        from hybrid_classifier.precheck.engine import apply_precheck
+
+        return apply_precheck(
+            precheck,
+            raw_items,
+            classifier=self.classifier,
+            labels=self.labels,
+            profiles=profiles,
+            requested=tuple(profile_names),
+            artifact_version="unversioned",
+            score_residual=_score,
+        )
 
     def evaluate(
         self,
