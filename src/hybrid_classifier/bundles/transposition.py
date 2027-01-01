@@ -605,6 +605,19 @@ class RuntimeRegistry:
             raise TranspositionError(f"unknown runtime {name!r}; known runtimes: {list(self.names)}")
         return self._adapters[name]
 
+    def _unsupported_reason(self, name: str, adapter: RuntimeAdapter, loaded: LoadedBundle) -> str:
+        """say why an adapter cannot run this bundle: missing package, model, or provider."""
+        if name.startswith("onnxruntime"):
+            if not onnxruntime_available():
+                return "onnxruntime is not installed (pip install 'hc-runtime[onnx]' or 'hybrid-classifier[onnx]')"
+            if not (loaded.bundle_dir / ONNX_MODEL_FILE).is_file():
+                return f"bundle has no {ONNX_MODEL_FILE} (linear_classifier bundles run on blas_linear)"
+            if adapter.provider == "gpu":
+                return "no GPU execution provider is available in this onnxruntime"
+        if name == "blas_linear" and not (loaded.bundle_dir / LINEAR_HEAD_FILE).is_file():
+            return f"bundle has no {LINEAR_HEAD_FILE}"
+        return "not supported by this bundle or environment"
+
     def select(
         self,
         loaded: LoadedBundle,
@@ -613,12 +626,24 @@ class RuntimeRegistry:
         runtime: str | None = None,
     ) -> RuntimeAdapter:
         policy = policy or ConsumerPolicy()
-        candidates = [runtime] if runtime else list(policy.allowed_runtimes)
+        onnx_bundle = loaded.manifest.artifact_type == "onnx_classifier"
+        if runtime:
+            candidates = [runtime]
+        else:
+            candidates = list(policy.allowed_runtimes)
+            if onnx_bundle:
+                # an onnx_classifier bundle is checked on model.onnx first; blas_linear
+                # stays available only when the consumer asks for it explicitly.
+                candidates = [n for n in candidates if n.startswith("onnxruntime")] + [
+                    n for n in candidates if not n.startswith("onnxruntime")
+                ]
         reasons: list[str] = []
         for name in candidates:
             adapter = self._adapters.get(name)
             if adapter is None:
-                reasons.append(f"{name}: not registered")
+                reasons.append(
+                    f"{name}: not registered; valid runtimes: {', '.join(self.names)}"
+                )
                 continue
             if name not in policy.allowed_runtimes:
                 reasons.append(f"{name}: not allowed by consumer policy")
@@ -629,8 +654,21 @@ class RuntimeRegistry:
             if policy.require_provider not in ("cpu", "gpu", "any"):
                 raise TranspositionError(f"unknown require_provider {policy.require_provider!r}")
             if not adapter.supports(loaded):
-                reasons.append(f"{name}: not supported by this bundle or environment")
+                reasons.append(f"{name}: {self._unsupported_reason(name, adapter, loaded)}")
                 continue
+            if (
+                runtime is None
+                and onnx_bundle
+                and name == "blas_linear"
+                and any(n.startswith("onnxruntime") for n in policy.allowed_runtimes)
+            ):
+                raise TranspositionError(
+                    "onnx_classifier bundle cannot run on an onnxruntime runtime, and falling back to "
+                    "blas_linear would not execute model.onnx: "
+                    + "; ".join(reasons)
+                    + "; install onnxruntime (pip install 'hc-runtime[onnx]') or pass "
+                    "--runtime blas_linear to check the linear head instead"
+                )
             return adapter
         hint = loaded.manifest.runtime_hint
         raise TranspositionError(
@@ -718,6 +756,29 @@ class BundleScorer:
             )
             for logits in logits_list
         ]
+
+
+def guard_empty_input(scorer: Any, row: Any, decision: Any) -> Any:
+    """abstain (gray) when a scored feature vector is all zeros.
+
+    An empty text with zero signals hashes to the zero vector, and the head bias alone
+    could then return a confident accept; such an accept becomes gray. parity replay does not use this guard, so
+    parity_fixtures.jsonl keeps checking the raw model output on its zero fixture.
+    """
+    from dataclasses import replace
+
+    schema = scorer.loaded.manifest.feature_schema
+    vector = _features(extract_schema_features(row, schema) if schema is not None else row)
+    if not vector or any(value != 0.0 for value in vector):
+        return decision
+    if decision.decision != "accept":
+        # only a confident accept on an empty input is unsafe; reject and gray stay.
+        return decision
+    return replace(
+        decision,
+        decision="gray",
+        label_decisions={name: "gray" for name in decision.label_decisions},
+    )
 
 
 # ---------------------------------------------------------------- parity gate

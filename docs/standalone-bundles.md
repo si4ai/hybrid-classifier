@@ -61,7 +61,12 @@ hc-artifactd --bundle dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1
 
 Consumer policy wins over the manifest: `--require-provider cpu` (default) never selects a
 gpu runtime, and `--allowed-runtime` limits the candidates. `--runtime` forces one runtime
-but is still checked against consumer policy. Every runtime is loaded only after verification
+but is still checked against consumer policy. Without `--runtime`, an `onnx_classifier` bundle
+prefers `onnxruntime-cpu`/`onnxruntime-gpu`; if neither can run, the command fails and names the
+reason instead of silently falling back to `blas_linear` (pass `--runtime blas_linear` to check the
+linear head). An unknown `--runtime` lists the valid runtime names. `verify`, `parity`, `score`,
+`gate`, and `serve` accept the bundle as `<bundle>` or `--bundle <dir>`. `score` and `gate` return
+`gray` for an all-zero feature vector that the head bias alone would accept. Every runtime is loaded only after verification
 passes, and `hc bundle parity` checks that the runtime reproduces the fixtures.
 
 ## format transposition

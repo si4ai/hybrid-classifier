@@ -262,13 +262,16 @@ def _default_stat_block(
     raw: dict[str, Any] = {
         "hardware_target": "cpu-fp32" if target in ("cpu", "dual") else "gpu-fp32",
         "operating_profile": operating_profile,
-        "label_source": "gold",
+        # default export has no holdout eval: stat_block describes parity_fixtures.jsonl,
+        # which is synthetic, so never present it as a gold test_holdout evaluation.
+        "label_source": "synthetic",
         "n_samples": len(fixtures),
         "label_coverage": 1.0,
         "metrics": {},
         "routing_rates": _routing_stats(fixtures),
         "gray_band": {"policy": "threshold_band"},
         "eval_set_digest": f"sha256:{fixtures_digest}",
+        "eval_split": "parity_fixtures",
         "lineage": {
             "run_id": f"export:{classifier}:{version}",
             "artifact_version": version,

@@ -268,7 +268,7 @@ class BundleLineage:
         )
 
 
-LABEL_SOURCES = ("gold", "llm_judge", "mixed")
+LABEL_SOURCES = ("gold", "llm_judge", "mixed", "synthetic")
 ROUTING_RATE_KEYS = ("accept", "gray", "reject")
 ROUTING_RATE_SUM_TOLERANCE = 1e-4
 

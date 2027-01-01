@@ -7,7 +7,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 import sys
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from hybrid_classifier import __version__
 from hybrid_classifier.cli import output as cli_output
@@ -47,7 +47,7 @@ def _parse_jsonl_line(path: str | Path, line_number: int, line: str) -> Any:
 
 def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
     items: list[Item] = []
-    labels: list[list[str]] = []
+    labels: list[list[str]] = _GoldLabels()
     for idx, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
         line = line.strip()
         if not line:
@@ -67,8 +67,68 @@ def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
             if key in row and key not in meta:
                 meta[key] = row[key]
         items.append(Item(id=item_id, text=text, metadata=meta))
-        labels.append([str(x) for x in row.get("labels", [])])
+        labels.append(_row_labels(row, path, idx))
+        labels.from_label_key.append("labels" not in row and "label" in row)  # type: ignore[attr-defined]
     return items, labels
+
+
+class _GoldLabels(list):
+    """gold label rows plus, per row, whether the row used "label" instead of "labels"."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.from_label_key: list[bool] = []
+
+
+def _normalize_label_key_gold(cfg: Any, classifier: str, gold: Sequence[Sequence[str]]) -> list[list[str]]:
+    """binary tasks: a "label" string naming another class is a negative row.
+
+    Binary gold is the positive label or an empty set. Rows written with a single
+    "label" string often name the negative class (for example "core_runtime_bug"
+    against positive "install_or_env_issue"); map those to []. Rows that used the
+    "labels" list keep the strict unknown-label check.
+    """
+    flags = getattr(gold, "from_label_key", None)
+    out = [list(row) for row in gold]
+    if not flags:
+        return out
+    spec = cfg.classifiers.get(classifier)
+    if spec is None or getattr(spec, "task", "binary") != "binary" or len(getattr(spec, "labels", ())) != 1:
+        return out
+    positive = str(spec.labels[0])
+    for idx, (row, from_label) in enumerate(zip(out, flags)):
+        if from_label and len(row) == 1 and row[0] != positive:
+            out[idx] = []
+    return out
+
+
+def _row_labels(row: Mapping[str, Any], path: str | Path, line_number: int) -> list[str]:
+    """gold labels of one JSONL row: "labels" (list), else "label" (string or list).
+
+    A row with "label" but no "labels" used to load as unlabeled, so train fitted an
+    all-negative head and eval reported support 0 with exit 0. Such rows now use
+    "label". A row with neither key stays unlabeled, as before (predict/classify
+    inputs carry no gold). A non-list "labels" or a non-string "label" fails loudly.
+    """
+    if "labels" in row:
+        raw = row["labels"]
+        if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
+            raise ValueError(
+                f"invalid labels in {path} at line {line_number}: 'labels' must be a list of label "
+                f"strings (use [] for a negative row), got {type(raw).__name__}"
+            )
+        return [str(x) for x in raw]
+    if "label" in row:
+        raw = row["label"]
+        if isinstance(raw, (list, tuple)):
+            return [str(x) for x in raw]
+        if isinstance(raw, str):
+            return [raw]
+        raise ValueError(
+            f"invalid label in {path} at line {line_number}: 'label' must be a string or a list of "
+            f"strings, got {type(raw).__name__}"
+        )
+    return []
 
 
 def _cmd_validate_config(args: argparse.Namespace) -> int:
@@ -227,6 +287,7 @@ def _cmd_train_inner(args: argparse.Namespace) -> int:
         )
         return 0
     items, gold = _load_jsonl_items(args.input)
+    gold = _normalize_label_key_gold(cfg, args.classifier, gold)
     report_progress(stage="train", progress_pct=25, stage_detail=f"fitting on {len(items)} rows")
     version = catalog.train(
         args.classifier,
@@ -920,6 +981,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         cli_output.emit({pname: m.to_dict() for pname, m in est_metrics.items()}, args)
         return 0
     items, gold = _load_jsonl_items(args.input)
+    gold = _normalize_label_key_gold(cfg, args.classifier, gold)
     metrics = catalog.evaluate(args.classifier, items, gold, profiles=profiles)
     payload: dict[str, Any] = {pname: asdict(m) for pname, m in metrics.items()}
     spec = cfg.classifiers[args.classifier]

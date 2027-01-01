@@ -639,7 +639,7 @@ def _command_from_argv(argv: Sequence[str]) -> str:
         if token.startswith("-"):
             break
         words.append(token)
-        if len(words) == 1 and words[0] not in ("loop", "budget"):
+        if len(words) == 1 and words[0] not in ("loop", "budget", "bundle", "telemetry"):
             break
         if len(words) == 2:
             break
