@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.3.1 - 2027-01-01
+
+### added
+
+- 0.3.1: show backend, precheck, and bundle fields on dashboard cards
+- 0.3.1: standalone hc-runtime packaging split, hc_gate.sh, and slim container
+- 0.3.1: automatic ONNX export, runtime matrix, and live parity proof
+- 0.3.1: resolve remeasure nits, manifest metadata, and Windows pid check
+
+### changed
+
+- PyPI hybrid-classifier 0.3.0 rejects default bundles written by 0.3.1, including plain hc train exports, because of unknown stat_block fields model_backend and target_perf_range. Consumers of those bundles must upgrade to 0.3.1 first.
+- 0.3.1: agent-first README refresh and default-on meta shadow logging
+- keep Windows startup variables in standalone runtime subprocess
+- load pyproject with tomli on Python 3.10
+
+### security & provenance
+
+- **rco security scan:** version `0.4.8`; outcome `not recorded` (findings: not recorded)
+- **scan classifiers:** none
+- **hc / hc-runtime:** version `hc 0.2.4`; verification `not recorded`
+- **shipped classifier bundles:** `hc_judge_router` (id=`v0001`, manifest_sha256=`e9e9de0a5fb210eb6b745ef8710db0db820559cf81986a547af25c15ca2def5b`, mode=`not recorded`); `hc_label_noise_triage` (id=`v0001`, manifest_sha256=`0911956da2c07497f4ca986b8fc45e85c1d09a2a42df519339faf6b1bb48ae7f`, mode=`not recorded`); `hc_warm_start_selector` (id=`v0001`, manifest_sha256=`af2cb184f01f21d237e0a2ec2a47b8bf9859a042d4d271b26699bce1221c5400`, mode=`not recorded`)
