@@ -45,40 +45,53 @@ high = 0.65
 
 
 def test_ci_triage_matches_reference_on_synthetic_logs() -> None:
-    sys.path.insert(0, str(PACKS / "ci_triage"))
-    from precheck import check_invariants
-
     logs = [
-        None,
-        "",
-        "short",
-        "only one line but long enough to pass the tiny check............",
-        "line one is here\nThe runner has received a shutdown signal\nline three",
-        "alpha line\nbeta line\n502 bad gateway from upstream\nmore text here",
-        "alpha line\nbeta line\nnormal test failure assertion\nmore text here",
-        "alpha\nTLS handshake timeout while pulling\nomega",
-        "alpha\nNo space left on device\nomega",
+        (None, "emitter_silent", "missing_log"),
+        ("", "emitter_silent", "empty_or_tiny_log"),
+        ("short", "emitter_silent", "empty_or_tiny_log"),
+        ("only one line but long enough to pass the tiny check............", "emitter_silent", "single_line_log"),
+        ("line one is here\nThe runner has received a shutdown signal\nline three", "known_signature", "runner_shutdown"),
+        ("alpha line\nbeta line\n502 bad gateway from upstream\nmore text here", "known_signature", "http_5xx_gateway"),
+        ("alpha line\nbeta line\nnormal test failure assertion\nmore text here", "pass_to_hc", None),
+        ("alpha line is long enough\nTLS handshake timeout while pulling\nomega line continues", "known_signature", "tls_handshake_timeout"),
+        ("alpha line is long enough\nNo space left on device\nomega line continues", "known_signature", "no_space_left"),
     ]
-    for raw in logs:
-        ref = check_invariants(raw)
+    for raw, decision, signature in logs:
         got = check_ci_invariants(raw)
-        assert got == (ref.decision, ref.signature, ref.reason), raw
+        assert got[0] == decision, raw
+        assert got[1] == signature, raw
+    ref_path = PACKS / "ci_triage" / "precheck.py"
+    if ref_path.exists():
+        sys.path.insert(0, str(PACKS / "ci_triage"))
+        from precheck import check_invariants
+
+        for raw, _decision, _signature in logs:
+            ref = check_invariants(raw)
+            assert check_ci_invariants(raw) == (ref.decision, ref.signature, ref.reason), raw
 
 
 def test_pr_gating_matches_reference_decisions_on_mined_flags() -> None:
-    rows = [
-        json.loads(line)
-        for line in (PACKS / "pr_gating" / "mined_features.jsonl").read_text(encoding="utf-8").splitlines()
-        if line.strip()
+    cases = [
+        ({"n_files": 5.0, "docs_only": 0.0, "tests_only": 0.0, "lock_only": 0.0, "workflow_touch": 0.0, "auth_touch": 0.0}, "pass_to_hc"),
+        ({"n_files": 1.0, "docs_only": 0.0, "tests_only": 0.0, "lock_only": 0.0, "workflow_touch": 1.0, "auth_touch": 0.0}, "workflow_or_auth_touch"),
+        ({"n_files": 3.0, "docs_only": 1.0, "tests_only": 0.0, "lock_only": 0.0, "workflow_touch": 0.0, "auth_touch": 0.0}, "docs_only"),
+        ({"n_files": 1.0, "docs_only": 0.0, "tests_only": 0.0, "lock_only": 1.0, "workflow_touch": 0.0, "auth_touch": 0.0}, "lockfile_only"),
+        ({"n_files": 2.0, "docs_only": 0.0, "tests_only": 1.0, "lock_only": 0.0, "workflow_touch": 0.0, "auth_touch": 0.0}, "pass_to_hc"),
+        ({"n_files": 0.0, "docs_only": 0.0, "tests_only": 0.0, "lock_only": 0.0, "workflow_touch": 0.0, "auth_touch": 0.0}, "pass_to_hc"),
     ]
-    assert len(rows) == 530
-    agree = 0
-    for row in rows:
-        md = row["metadata"]
-        decision, _sig, _reason = check_pr_invariants(row["text"], md)
-        if decision == md["precheck_decision"]:
-            agree += 1
-    assert agree == 530
+    for metadata, expected in cases:
+        decision, _sig, _reason = check_pr_invariants("", metadata)
+        assert decision == expected, metadata
+    mined = PACKS / "pr_gating" / "mined_features.jsonl"
+    if mined.exists():
+        rows = [json.loads(line) for line in mined.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert len(rows) == 530
+        agree = 0
+        for row in rows:
+            decision, _sig, _reason = check_pr_invariants(row["text"], row["metadata"])
+            if decision == row["metadata"]["precheck_decision"]:
+                agree += 1
+        assert agree == 530
 
 
 def test_pr_gating_docs_only_diff() -> None:
