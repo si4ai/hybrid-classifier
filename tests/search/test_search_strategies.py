@@ -43,7 +43,7 @@ ALL_STRATEGIES = (
 )
 NEW_STRATEGIES = ALL_STRATEGIES[2:]
 ADAPTIVE = ("bayesian", "evolutionary", "bandit", "local_search")
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _space() -> SearchSpace:

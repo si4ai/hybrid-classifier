@@ -370,7 +370,7 @@ def test_inference_never_imports_torch(tmp_path: Path) -> None:
         ]
     )
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
     assert proc.stdout.strip() == "bad="
 
@@ -554,7 +554,7 @@ def _cli_config(tmp_path: Path, model_dir: Path) -> Path:
 
 def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
     env.pop("HC_META_SHADOW_LOG", None)
     return subprocess.run(
         [
@@ -616,7 +616,7 @@ def test_cli_predict_encoder_attribute_error_exits_2_json(tmp_path: Path) -> Non
     d = _export_dir(tmp_path)
     cfg = _cli_config(tmp_path, d)
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[2] / "src")
     env.pop("HC_META_SHADOW_LOG", None)
     code = "\n".join(
         [

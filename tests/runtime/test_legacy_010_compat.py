@@ -15,7 +15,7 @@ from hybrid_classifier.runtime import ArtifactStore
 from hybrid_classifier.runtime.catalog import ClassifierCatalog
 from hybrid_classifier.telemetry.violations import ManifestHashMismatchError
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 EXAMPLE_INPUT = REPO / "examples" / "rco_concepts.labeled.jsonl"
 
 TRAIN_ROWS = [

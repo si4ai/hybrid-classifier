@@ -48,4 +48,5 @@ hybrid_classifier = ["models/**/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-q"

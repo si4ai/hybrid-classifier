@@ -107,7 +107,7 @@ def test_parallel_runner_respects_max_workers_cap_and_isolates_failures() -> Non
 
 
 def test_end_to_end_halving_runner_and_no_raw_payloads_in_bundle(tmp_path: Path) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     cfg = load_config(repo_root / "examples" / "hybrid-classifier.toml")
     secret = "SECRET_PAYLOAD_SHOULD_NOT_APPEAR"
     data_path = _write_dataset(tmp_path / "data.jsonl", secret_marker=secret)
@@ -158,7 +158,7 @@ def test_end_to_end_halving_runner_and_no_raw_payloads_in_bundle(tmp_path: Path)
 
 
 def test_cli_search_and_cross_env_collate(tmp_path: Path) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     cfg_path = repo_root / "examples" / "hybrid-classifier.toml"
     data_path = _write_dataset(tmp_path / "data.jsonl")
     space_path = tmp_path / "search_space.toml"

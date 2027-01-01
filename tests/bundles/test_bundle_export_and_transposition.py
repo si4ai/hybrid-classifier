@@ -29,7 +29,7 @@ from hybrid_classifier.bundles.transposition import (
 )
 from hybrid_classifier.bundles import transposition as transposition_module
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "src"
 UNSIGNED = SignaturePolicy(allow_unsigned=True)
 

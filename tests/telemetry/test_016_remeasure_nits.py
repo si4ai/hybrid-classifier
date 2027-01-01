@@ -37,7 +37,7 @@ def _bundle(
 
 
 def _readme() -> str:
-    return (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    return (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
 
 
 # nit 1: runless spellings and run_id whitespace normalize to one key.

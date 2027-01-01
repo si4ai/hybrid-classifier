@@ -23,7 +23,7 @@ from hybrid_classifier.runtime.artifacts import ArtifactStore
 from hybrid_classifier.runtime.catalog import ClassifierCatalog
 from hybrid_classifier.telemetry.violations import ManifestHashMismatchError
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 
 
 def _rows(n: int = 60, seed: int = 3) -> list[dict]:

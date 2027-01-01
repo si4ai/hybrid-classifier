@@ -16,7 +16,7 @@ from hybrid_classifier.cli.main import _load_jsonl_items, _load_jsonl_targets
 from hybrid_classifier.cli.main import main as cli_main
 from hybrid_classifier.config.loader import load_config
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 EXAMPLE_CONFIG = REPO / "examples" / "hybrid-classifier.toml"
 
 PROFILES_LIST_CONFIG = """

@@ -42,7 +42,7 @@ from hybrid_classifier.bundles import (
 )
 from hybrid_classifier.bundles import verify as verify_module
 
-SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "hybrid_classifier"
+SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "hybrid_classifier"
 
 
 # ---------------------------------------------------------------- helpers

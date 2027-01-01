@@ -15,7 +15,7 @@ from hybrid_classifier.cli.output import (
     resolve_output_format,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = REPO_ROOT / "examples"
 
 AGENT_COMMANDS = (
