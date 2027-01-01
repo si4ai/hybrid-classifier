@@ -1,8 +1,8 @@
 # CodeQL code scanning (free on public repos): Python sources and the
 # workflow files themselves. The job lives in the shared si4ai/.github
 # codeql workflow, called at a full commit sha.
-# The pull request, merge queue and push runs are the codeql job in
-# ci.yml, which ci_gate covers. This file keeps only the weekly and
+# The pull request, merge queue and push runs are the codeql_python and
+# codeql_actions jobs in ci.yml, which ci_gate covers. This file keeps only the weekly and
 # manual runs; nothing waits on them.
 name: codeql
 
@@ -19,10 +19,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  analyze:
+  codeql_python:
     permissions:
       contents: read
       security-events: write
-    uses: si4ai/.github/.github/workflows/codeql.yml@01a85e5f5415e6682930eecc1485723719c457df
+    uses: si4ai/.github/.github/workflows/codeql.yml@18991fb34b994b8f343caa91aa1754c360342a06
     with:
-      languages: '["python", "actions"]'
+      languages: '["python"]'
+
+  codeql_actions:
+    permissions:
+      contents: read
+      security-events: write
+    uses: si4ai/.github/.github/workflows/codeql.yml@18991fb34b994b8f343caa91aa1754c360342a06
+    with:
+      languages: '["actions"]'

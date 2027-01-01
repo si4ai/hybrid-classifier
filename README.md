@@ -427,6 +427,16 @@ base_encoder = "hash_projection"
 epochs = 15
 ```
 
+### standalone bundle export (`hc export`, `hc bundle`)
+
+`hc export` writes a trained artifact version as a standalone bundle (`manifest.json`,
+`head_linear.json` or `model.onnx`, `calibration.json`, `parity_fixtures.jsonl`), optionally
+signed with ed25519. `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
+signed manifest against pinned public keys before loading anything, then check parity or score
+feature rows on a runtime chosen by consumer policy (`--require-provider cpu` by default).
+Score output is formatted as `json`, `md`, or `jsonl` and exits 0 for accept, 1 for reject,
+and 2 for gray. See [docs/standalone-bundles.md](docs/standalone-bundles.md).
+
 ### optional ONNX Runtime encoder (`hc export-onnx`)
 
 Install the optional extra with `pip install 'hybrid-classifier[onnx]'`
@@ -530,9 +540,12 @@ step-by-step guide.
   recall, F1, per-class metrics, gray-zone rate per profile), and promote/rollback (held-out
   gate; rejected candidates never become current; `hc loop rollback` returns to the previously
   promoted version). Every stage records a `ResourceMonitor` snapshot and elapsed time.
-- **CI:** `.github/workflows/ci.yml` runs pytest on Python 3.10-3.13, package build plus
-  `twine check` and a wheel CLI smoke test, ASCII and basic hygiene checks, and a `ci_gate`
-  aggregator that is green only when every job succeeded.
+- **CI:** `.github/workflows/ci.yml` calls the shared `si4ai/.github` core workflow to run
+  pytest on Python 3.10 (and 3.11 and 3.13 for dependency changes and releases), package
+  checks, and ASCII and basic hygiene checks, plus the local SPIN protocol checks. The
+  `ci_gate` job is green only when every planned job succeeded. Pull request text is checked
+  by the separate `.github/workflows/pr_text.yml`, and daily off-peak OS checks run in
+  `.github/workflows/pytest-os.yml`.
 
 ```bash
 hc serve --config examples/hybrid-classifier.toml --host 127.0.0.1 --port 8765
@@ -690,3 +703,46 @@ continuous target instead of assigning labels. See `examples/hybrid-estimator.to
   configured task. `hc serve` serves estimators through `POST /classify`.
 - **Library:** `ClassifierCatalog.train_estimator`, `predict`, and
   `evaluate_estimator`.
+
+## standalone bundles, CLI gates, and hc-artifactd
+
+Export a trained artifact version as a signed standalone bundle (`hc export`) and run it
+without the training stack via CLI gates or the stdlib local daemon. See
+[docs/standalone-bundles.md](docs/standalone-bundles.md) for the full contract.
+
+```bash
+# script / CI gate with non-colliding exit codes (0 accept, 1 reject, 2 gray, 3 verify error, 4 runtime error)
+hc bundle gate --bundle dist/rco-bundle --keyring trust-keys.json --input rows.jsonl --profile precision --format json
+
+# local loopback HTTP daemon with atomic reload/rollback and optional HMAC webhooks
+hc-artifactd --bundle dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766
+# equivalent subcommand:
+hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766
+```
+
+- **Exit codes (`hc bundle score` and `hc bundle gate`):** `0` accept, `1` reject (or gray
+  with `--fail-on-gray`), `2` gray (or `--gray-exit-code`), `3` bundle verification /
+  signature / trust / schema error, `4` runtime / input / CLI usage error.
+- **`hc-artifactd`:** stdlib `ThreadingHTTPServer` bound strictly to `127.0.0.1` by default
+  (`--allow-non-local` required otherwise). Serves `GET /health`, `GET /info`, `POST /score`
+  (single or batch, `--max-body-bytes` default `1048576`, `?format=json|md|jsonl`), and
+  `POST /reload` (optional `--reload-token`, atomic verified swap with rollback on failure).
+  Optional `--webhook-url` dispatches non-blocking HMAC-SHA256 signed events over a bounded
+  queue with raw input redacted by default.
+
+## Classifiers
+
+`hybrid-classifier` provides the training, calibration, signed bundle export, and inference runtime used across the si4ai ecosystem:
+
+| repo | classifier | mode | where it runs |
+|---|---|---|---|
+| `repo-context-optimizer` | `rco_concepts` | shadow / live bundle | local CLI & context selection |
+| `the-mill` | `mill_topics` | shadow | cloud-office event routing |
+| `agent-efficiency-dashboard` | `aed_proxy_vs_outcome`, `aed_task_complexity` | shadow | efficiency evaluation pipeline |
+| `hybrid-classifier` | `telemetry_triage` (additive shadow hook) | shadow (`shadow_only=true`, fail-open) | `hc telemetry eval` alongside 100% deterministic hard alerts |
+
+### Deterministic telemetry evaluation and OS service wrappers
+
+- `hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1` evaluates scored-request JSONL with 100% deterministic hard alerts (`routing_drift`, `error_spike`, `latency_spike`, `schema_mismatch`, `corrupt_input`, `empty_input`). Optional `--shadow-bundle` runs an additive fail-open shadow classifier that never overrides deterministic alerts.
+- `hc bundle service-template --platform systemd|launchd|windows --bundle PATH --keyring PATH` generates least-privilege OS service definitions for `hc-artifactd` with loopback binding and no embedded plaintext secrets.
+- See [docs/telemetry-and-services.md](docs/telemetry-and-services.md) for schema, thresholds, and installation details.

@@ -1,0 +1,494 @@
+"""export a trained hc artifact version into a standalone signed bundle."""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass, field
+import json
+import math
+from pathlib import Path
+import shutil
+from typing import Any, Mapping, Sequence
+
+from hybrid_classifier.bundles.manifest import (
+    AdvisoryStatBlock,
+    ArtifactLicense,
+    BundleError,
+    BundleManifest,
+    FeatureSpec,
+    ManifestError,
+    TextPreprocessSpec,
+    assert_finite_floats,
+    is_valid_runner_version,
+    loads_strict_json,
+    sha256_file,
+    stage_bundle_atomic,
+)
+from hybrid_classifier.bundles.signing import Ed25519Provider, SignaturePolicy, sign_manifest
+from hybrid_classifier.bundles.transposition import (
+    CALIBRATION_FILE,
+    LINEAR_HEAD_FILE,
+    ONNX_MODEL_FILE,
+    PARITY_FIXTURES_FILE,
+    BlasLinearRuntime,
+    ConsumerPolicy,
+    LoadedBundle,
+    ParityResult,
+    RuntimeRegistry,
+    TranspositionError,
+    decide_from_logits,
+    run_parity_check,
+)
+
+EXPORT_TARGETS = ("cpu", "gpu", "both")
+LINEAR_HEAD_TYPES = ("linear_logistic", "prototype")
+
+
+class ExportError(BundleError):
+    """export input is missing or unsupported."""
+
+
+@dataclass
+class ExportResult:
+    target: str
+    bundles: dict[str, str]
+    dual: bool
+    signed: bool
+    parity: dict[str, Any] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "target": self.target,
+            "bundles": dict(self.bundles),
+            "dual": self.dual,
+            "signed": self.signed,
+            "parity": self.parity,
+            "notes": list(self.notes),
+        }
+
+
+def resolve_artifact_version_dir(
+    artifact_dir: str | Path,
+    classifier: str,
+    version: str | None = None,
+) -> Path:
+    """return artifacts/<classifier>/<version>, or the current promoted version."""
+
+    root = Path(artifact_dir) / classifier
+    if not root.is_dir():
+        raise ExportError(f"no artifacts for classifier {classifier!r} under {artifact_dir}")
+    if version is None or version == "current":
+        link = root / "current"
+        if not link.exists():
+            raise ExportError(f"classifier {classifier!r} has no current promoted version")
+        version = Path(link.readlink()).name if link.is_symlink() else link.resolve().name
+    v_dir = root / version
+    if not v_dir.is_dir():
+        raise ExportError(f"artifact version {version!r} not found for classifier {classifier!r}")
+    return v_dir
+
+
+def _read_json(path: Path) -> Any:
+    if not path.is_file():
+        raise ExportError(f"missing {path.name} in {path.parent}")
+    return loads_strict_json(path.read_bytes())
+
+
+def _json_bytes(payload: Any) -> bytes:
+    assert_finite_floats(payload)
+    return (json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
+def _reference_logits(head: Mapping[str, Any], features: Sequence[float]) -> dict[str, float]:
+    loaded = LoadedBundle(Path("."), None, {}, "")  # type: ignore[arg-type]
+    runtime = BlasLinearRuntime()
+    kind = head.get("type")
+    labels = list(head.get("labels", ()))
+    x = [float(v) for v in features]
+    if kind == "linear_logistic":
+        return {
+            label: float(head["biases"][label]) + sum(float(w) * xi for w, xi in zip(head["weights"][label], x))
+            for label in labels
+        }
+    del loaded, runtime
+    if kind == "prototype":
+        norm = math.sqrt(sum(v * v for v in x)) or 1.0
+        xn = [v / norm for v in x]
+        scale = float(head.get("scale", 1.0))
+        out = {}
+        for label in labels:
+            sim_pos = sum(a * float(b) for a, b in zip(xn, head["positive"][label]))
+            sim_neg = sum(a * float(b) for a, b in zip(xn, head["negative"][label]))
+            out[label] = max(-60.0, min(60.0, scale * (sim_pos - sim_neg)))
+        return out
+    raise ExportError(f"unsupported head type {kind!r}")
+
+
+def _default_fixture_inputs(head: Mapping[str, Any], calibration: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """deterministic inputs: zero vector, per-label scaled weight directions, and a few fixed patterns."""
+
+    dims = int(head.get("dims", 0))
+    if dims <= 0:
+        raise ExportError("head.json has no dims")
+    profiles = sorted((calibration.get("profiles") or {"balanced": {}}).keys())
+    vectors: list[list[float]] = [[0.0] * dims]
+    vectors.append([1.0] * dims)
+    vectors.append([-1.0] * dims)
+    vectors.append([1.0 if i % 2 == 0 else -1.0 for i in range(dims)])
+    if head.get("type") == "linear_logistic":
+        for label in head.get("labels", ()):
+            w = [float(v) for v in head["weights"][label]]
+            norm = math.sqrt(sum(v * v for v in w)) or 1.0
+            for scale in (-8.0, -1.0, 0.0, 1.0, 8.0):
+                vectors.append([scale * v / norm for v in w])
+    rows = []
+    for profile in profiles:
+        for vec in vectors:
+            rows.append({"features": vec, "operating_profile": profile})
+    return rows
+
+
+def build_parity_fixtures(
+    head: Mapping[str, Any],
+    calibration: Mapping[str, Any],
+    inputs: Sequence[Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    rows_in = list(inputs) if inputs else _default_fixture_inputs(head, calibration)
+    fixtures = []
+    for row in rows_in:
+        features = [float(v) for v in row["features"]]
+        profile = str(row.get("operating_profile", "balanced"))
+        label = row.get("label")
+        logits = _reference_logits(head, features)
+        decision = decide_from_logits(
+            logits,
+            calibration,
+            profile,
+            artifact_digest="",
+            runtime_used="reference",
+            label=label,
+        )
+        fixture: dict[str, Any] = {
+            "features": features,
+            "operating_profile": profile,
+            "expected": {
+                "decision": decision.decision,
+                "logits": decision.logits,
+                "calibrated_scores": decision.calibrated_scores,
+                "margins": decision.margins,
+            },
+        }
+        if label is not None:
+            fixture["label"] = label
+        fixtures.append(fixture)
+    return fixtures
+
+
+def _fixture_bytes(fixtures: Sequence[Mapping[str, Any]]) -> bytes:
+    assert_finite_floats(list(fixtures))
+    return "".join(json.dumps(f, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n" for f in fixtures).encode("utf-8")
+
+
+def _routing_stats(fixtures: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+    counts = {"accept": 0, "gray": 0, "reject": 0}
+    for f in fixtures:
+        counts[f["expected"]["decision"]] += 1
+    total = max(len(fixtures), 1)
+    rates = {k: round(v / total, 6) for k, v in counts.items()}
+    drift = round(1.0 - sum(rates.values()), 6)
+    if drift:
+        biggest = max(rates, key=lambda k: rates[k])
+        rates[biggest] = round(rates[biggest] + drift, 6)
+    return rates
+
+
+def _load_signing_key(path: str | Path) -> bytes:
+    data = Path(path).read_bytes()
+    if len(data) == 32:
+        return data
+    text = data.decode("ascii", errors="strict").strip()
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except Exception as exc:
+        raise ExportError("signing key must be 32 raw bytes or base64 of 32 bytes") from exc
+    if len(raw) != 32:
+        raise ExportError("signing key must decode to 32 bytes")
+    return raw
+
+
+def _default_stat_block(
+    *,
+    target: str,
+    operating_profile: str,
+    fixtures: Sequence[Mapping[str, Any]],
+    fixtures_digest: str,
+    classifier: str,
+    version: str,
+    overrides: Mapping[str, Any] | None,
+) -> AdvisoryStatBlock:
+    raw: dict[str, Any] = {
+        "hardware_target": "cpu-fp32" if target in ("cpu", "dual") else "gpu-fp32",
+        "operating_profile": operating_profile,
+        "label_source": "gold",
+        "n_samples": len(fixtures),
+        "label_coverage": 1.0,
+        "metrics": {},
+        "routing_rates": _routing_stats(fixtures),
+        "gray_band": {"policy": "threshold_band"},
+        "eval_set_digest": f"sha256:{fixtures_digest}",
+        "lineage": {
+            "run_id": f"export:{classifier}:{version}",
+            "artifact_version": version,
+            "schema_version": "hc.bundle.v1",
+            "producer_loop": "export",
+        },
+    }
+    if overrides:
+        raw.update(dict(overrides))
+    return AdvisoryStatBlock.from_dict(raw)
+
+
+def _write_bundle(
+    out_dir: Path,
+    files: Mapping[str, bytes],
+    manifest: BundleManifest,
+    *,
+    signing_key: bytes | None,
+    key_id: str | None,
+) -> BundleManifest:
+    staged = stage_bundle_atomic(out_dir, files, manifest)
+    if signing_key is None:
+        return staged
+    if not key_id:
+        raise ExportError("--key-id is required when --signing-key is given")
+    signed = sign_manifest(staged, provider=Ed25519Provider(), private_key=signing_key, key_id=key_id)
+    (out_dir / "manifest.json").write_bytes(
+        json.dumps(signed.to_dict(), sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+    )
+    return signed
+
+
+def _parity_for(
+    bundle_dir: Path,
+    runtime: str,
+    keyring: Any,
+    policy: SignaturePolicy | None,
+    eps: float,
+    registry: RuntimeRegistry | None = None,
+) -> ParityResult:
+    try:
+        return run_parity_check(
+            bundle_dir,
+            runtime,
+            keyring=keyring,
+            policy=policy,
+            consumer_policy=ConsumerPolicy(
+                require_provider="any",
+                allowed_runtimes=(*ConsumerPolicy().allowed_runtimes, runtime),
+            ),
+            eps=eps,
+            registry=registry,
+        )
+    except BundleError as exc:
+        return ParityResult(False, runtime, 0, [str(exc)], eps)
+
+
+def _coerce_feature_schema(value: Sequence[Any] | None) -> tuple[FeatureSpec, ...] | None:
+    """validate export-time feature_schema (FeatureSpec objects or manifest dicts)."""
+
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Sequence):
+        raise ExportError("feature_schema must be a list of feature specs")
+    try:
+        specs = tuple(item if isinstance(item, FeatureSpec) else FeatureSpec.from_dict(item) for item in value)
+        if not specs:
+            raise ManifestError("feature_schema must not be empty when present")
+    except ManifestError as exc:
+        raise ExportError(f"invalid feature_schema: {exc}") from exc
+    return specs
+
+
+def _coerce_text_preprocess(value: Any) -> TextPreprocessSpec | None:
+    """validate export-time text_preprocess (TextPreprocessSpec or manifest dict)."""
+
+    if value is None or isinstance(value, TextPreprocessSpec):
+        return value
+    try:
+        return TextPreprocessSpec.from_dict(value)
+    except ManifestError as exc:
+        raise ExportError(f"invalid text_preprocess: {exc}") from exc
+
+
+def export_standalone_bundle(
+    artifact_version_dir: str | Path,
+    output_dir: str | Path,
+    *,
+    target: str = "cpu",
+    license_id: str = "LicenseRef-unspecified",
+    terms_ref: str | None = None,
+    signing_key: str | Path | None = None,
+    key_id: str | None = None,
+    eps: float = 1e-5,
+    fixture_inputs: Sequence[Mapping[str, Any]] | None = None,
+    onnx_model: str | Path | None = None,
+    stat_block: Mapping[str, Any] | None = None,
+    operating_profile: str = "balanced",
+    gpu_runtime: str = "onnxruntime-gpu",
+    registry: RuntimeRegistry | None = None,
+    feature_schema: Sequence[Any] | None = None,
+    text_preprocess: Mapping[str, Any] | Any | None = None,
+    min_runner_version: str | None = None,
+) -> ExportResult:
+    """export one artifact version directory as a standalone bundle.
+
+    target cpu writes one cpu bundle. target gpu writes one gpu bundle. target both
+    writes one dual bundle only when the cpu and gpu runtimes both pass
+    parity_fixtures.jsonl within eps; otherwise it writes <output>-cpu and
+    <output>-gpu sibling bundles with separate manifests and sibling_bundles refs.
+    """
+
+    if target not in EXPORT_TARGETS:
+        raise ExportError(f"--target must be one of {EXPORT_TARGETS}, got {target!r}")
+    src = Path(artifact_version_dir)
+    head = _read_json(src / "head.json")
+    if head.get("type") not in LINEAR_HEAD_TYPES:
+        raise ExportError(
+            f"head type {head.get('type')!r} is not exportable yet; supported: {LINEAR_HEAD_TYPES}"
+        )
+    profiles = _read_json(src / "profiles.json")
+    calibrator = None
+    if (src / "calibrator.json").is_file():
+        calibrator = _read_json(src / "calibrator.json")
+    source_manifest = _read_json(src / "manifest.json") if (src / "manifest.json").is_file() else {}
+    classifier = str(source_manifest.get("classifier") or src.parent.name)
+    version = str(source_manifest.get("version") or src.name)
+    labels = list(head.get("labels", ()))
+    calibration = {"calibrator": calibrator or {"method": "none"}, "profiles": profiles, "labels": labels}
+
+    files: dict[str, bytes] = {
+        LINEAR_HEAD_FILE: _json_bytes(head),
+        CALIBRATION_FILE: _json_bytes(calibration),
+    }
+    if onnx_model is not None:
+        files[ONNX_MODEL_FILE] = Path(onnx_model).read_bytes()
+    fixtures = build_parity_fixtures(head, calibration, fixture_inputs)
+    files[PARITY_FIXTURES_FILE] = _fixture_bytes(fixtures)
+    fixtures_digest = sha256_file_bytes(files[PARITY_FIXTURES_FILE])
+
+    license_block = ArtifactLicense(identifier=license_id, terms_ref=terms_ref)
+    key_bytes = _load_signing_key(signing_key) if signing_key is not None else None
+    artifact_type = "onnx_classifier" if ONNX_MODEL_FILE in files else "linear_classifier"
+    schema_specs = _coerce_feature_schema(feature_schema)
+    preprocess_spec = _coerce_text_preprocess(text_preprocess)
+    if min_runner_version is not None and not is_valid_runner_version(min_runner_version):
+        raise ExportError(f"min_runner_version {min_runner_version!r} is not a valid PEP 440 version")
+
+    def make_manifest(bundle_target: str, siblings: Sequence[str] = ()) -> BundleManifest:
+        return BundleManifest(
+            artifact_type=artifact_type,
+            classifier=classifier,
+            artifact_version=version,
+            license=license_block,
+            stat_block=_default_stat_block(
+                target=bundle_target,
+                operating_profile=operating_profile,
+                fixtures=fixtures,
+                fixtures_digest=fixtures_digest,
+                classifier=classifier,
+                version=version,
+                overrides=stat_block,
+            ),
+            target=bundle_target,
+            runtime_hint="blas_linear" if artifact_type == "linear_classifier" else "onnxruntime-cpu",
+            sibling_bundles=tuple(siblings),
+            feature_schema=schema_specs,
+            text_preprocess=preprocess_spec,
+            min_runner_version=min_runner_version,
+        )
+
+    out = Path(output_dir)
+    notes: list[str] = []
+    if key_bytes is None:
+        notes.append("bundle is unsigned; consumers reject unsigned bundles unless allow_unsigned is set")
+
+    if target in ("cpu", "gpu"):
+        _write_bundle(out, files, make_manifest(target), signing_key=key_bytes, key_id=key_id)
+        return ExportResult(target, {target: str(out)}, False, key_bytes is not None, {}, notes)
+
+    # target both: stage a candidate, check parity on cpu and gpu runtimes
+    candidate = out.parent / f".{out.name}.candidate"
+    if candidate.exists():
+        shutil.rmtree(candidate)
+    _write_bundle(candidate, files, make_manifest("dual"), signing_key=key_bytes, key_id=key_id)
+    unsigned_policy = SignaturePolicy(allow_unsigned=key_bytes is None)
+    keyring: Any = _self_keyring(key_bytes, key_id) if key_bytes is not None else []
+    cpu_runtime = "onnxruntime-cpu" if ONNX_MODEL_FILE in files else "blas_linear"
+    cpu_parity = _parity_for(candidate, cpu_runtime, keyring, unsigned_policy, eps, registry)
+    gpu_parity = _parity_for(candidate, gpu_runtime, keyring, unsigned_policy, eps, registry)
+    parity = {"cpu": cpu_parity.to_dict(), "gpu": gpu_parity.to_dict()}
+    shutil.rmtree(candidate, ignore_errors=True)
+
+    if cpu_parity.ok and gpu_parity.ok:
+        _write_bundle(out, files, make_manifest("dual"), signing_key=key_bytes, key_id=key_id)
+        return ExportResult("both", {"dual": str(out)}, True, key_bytes is not None, parity, notes)
+
+    cpu_dir = out.parent / f"{out.name}-cpu"
+    gpu_dir = out.parent / f"{out.name}-gpu"
+    _write_bundle(
+        cpu_dir,
+        files,
+        make_manifest("cpu", (gpu_dir.name,)),
+        signing_key=key_bytes,
+        key_id=key_id,
+    )
+    _write_bundle(
+        gpu_dir,
+        files,
+        make_manifest("gpu", (cpu_dir.name,)),
+        signing_key=key_bytes,
+        key_id=key_id,
+    )
+    if not gpu_parity.ok:
+        notes.append("gpu runtime did not pass parity; emitted sibling bundles")
+    if not cpu_parity.ok:
+        notes.append("cpu runtime did not pass parity; emitted sibling bundles")
+    return ExportResult(
+        "both",
+        {"cpu": str(cpu_dir), "gpu": str(gpu_dir)},
+        False,
+        key_bytes is not None,
+        parity,
+        notes,
+    )
+
+
+def sha256_file_bytes(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
+
+
+def _self_keyring(private_key: bytes, key_id: str | None) -> Any:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from hybrid_classifier.bundles.signing import TrustAnchor, TrustKeyring
+
+    public = (
+        Ed25519PrivateKey.from_private_bytes(private_key)
+        .public_key()
+        .public_bytes(encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw)
+    )
+    return TrustKeyring([TrustAnchor.from_public_key(key_id or "", "ed25519", public)])
+
+
+__all__ = [
+    "EXPORT_TARGETS",
+    "ExportError",
+    "ExportResult",
+    "build_parity_fixtures",
+    "export_standalone_bundle",
+    "resolve_artifact_version_dir",
+]

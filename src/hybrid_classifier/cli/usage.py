@@ -249,8 +249,19 @@ GUIDES: dict[str, CommandGuide] = {
     ),
     "hc collate": CommandGuide(
         example="hc collate --input workstation.json --input cloud.json --output merged.json",
-        examples=("hc collate --input workstation.json --input cloud.json --output merged.json",),
-        defaults=("--output defaults to stdout.", "--format defaults to md (choices: md, markdown, json); markdown renders leaderboard, complementarity, and top misses."),
+        examples=(
+            "hc collate --input workstation.json --input cloud.json --output merged.json",
+            "hc collate --wave-manifest waves/wave-0001/wave_manifest.json --json-out waves/wave-0001/collate_summary.json --slice-gate gold:micro_f1:0.0 --slice-gate llm_judge:micro_f1:-0.02",
+        ),
+        defaults=(
+            "--output defaults to stdout.",
+            "--format defaults to md (choices: md, markdown, json); markdown renders leaderboard, complementarity, and top misses.",
+            "--wave-manifest runs the two-loop collate barrier: quorum, quarantine, frozen-validation recalibration, and deterministic drift gates.",
+            "--strict-quorum defaults to true; a missing expected shard is an explicit failure. Use --no-strict-quorum to allow quorum_min_shards.",
+            "lineage join checks admitted shards only; failed and quarantined shards are excluded, and an admitted shard with missing or mismatched lineage fails.",
+            "--shadow-only records verdict shadow_only and never promotes. --require-reload-zero fails closed unless reloaded scores match recorded frozen-validation scores.",
+            "--slice-gate NAME:METRIC:MIN_DELTA is repeatable. --calibration-method is none, temperature, or platt (default temperature), fitted on the frozen validation split only.",
+        ),
         precedence="precedence: hc collate reads no .toml config.",
     ),
     "hc mcp": CommandGuide(
@@ -296,6 +307,90 @@ GUIDES: dict[str, CommandGuide] = {
         ),
         precedence=SEARCH_PRECEDENCE,
     ),
+    "hc export": CommandGuide(
+        example="hc export --classifier rco_concepts --output dist/rco-bundle --target cpu",
+        examples=(
+            "hc export --classifier rco_concepts --output dist/rco-bundle --target cpu",
+            "hc export --artifact artifacts/rco_concepts/v0001 --output dist/rco-bundle --signing-key creator.key --key-id creator-2026",
+            "hc export --classifier rco_concepts --output dist/rco-bundle --target both --json",
+        ),
+        defaults=(
+            "--target defaults to cpu; both writes one dual bundle only when cpu and gpu parity agree within --eps, else <output>-cpu and <output>-gpu siblings.",
+            "--artifact-dir defaults to artifacts; --version defaults to the current promoted version.",
+            "--license-id defaults to LicenseRef-unspecified (creator license, separate from the hc license).",
+            "without --signing-key the bundle is unsigned; hc bundle verify rejects unsigned bundles unless --allow-unsigned.",
+            "exit codes: 0 exported, 2 usage or export error.",
+        ),
+        precedence="precedence: hc export reads no .toml config; every setting comes from its flags.",
+    ),
+    "hc bundle": CommandGuide(
+        example="hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
+        examples=(
+            "hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
+            "hc bundle gate --bundle dist/rco-bundle --keyring trust-keys.json --input rows.jsonl",
+            "hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766",
+        ),
+        defaults=(
+            "actions: verify, parity, score, gate, serve.",
+            "unsigned bundles are rejected unless --allow-unsigned.",
+            "keyring entries may set status active|deprecated|revoked and not_after (UTC); revoked or expired keys fail closed, deprecated keys verify with a warnings entry.",
+            "manifest feature_schema[] enforces ordered named features; missing, extra, or wrong-type features exit 4.",
+            "manifest min_runner_version fails closed (exit 3) when this runner is older or the value is malformed.",
+        ),
+    ),
+    "hc bundle verify": CommandGuide(
+        example="hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
+        examples=(
+            "hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
+            "hc bundle verify dist/rco-bundle --allow-unsigned --json",
+        ),
+        defaults=("signatures are verified against --pubkey-file/--keyring before any model file is read.", "exit codes: 0 pass, 1 fail, 2 usage or input error."),
+    ),
+    "hc bundle parity": CommandGuide(
+        example="hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 1e-5",
+        examples=(
+            "hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 1e-5",
+            "hc bundle parity dist/rco-bundle --allow-unsigned --runtime blas_linear",
+        ),
+        defaults=("--eps defaults to 1e-5.", "--require-provider defaults to cpu and overrides manifest runtime_hint.", "exit codes: 0 pass, 1 fail, 2 usage or verification error."),
+    ),
+    "hc bundle score": CommandGuide(
+        example="hc bundle score dist/rco-bundle --pubkey-file trust-keys.json --features '[0.1, 0.2]' --format json",
+        examples=(
+            "hc bundle score dist/rco-bundle --pubkey-file trust-keys.json --features '[0.1, 0.2]' --format json",
+            "hc bundle score dist/rco-bundle --allow-unsigned --input rows.jsonl --profile balanced --format jsonl",
+        ),
+        defaults=(
+            "--profile defaults to balanced.",
+            "--format accepts md (default), json, or jsonl.",
+            "exit codes: 0 accept, 1 reject, 2 gray, 3 verification/signature/trust/schema error, 4 runtime/input/usage error.",
+        ),
+    ),
+    "hc bundle gate": CommandGuide(
+        example="hc bundle gate --bundle dist/rco-bundle --keyring trust-keys.json --input rows.jsonl --profile precision",
+        examples=(
+            "hc bundle gate --bundle dist/rco-bundle --keyring trust-keys.json --input rows.jsonl --profile precision",
+            "hc bundle gate dist/rco-bundle --allow-unsigned --features '[0.1, 0.2]' --fail-on-gray --format json",
+        ),
+        defaults=(
+            "--profile defaults to balanced (recall|balanced|precision); --require-provider defaults to cpu.",
+            "--format accepts md (default), json, or jsonl; --gray-exit-code defaults to 2 (--fail-on-gray sets 1).",
+            "exit codes: 0 accept, 1 reject, 2 gray, 3 verification/signature/trust/schema error, 4 runtime/input/usage error.",
+        ),
+    ),
+    "hc bundle serve": CommandGuide(
+        example="hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766",
+        examples=(
+            "hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766",
+            "hc bundle serve --bundle dist/rco-bundle --allow-unsigned --reload-token secret --webhook-url http://127.0.0.1:9000/hook",
+        ),
+        defaults=(
+            "binds strictly to 127.0.0.1:8766 by default; non-loopback hosts require --allow-non-local.",
+            "endpoints: GET /health, GET /info, POST /score (max 1 MiB body), POST /reload (atomic swap with rollback).",
+            "webhooks redact raw input by default (--webhook-redact-input) and drop newest when the bounded queue is full.",
+            "--webhook-dead-letter PATH appends redacted JSONL records for dropped or failed webhook deliveries.",
+        ),
+    ),
     "hc export-onnx": CommandGuide(
         example="hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx",
         examples=(
@@ -312,6 +407,53 @@ GUIDES: dict[str, CommandGuide] = {
         notes=(
             "needs torch, transformers, and onnx to export; the exported directory is loaded by the onnx extra (pip install 'hybrid-classifier[onnx]').",
             "use the ONNX backend for cold one-shot CLI inference; keep PyTorch or GPU for a warm hc serve and bulk batches.",
+        ),
+    ),
+    "hc telemetry": CommandGuide(
+        example="hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1",
+        examples=(
+            "hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1",
+            "hc telemetry eval --input telemetry.jsonl --max-error-rate 0.02 --max-p95-ms 25 --format json",
+        ),
+        defaults=(
+            "subcommands: eval.",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON.",
+        ),
+        precedence="precedence: hc telemetry reads no .toml config; every setting comes from its flags.",
+    ),
+    "hc telemetry eval": CommandGuide(
+        example="hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1",
+        examples=(
+            "hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1 --max-routing-drift 0.15",
+            "hc telemetry eval --input telemetry.jsonl --max-error-rate 0.05 --max-p95-ms 50 --shadow-bundle shadow_bundle --shadow-keyring keyring.json --format json",
+        ),
+        defaults=(
+            "--max-routing-drift defaults to 0.15.",
+            "--max-error-rate defaults to 0.05.",
+            "--max-corrupt-lines defaults to 0 (fails closed on corrupt JSONL).",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON.",
+        ),
+        precedence="precedence: hc telemetry eval reads no .toml config; every setting comes from its flags.",
+        notes=(
+            "hard alerts are 100% deterministic and never use ML; optional --shadow-bundle runs fail-open and never overrides alerts or exit codes.",
+        ),
+    ),
+    "hc bundle service-template": CommandGuide(
+        example="hc bundle service-template --platform systemd --bundle /opt/hc/bundle --keyring /etc/hc/keyring.json",
+        examples=(
+            "hc bundle service-template --platform systemd --bundle /opt/hc/bundle --keyring /etc/hc/keyring.json --output hc-artifactd.service",
+            "hc bundle service-template --platform launchd --bundle /opt/hc/bundle --keyring /etc/hc/keyring.json --format json",
+            "hc bundle service-template --platform windows --bundle C:/hc/bundle --keyring C:/hc/keyring.json --output hc-artifactd.task.xml",
+        ),
+        defaults=(
+            "--host defaults to 127.0.0.1 (non-loopback requires --allow-non-local).",
+            "--port defaults to 8765.",
+            "--service-name defaults to hc-artifactd.",
+            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON.",
+        ),
+        precedence="precedence: hc bundle service-template reads no .toml config; every setting comes from its flags.",
+        notes=(
+            "never embeds plaintext secrets; pass reload/webhook secrets via systemd EnvironmentFile or OS environment variables.",
         ),
     ),
     "hc augment": CommandGuide(

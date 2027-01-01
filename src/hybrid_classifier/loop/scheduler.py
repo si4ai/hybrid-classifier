@@ -52,6 +52,7 @@ class SchedulerCycleReport:
     deferred_by_governor: tuple[str, ...]
     ordered_slots: tuple[ScheduledSlot, ...]
     governor_decision: GovernorDecision | None = None
+    governor_action: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -63,6 +64,7 @@ class SchedulerCycleReport:
             "governor_decision": (
                 None if self.governor_decision is None else self.governor_decision.to_dict()
             ),
+            "governor_action": self.governor_action,
         }
 
 
@@ -179,6 +181,7 @@ class MultiClassifierScheduler:
                     deferred_by_governor=deferred,
                     ordered_slots=tuple(all_slots),
                     governor_decision=gov_decision,
+                    governor_action=None if gov_decision is None else gov_decision.action,
                 )
             dispatch_limit = min(requested, gov_decision.recommended_workers)
         else:
@@ -211,4 +214,5 @@ class MultiClassifierScheduler:
             deferred_by_governor=tuple(s.classifier for s in deferred_slots),
             ordered_slots=tuple(all_slots),
             governor_decision=gov_decision,
+            governor_action=None if gov_decision is None else gov_decision.action,
         )

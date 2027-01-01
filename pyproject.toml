@@ -38,6 +38,7 @@ dev = ["pytest>=8.0", "pytest-xdist>=3.5"]
 [project.scripts]
 hc = "hybrid_classifier.cli.main:main"
 hybrid-classifier = "hybrid_classifier.cli.main:main"
+hc-artifactd = "hybrid_classifier.bundles.daemon:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
