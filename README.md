@@ -538,9 +538,12 @@ step-by-step guide.
   recall, F1, per-class metrics, gray-zone rate per profile), and promote/rollback (held-out
   gate; rejected candidates never become current; `hc loop rollback` returns to the previously
   promoted version). Every stage records a `ResourceMonitor` snapshot and elapsed time.
-- **CI:** `.github/workflows/ci.yml` runs pytest on Python 3.10-3.13, package build plus
-  `twine check` and a wheel CLI smoke test, ASCII and basic hygiene checks, and a `ci_gate`
-  aggregator that is green only when every job succeeded.
+- **CI:** `.github/workflows/ci.yml` calls the shared `si4ai/.github` core workflow to run
+  pytest on Python 3.10 (and 3.11 and 3.13 for dependency changes and releases), package
+  checks, and ASCII and basic hygiene checks, plus the local SPIN protocol checks. The
+  `ci_gate` job is green only when every planned job succeeded. Pull request text is checked
+  by the separate `.github/workflows/pr_text.yml`, and daily off-peak OS checks run in
+  `.github/workflows/pytest-os.yml`.
 
 ```bash
 hc serve --config examples/hybrid-classifier.toml --host 127.0.0.1 --port 8765
