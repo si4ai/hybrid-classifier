@@ -34,3 +34,9 @@ hc-artifactd = "hc_runtime.daemon:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[project.urls]
+Homepage = "https://github.com/si4ai/hybrid-classifier"
+Repository = "https://github.com/si4ai/hybrid-classifier"
+Issues = "https://github.com/si4ai/hybrid-classifier/issues"
+Registry = "https://si4ai.github.io/hc-registry/"

@@ -8,7 +8,7 @@ except ModuleNotFoundError:  # python 3.10
     import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-PIN = "5e6ca1e758c6caf598e508f8ccf95707f35ee77c"
+PIN = "273486fb337df9ab6973f674f700e2bf89e7ef99"
 
 
 def _text(name):
