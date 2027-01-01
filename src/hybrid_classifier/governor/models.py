@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Any, Literal
 import uuid
@@ -15,7 +16,11 @@ GovernorAction = Literal["admit", "throttle", "drain"]
 
 @dataclass(frozen=True)
 class ResourceLimits:
-    """per-host resource headroom thresholds enforced by the host governor."""
+    """per-host resource headroom thresholds enforced by the host governor.
+
+    max_cpu_threads caps the sum of cpu_threads across active leases. When it
+    is omitted, the cap is the host cpu count (or 1 if that is unknown).
+    """
 
     max_cpu_percent: float = 85.0
     max_ram_percent: float = 85.0
@@ -24,8 +29,22 @@ class ResourceLimits:
     max_workers: int = 4
     max_gpu_slots: int = 1
     min_free_inodes: int = 0
+    max_cpu_threads: int | None = None
+
+    def cpu_thread_budget(self) -> int:
+        """return the configured cpu thread cap or the host default."""
+
+        if self.max_cpu_threads is not None:
+            return self.max_cpu_threads
+        return os.cpu_count() or 1
 
     def __post_init__(self) -> None:
+        if self.max_cpu_threads is not None and (
+            isinstance(self.max_cpu_threads, bool)
+            or not isinstance(self.max_cpu_threads, int)
+            or self.max_cpu_threads < 1
+        ):
+            raise ValueError("max_cpu_threads must be an integer >= 1")
         if self.max_workers < 1:
             raise ValueError("max_workers must be >= 1")
         if self.min_disk_free_gb < 0.0:
@@ -38,7 +57,11 @@ class ResourceLimits:
 
 @dataclass(frozen=True)
 class ResourceReservation:
-    """resources one admitted slot reserves on the host until release or reap."""
+    """resources one admitted slot reserves on the host until release or reap.
+
+    An explicit cpu_threads reservation must be an integer >= 1. The default
+    value 0 keeps legacy callers working and reserves no explicit cpu threads.
+    """
 
     ram_mb: float = 0.0
     vram_mb: float = 0.0
@@ -51,8 +74,12 @@ class ResourceReservation:
             raise ValueError("reserved ram_mb and vram_mb must be >= 0.0")
         if self.workers < 1:
             raise ValueError("reserved workers must be >= 1")
-        if self.cpu_threads < 0:
-            raise ValueError("reserved cpu_threads must be >= 0")
+        if (
+            isinstance(self.cpu_threads, bool)
+            or not isinstance(self.cpu_threads, int)
+            or self.cpu_threads < 0
+        ):
+            raise ValueError("reserved cpu_threads must be an integer >= 1, or 0 for no reservation")
         if self.gpu_slots < 0:
             raise ValueError("reserved gpu_slots must be >= 0")
 

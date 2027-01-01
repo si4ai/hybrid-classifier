@@ -112,6 +112,7 @@ class HostGovernor:
         draining: bool = False,
         requested_gpu_slots: int = 0,
         free_inode_count: int | None = None,
+        requested_cpu_threads: int = 0,
     ) -> GovernorDecision:
         req = max(1, min(int(requested_workers), self.limits.max_workers))
         snap_dict = asdict(snap)
@@ -201,6 +202,23 @@ class HostGovernor:
                 f"{self.limits.max_gpu_slots}",
                 "throttle",
             )
+
+        if requested_cpu_threads > 0:
+            active_cpu_threads = sum(lease.reserved_cpu_threads for lease in reserved)
+            budget = self.limits.cpu_thread_budget()
+            if any(lease.reserved_cpu_threads < 0 for lease in reserved):
+                return decision(
+                    False, 0, "tight", "cpu_threads",
+                    "active lease has an invalid cpu_threads reservation",
+                    "throttle",
+                )
+            if active_cpu_threads + requested_cpu_threads > budget:
+                return decision(
+                    False, 0, "tight", "cpu_threads",
+                    f"cpu_threads={active_cpu_threads}+{requested_cpu_threads} > max_cpu_threads "
+                    f"{budget}",
+                    "throttle",
+                )
 
         free_workers = self.limits.max_workers - reserved_workers
         if free_workers <= 0:
@@ -320,6 +338,7 @@ class HostGovernor:
                 reserved=active,
                 draining=self.slots.drain_enabled(),
                 requested_gpu_slots=int(res.gpu_slots),
+                requested_cpu_threads=int(res.cpu_threads),
                 free_inode_count=(
                     free_inodes(self.state_dir) if self.limits.min_free_inodes > 0 else None
                 ),
