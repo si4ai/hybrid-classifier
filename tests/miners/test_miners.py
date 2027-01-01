@@ -250,7 +250,7 @@ dims = 64
 
 [[classifiers.triage.miners]]
 type = "escalation_log"
-path = "{esc_log}"
+path = "{esc_log.as_posix()}"
 limit = 50
 require_verdict = true
 

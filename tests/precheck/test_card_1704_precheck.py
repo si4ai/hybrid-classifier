@@ -24,8 +24,8 @@ def _toml(tmp_path: Path, extra: str, labels: str = '["flaky_infra", "real_regre
     path.write_text(
         f"""
 [runtime]
-artifact_dir = "{tmp_path / "artifacts"}"
-state_dir = "{tmp_path / "state"}"
+artifact_dir = "{(tmp_path / "artifacts").as_posix()}"
+state_dir = "{(tmp_path / "state").as_posix()}"
 
 [classifiers.demo]
 labels = {labels}

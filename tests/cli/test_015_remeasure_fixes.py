@@ -49,8 +49,8 @@ def _pairwise_cfg(tmp_path: Path, task: str = "pairwise") -> Path:
     cfg.write_text(
         f"""
 [runtime]
-artifact_dir = "{tmp_path / 'pw-artifacts'}"
-state_dir = "{tmp_path / 'pw-state'}"
+artifact_dir = "{(tmp_path / 'pw-artifacts').as_posix()}"
+state_dir = "{(tmp_path / 'pw-state').as_posix()}"
 max_workers = 2
 
 [classifiers.dup_check]
@@ -95,8 +95,8 @@ def _label_cfg(tmp_path: Path, name: str = "triage", extra: str = "", task: str 
     cfg.write_text(
         f"""
 [runtime]
-artifact_dir = "{tmp_path / (name + '-artifacts')}"
-state_dir = "{tmp_path / (name + '-state')}"
+artifact_dir = "{(tmp_path / (name + '-artifacts')).as_posix()}"
+state_dir = "{(tmp_path / (name + '-state')).as_posix()}"
 max_workers = 2
 
 [classifiers.{name}]
@@ -289,7 +289,7 @@ def test_missing_miner_paths_fail_clearly(tmp_path: Path, capsys: pytest.Capture
     cfg_missing = _label_cfg(
         tmp_path,
         name="cfgmiss",
-        extra=f'\n[[classifiers.cfgmiss.miners]]\ntype = "escalation_log"\npath = "{tmp_path / "missing.jsonl"}"\n',
+        extra=f'\n[[classifiers.cfgmiss.miners]]\ntype = "escalation_log"\npath = "{(tmp_path / "missing.jsonl").as_posix()}"\n',
     )
     # a configured miner file that does not exist yet mines 0 rows with a warning.
     with pytest.warns(UserWarning, match="does not exist yet"):
@@ -332,8 +332,8 @@ def test_relative_miner_path_resolves_against_config_directory(
 def test_miner_log_feeds_estimator_loop(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     src = Path(__file__).resolve().parents[2] / "examples"
     cfg_text = (src / "hybrid-estimator.toml").read_text(encoding="utf-8")
-    cfg_text = cfg_text.replace('artifact_dir = "artifacts"', f'artifact_dir = "{tmp_path / "est-artifacts"}"')
-    cfg_text = cfg_text.replace('state_dir = "state"', f'state_dir = "{tmp_path / "est-state"}"')
+    cfg_text = cfg_text.replace('artifact_dir = "artifacts"', f'artifact_dir = "{(tmp_path / "est-artifacts").as_posix()}"')
+    cfg_text = cfg_text.replace('state_dir = "state"', f'state_dir = "{(tmp_path / "est-state").as_posix()}"')
     cfg = tmp_path / "est.toml"
     cfg.write_text(cfg_text, encoding="utf-8")
     rows = [json.loads(line) for line in (src / "job_cost.estimator.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]

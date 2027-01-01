@@ -80,8 +80,8 @@ def _cfg(tmp_path: Path, name: str, miner_lines: str) -> Path:
     cfg.write_text(
         f"""
 [runtime]
-artifact_dir = "{tmp_path / (name + '-artifacts')}"
-state_dir = "{tmp_path / (name + '-state')}"
+artifact_dir = "{(tmp_path / (name + '-artifacts')).as_posix()}"
+state_dir = "{(tmp_path / (name + '-state')).as_posix()}"
 max_workers = 2
 
 [classifiers.{name}]
@@ -135,7 +135,7 @@ def test_validate_config_rejects_miner_without_path(
 def test_validate_config_accepts_miner_with_path(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     log = tmp_path / "escalations.jsonl"
     log.write_text("", encoding="utf-8")
-    cfg = _cfg(tmp_path, "triage", f'type = "escalation_log"\npath = "{log}"')
+    cfg = _cfg(tmp_path, "triage", f'type = "escalation_log"\npath = "{log.as_posix()}"')
     assert cli_main(["validate-config", "--config", str(cfg), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["valid"] is True
 
