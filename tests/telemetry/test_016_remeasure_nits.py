@@ -164,8 +164,8 @@ def _pairwise_cfg(tmp_path: Path, labels: str) -> Path:
     cfg.write_text(
         f"""
 [runtime]
-artifact_dir = "{tmp_path / "artifacts"}"
-state_dir = "{tmp_path / "state"}"
+artifact_dir = "{(tmp_path / "artifacts").as_posix()}"
+state_dir = "{(tmp_path / "state").as_posix()}"
 max_workers = 2
 
 [classifiers.dup_check]

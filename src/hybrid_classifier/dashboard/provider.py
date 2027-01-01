@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import json
-import os
 from pathlib import Path
 import time
 from typing import Any
@@ -17,6 +16,7 @@ from hybrid_classifier.dashboard.loops import (
 )
 from hybrid_classifier.dashboard.recorder import ACTIVE_DIR, RUNS_DIR, dashboard_dir
 from hybrid_classifier.dashboard.stats import DEFAULT_AVG_TOKENS_PER_LLM_CALL, PredictionStats
+from hybrid_classifier.governor.slots import pid_alive
 from hybrid_classifier.protocols import ResourceMonitor
 
 RECENT_RUNS_LIMIT = 50
@@ -24,12 +24,12 @@ RECENT_RUNS_LIMIT = 50
 
 def _pid_alive(pid: Any) -> bool:
     try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return False
-    except (PermissionError, ValueError, TypeError):
+        pid_int = int(pid)
+    except (TypeError, ValueError):
         return True
-    return True
+    # os.kill(pid, 0) raises a bare OSError for a dead pid on Windows, so use the
+    # governor's cross-platform probe (OpenProcess on Windows).
+    return pid_alive(pid_int)
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:

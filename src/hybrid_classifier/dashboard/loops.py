@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Mapping
 
 from hybrid_classifier.dashboard.stats import (
@@ -459,8 +459,15 @@ def _judge_router_rates(
     return None, None
 
 
+def _is_absolute_recorded_path(path_value: Any) -> bool:
+    """true for absolute POSIX or Windows paths recorded in a ledger entry."""
+    if not isinstance(path_value, str) or not path_value:
+        return False
+    return Path(path_value).is_absolute() or PureWindowsPath(path_value).is_absolute()
+
+
 def _manifest_sha256(path_value: Any) -> str | None:
-    if not isinstance(path_value, str) or not path_value.startswith("/"):
+    if not _is_absolute_recorded_path(path_value):
         return None
     base = Path(path_value)
     for candidate in (base / "manifest.json", base / "current" / "manifest.json"):
@@ -487,7 +494,7 @@ def _read_manifest_sha256(candidate: Path) -> str | None:
 def _member_manifest_hashes(path_value: Any) -> dict[str, str]:
     """manifest hashes of ensemble members stored under <candidate>/members/<member>/artifacts/."""
     out: dict[str, str] = {}
-    if not isinstance(path_value, str) or not path_value.startswith("/"):
+    if not _is_absolute_recorded_path(path_value):
         return out
     members = Path(path_value) / "members"
     try:
