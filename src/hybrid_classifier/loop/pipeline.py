@@ -414,6 +414,7 @@ class LoopPipeline:
                 "train_items": len(split.train),
                 "heldout_items": len(split.heldout),
                 "gate": decision.to_dict(),
+                **({"precheck": precheck_summary} if precheck_summary is not None else {}),
             },
         )
         if decision.promote and promote:

@@ -190,3 +190,7 @@ See [docs/telemetry-and-services.md](telemetry-and-services.md) for deterministi
 ## Standalone runtime packaging (`hc-runtime`)
 
 See [docs/standalone-runtime-packaging.md](standalone-runtime-packaging.md) for the zero-training `hc-runtime` / `hc-artifactd` package layout (`runtime_pkg/`), `tools/hc_gate.sh`, and the slim offline-pubkey `Dockerfile --target artifactd` image.
+
+## compatibility with 0.3.0
+
+PyPI hybrid-classifier 0.3.0 rejects default bundles written by 0.3.1 and later, including plain hc train exports, because those manifests carry the stat_block fields model_backend and target_perf_range. Consumers of bundles written by 0.3.1 or later must run 0.3.1 or later. A 0.3.1 or later runner still reads a bundle written by 0.3.0.
