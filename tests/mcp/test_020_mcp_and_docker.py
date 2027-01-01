@@ -18,7 +18,7 @@ from hybrid_classifier.mcp.jsonrpc import encode_message, parse_message
 from hybrid_classifier.mcp.server import McpServer, serve_stdio
 from hybrid_classifier.mcp.tools import ToolRegistry
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 CONFIG = str(ROOT / "examples" / "hybrid-classifier.toml")
 LABELED = str(ROOT / "examples" / "rco_concepts.labeled.jsonl")
 TOOL_NAMES = ["hc_classify", "hc_search", "hc_loop", "hc_collate", "hc_status", "hc_loop_derivatives", "hc_loop_gate", "hc_loop_profiles"]

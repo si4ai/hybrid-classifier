@@ -330,7 +330,7 @@ def test_relative_miner_path_resolves_against_config_directory(
 
 
 def test_miner_log_feeds_estimator_loop(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    src = Path(__file__).resolve().parents[1] / "examples"
+    src = Path(__file__).resolve().parents[2] / "examples"
     cfg_text = (src / "hybrid-estimator.toml").read_text(encoding="utf-8")
     cfg_text = cfg_text.replace('artifact_dir = "artifacts"', f'artifact_dir = "{tmp_path / "est-artifacts"}"')
     cfg_text = cfg_text.replace('state_dir = "state"', f'state_dir = "{tmp_path / "est-state"}"')

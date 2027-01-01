@@ -19,9 +19,9 @@ from hybrid_classifier.runtime.artifacts import ArtifactStore
 from hybrid_classifier.search.champion import CHAMPION_STATUS
 from hybrid_classifier.search.runner import _tune_calibrated_profiles
 
-from tests.test_task_binary import _config as _binary_config
-from tests.test_task_binary import _rows as _binary_rows
-from tests.test_val_calibration_complementarity import _make_dataset, _write_config, _write_jsonl
+from tests.tasks.test_task_binary import _config as _binary_config
+from tests.tasks.test_task_binary import _rows as _binary_rows
+from tests.calibration.test_val_calibration_complementarity import _make_dataset, _write_config, _write_jsonl
 
 
 def _search(args: list[str]) -> tuple[int, dict]:
@@ -276,7 +276,7 @@ def test_search_calibration_none_still_tunes_bands(tmp_path: Path) -> None:
 
 
 def test_loop_pipeline_calibration_comment_matches_fit_split() -> None:
-    src = Path(__file__).resolve().parents[1] / "src" / "hybrid_classifier" / "loop" / "pipeline.py"
+    src = Path(__file__).resolve().parents[2] / "src" / "hybrid_classifier" / "loop" / "pipeline.py"
     text = src.read_text(encoding="utf-8")
     assert "calibrate profiles on train scores only" not in text
     assert "calibrate profiles on val scores when a val split exists" in text

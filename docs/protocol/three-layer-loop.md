@@ -4,7 +4,7 @@ This page describes the 0.2.1 loop code and the SPIN model that checks its
 concurrency rules. The pointer and scheduler diagrams below are SPIN-verified by
 protocol C, `docs/protocol/hc_loop.pml`, which `verify/spin/run.sh` checks. The CI
 job `protocol_conformance` runs that script, plus the code-to-protocol tests in
-`tests/test_loop_3layer_concurrency.py`, whenever a protocol, loop, or scheduler
+`tests/loop/test_loop_3layer_concurrency.py`, whenever a protocol, loop, or scheduler
 path changes (selected by `protocol_select`).
 
 The loop primitives are library API (`hybrid_classifier.loop`). There is no
@@ -139,7 +139,7 @@ Model limits: the model abstracts versions to small integers, bounds datasets
 to 2 new snapshots and the scheduler to 2 classifiers and 3 cycles, and does not
 model `v_candidate`, `needs_more_data`, the governor, or the allocator. Those
 are covered by the code-to-protocol tests in
-`tests/test_loop_3layer_concurrency.py`.
+`tests/loop/test_loop_3layer_concurrency.py`.
 
 ## 3. cycle derivatives and the track C gate
 

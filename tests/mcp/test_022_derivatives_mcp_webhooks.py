@@ -28,7 +28,7 @@ from hybrid_classifier.loop.derivatives import (
 )
 from hybrid_classifier.mcp.tools import TOOLS, ToolRegistry
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class _CaptureServer:

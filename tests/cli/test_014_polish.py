@@ -17,11 +17,11 @@ from hybrid_classifier.tasks.ranker_task import (
     calibrate_margin_thresholds,
 )
 
-from tests import test_task_anomaly as anomaly_t
-from tests import test_task_binary as binary_t
-from tests import test_task_cascade as cascade_t
-from tests import test_task_multiclass as multiclass_t
-from tests import test_task_ranker as ranker_t
+from tests.tasks import test_task_anomaly as anomaly_t
+from tests.tasks import test_task_binary as binary_t
+from tests.tasks import test_task_cascade as cascade_t
+from tests.tasks import test_task_multiclass as multiclass_t
+from tests.tasks import test_task_ranker as ranker_t
 
 
 def _predict_json(capsys, cfg: Path, name: str, text: str) -> dict:

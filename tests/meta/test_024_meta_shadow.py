@@ -25,7 +25,7 @@ from hybrid_classifier.search import (
     default_search_space_for_classifier,
 )
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
 DATA = REPO / "examples" / "rco_concepts.labeled.jsonl"
 
 

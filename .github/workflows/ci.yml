@@ -97,23 +97,23 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
           pytest -n 2 \
-            tests/test_budget_ledger.py \
-            tests/test_promotion_protocol.py \
-            tests/test_concurrency_stress.py \
-            tests/test_judges.py \
-            tests/test_artifacts.py \
-            tests/test_daemon.py \
-            tests/test_loop_3layer_concurrency.py
+            tests/runtime/test_budget_ledger.py \
+            tests/loop/test_promotion_protocol.py \
+            tests/runtime/test_concurrency_stress.py \
+            tests/judges/test_judges.py \
+            tests/runtime/test_artifacts.py \
+            tests/daemon/test_daemon.py \
+            tests/loop/test_loop_3layer_concurrency.py
       - name: conformance tests with HC_STRICT_PROTOCOL=1
         env:
           HC_STRICT_PROTOCOL: "1"
         run: |
           set -euo pipefail
           pytest -n 2 \
-            tests/test_budget_ledger.py \
-            tests/test_promotion_protocol.py \
-            tests/test_concurrency_stress.py \
-            tests/test_loop_3layer_concurrency.py
+            tests/runtime/test_budget_ledger.py \
+            tests/loop/test_promotion_protocol.py \
+            tests/runtime/test_concurrency_stress.py \
+            tests/loop/test_loop_3layer_concurrency.py
       - id: reuse_key
         if: success()
         uses: si4ai/.github/.github/actions/reuse-key@5e6ca1e758c6caf598e508f8ccf95707f35ee77c

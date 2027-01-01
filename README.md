@@ -545,7 +545,7 @@ hc augment --config examples/hybrid-classifier.toml --classifier rco_concepts \
   backpressure and multi-host exclusive leases.
 - **SPIN-verified protocol gate:** protocol C (`docs/protocol/hc_loop.pml`) is
   checked by `verify/spin/run.sh` in the CI job `protocol_conformance`, together
-  with `tests/test_loop_3layer_concurrency.py`.
+  with `tests/loop/test_loop_3layer_concurrency.py`.
 
 See [docs/protocol/three-layer-loop.md](docs/protocol/three-layer-loop.md) for
 the SPIN-verified architecture and state diagrams, and

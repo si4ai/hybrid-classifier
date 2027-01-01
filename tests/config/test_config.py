@@ -20,7 +20,7 @@ def test_builtin_presets_document_fp_fn_tradeoffs() -> None:
 
 
 def test_load_example_toml_multi_classifier() -> None:
-    example = Path(__file__).resolve().parents[1] / "examples" / "hybrid-classifier.toml"
+    example = Path(__file__).resolve().parents[2] / "examples" / "hybrid-classifier.toml"
     cfg = load_config(example)
     assert set(cfg.classifiers.keys()) == {"rco_concepts", "mill_wake"}
 

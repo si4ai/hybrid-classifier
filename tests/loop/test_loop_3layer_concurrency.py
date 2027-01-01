@@ -618,7 +618,7 @@ def test_resource_governor_backpressure_and_multihost_atomic_leases(tmp_path: Pa
 
 
 def test_promela_loop_model_present_and_verifies_when_spin_available(tmp_path: Path) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
+    repo_root = Path(__file__).resolve().parents[2]
     model = repo_root / "docs" / "protocol" / "hc_loop.pml"
     assert model.exists()
     text = model.read_text(encoding="utf-8")

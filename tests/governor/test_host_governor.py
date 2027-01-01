@@ -78,7 +78,7 @@ def test_cross_process_admission_never_exceeds_worker_slots(tmp_path: Path) -> N
         f"""
         import os, sys, time
         from pathlib import Path
-        sys.path.insert(0, {str(Path(__file__).resolve().parents[1] / "src")!r})
+        sys.path.insert(0, {str(Path(__file__).resolve().parents[2] / "src")!r})
         from hybrid_classifier.governor import HostGovernor, ResourceLimits
         from hybrid_classifier.models import ResourceSnapshot
 
