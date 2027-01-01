@@ -1247,7 +1247,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--strict-quorum",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="fail when any expected shard is missing (default true; --no-strict-quorum allows quorum_min_shards).",
+        help="fail when any expected shard is missing (default true; --no-strict-quorum allows quorum_min_shards). The lineage check covers admitted shards only.",
     )
     p_col.add_argument(
         "--require-reload-zero",

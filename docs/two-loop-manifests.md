@@ -33,6 +33,16 @@ admission gate. A shard refused by the governor is recorded as
 `failed`. A missing shard is listed by `WaveManifest.missing_shard_ids()`
 and is never treated as zero errors.
 
+`HostGovernor.admit()` also enforces a cpu thread budget under the host lock:
+the sum of `reserved_cpu_threads` on active leases plus
+`ResourceReservation.cpu_threads` must not exceed
+`ResourceLimits.max_cpu_threads`. An excess request is denied with bottleneck
+`cpu_threads`, even when worker slots remain. If `max_cpu_threads` is omitted,
+the budget is the host cpu count (or 1 if unknown). Explicit reservations and
+configured budgets must be integers >= 1; the legacy default
+`cpu_threads=0` reserves no explicit cpu threads. Releasing a lease, or
+reaping an expired lease or one whose process died, restores its cpu threads.
+
 ## lineage envelope
 
 `LineageEnvelope` is the join key shared by wave and shard records:
@@ -169,11 +179,14 @@ wave as `paused_for_debug` instead of promoting it.
   stratified `gold` and `llm_judge` slices and custom named slices. The
   candidate slice metric minus the baseline slice metric (`--baseline-slices`)
   must be at least `MIN_DELTA`. A missing slice fails as `missing_slice`.
-- lineage join: when `require_lineage_join` is true (default), each present
+- lineage join: when `require_lineage_join` is true (default), each admitted
   shard lineage must join the wave lineage on `schema_version`,
   `artifact_version`, and `wave_id`, and `parent_run_id` must match the wave
   `run_id` when set. An absent wave or incomplete lineage fails as
-  `missing_lineage`.
+  `missing_lineage`. The collate barrier excludes failed and quarantined
+  shards from this check because they do not contribute to the result. A
+  direct call to `evaluate_drift_gates` checks every present expected shard
+  unless `admitted_shard_ids` is passed.
 
 Stance: quorum and drift gates block promotion, so they prefer a false hold
 (paused or rejected) over a false promotion. Slice discovery is not the goal
