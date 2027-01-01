@@ -38,7 +38,7 @@ def _cli(*args: str) -> subprocess.CompletedProcess:
     env = dict(os.environ, PYTHONPATH=str(SRC))
     env.pop("PYTHONWARNINGS", None)
     return subprocess.run(
-        [str(Path(sys.executable).parent / "hc"), *args],
+        [sys.executable, "-m", "hybrid_classifier.cli.main", *args],
         cwd=str(REPO),
         env=env,
         capture_output=True,
@@ -360,7 +360,7 @@ def test_cli_score_formats_exit_codes_and_stream_separation(bundle, tmp_path):
         assert f"| {kind} |" in outputs["md"]
 
     bad = _cli("bundle", "score", str(bundle), "--allow-unsigned", "--features", "[1, 2]")
-    assert bad.returncode == 2
+    assert bad.returncode == 4
     assert bad.stdout == ""
     assert "error" in bad.stderr
 

@@ -425,6 +425,7 @@ class CollateBarrier:
             slice_metrics=slice_metrics,
             baseline_slice_metrics=baseline_slice_metrics,
             wave=wave,
+            admitted_shard_ids=tuple(admitted),
         )
 
         shadow = cfg.shadow_only or wave.shadow_only or shadow_shards

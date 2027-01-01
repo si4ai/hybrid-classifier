@@ -401,11 +401,12 @@ def test_loop_governor_shim_reexports_and_legacy_behavior(tmp_path: Path) -> Non
 # ---- boxwatch pr 1 operational requirements (letter 8430) ----
 
 
-def test_cpu_threads_reserved_and_thread_env(tmp_path: Path) -> None:
+def test_cpu_threads_reserved_and_thread_env(tmp_path: Path, monkeypatch) -> None:
     import pytest
 
     from hybrid_classifier.governor import ResourceReservation, cpu_thread_env
 
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
     gov = _governor(tmp_path)
     result = gov.admit("threads", reservation=ResourceReservation(cpu_threads=3))
     assert result.lease is not None
@@ -586,3 +587,107 @@ def test_free_inodes_platform_behavior(tmp_path: Path, monkeypatch) -> None:
         assert isinstance(value, int) and value >= 0
     monkeypatch.setattr(slots_mod.os, "name", "nt")
     assert slots_mod.free_inodes(tmp_path) is None
+
+
+def _cpu_governor(tmp_path: Path, clock=None, max_cpu_threads: int | None = 4):
+    from hybrid_classifier.governor import HostGovernor, ResourceLimits
+
+    kwargs = {}
+    if clock is not None:
+        kwargs["clock"] = clock
+    return HostGovernor(
+        ResourceLimits(max_workers=8, max_cpu_threads=max_cpu_threads),
+        snapshot_provider=lambda s, c: _snapshot(),
+        env_id="env-test",
+        state_dir=tmp_path / "cpu-gov",
+        **kwargs,
+    )
+
+
+def test_cpu_threads_budget_denies_excess_with_free_worker_slots(tmp_path: Path) -> None:
+    from hybrid_classifier.governor import ResourceReservation
+
+    gov = _cpu_governor(tmp_path)
+    first = gov.admit("a", reservation=ResourceReservation(cpu_threads=3))
+    assert first.lease is not None
+    second = gov.admit("b", reservation=ResourceReservation(cpu_threads=1))
+    assert second.lease is not None
+    assert sum(lease.reserved_cpu_threads for lease in gov.list_active_slots()) == 4
+
+    # another process-level governor sharing the same state sees the same budget
+    shared = _cpu_governor(tmp_path)
+    denied = shared.admit("c", reservation=ResourceReservation(cpu_threads=1))
+    assert denied.lease is None and not denied.decision.allowed
+    assert denied.decision.bottleneck == "cpu_threads"
+    assert denied.decision.action == "throttle"
+    assert len(gov.list_active_slots()) == 2
+
+    legacy = gov.admit("legacy")
+    assert legacy.lease is not None and legacy.lease.reserved_cpu_threads == 0
+
+    assert gov.release_slot(first.lease)
+    restored = shared.admit("d", reservation=ResourceReservation(cpu_threads=3))
+    assert restored.lease is not None
+    assert not gov.admit("e", reservation=ResourceReservation(cpu_threads=5)).decision.allowed
+
+
+def test_cpu_threads_restored_after_expiry_and_dead_pid(tmp_path: Path) -> None:
+    from hybrid_classifier.governor import ResourceReservation
+
+    clock = _Clock()
+    gov = _cpu_governor(tmp_path, clock=clock)
+    expired = gov.admit("ttl", reservation=ResourceReservation(cpu_threads=4), ttl_s=10.0)
+    assert expired.lease is not None
+    assert gov.admit("blocked", reservation=ResourceReservation(cpu_threads=1)).lease is None
+    clock.now += 11.0
+
+    dead = gov.admit(
+        "dead",
+        reservation=ResourceReservation(cpu_threads=4),
+        pid=_dead_pid(),
+    )
+    assert dead.lease is not None
+    again = gov.admit("after-dead", reservation=ResourceReservation(cpu_threads=4))
+    assert again.lease is not None
+    assert [lease.lease_id for lease in gov.list_active_slots()] == [again.lease.lease_id]
+    assert gov.release_slot(again.lease)
+
+    try:
+        with gov.lease(
+            classifier="context", reservation=ResourceReservation(cpu_threads=4)
+        ) as held:
+            assert held.lease is not None
+            assert (
+                gov.admit("blocked", reservation=ResourceReservation(cpu_threads=1)).lease
+                is None
+            )
+            raise RuntimeError("exit context")
+    except RuntimeError:
+        pass
+    assert gov.list_active_slots() == []
+    assert gov.admit("final", reservation=ResourceReservation(cpu_threads=4)).lease is not None
+
+
+def test_cpu_threads_default_budget_and_validation(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+
+    from hybrid_classifier.governor import ResourceLimits, ResourceReservation
+    from hybrid_classifier.governor import host_governor as hg
+
+    monkeypatch.setattr(hg.os, "cpu_count", lambda: 2)
+    gov = _cpu_governor(tmp_path, max_cpu_threads=None)
+    assert gov.admit("a", reservation=ResourceReservation(cpu_threads=2)).lease is not None
+    denied = gov.admit("b", reservation=ResourceReservation(cpu_threads=1))
+    assert denied.lease is None and denied.decision.bottleneck == "cpu_threads"
+
+    monkeypatch.setattr(hg.os, "cpu_count", lambda: None)
+    gov2 = _cpu_governor(tmp_path / "unknown", max_cpu_threads=None)
+    assert gov2.admit("a", reservation=ResourceReservation(cpu_threads=1)).lease is not None
+    assert gov2.admit("b", reservation=ResourceReservation(cpu_threads=1)).lease is None
+
+    for bad in (0, -1, 1.5, True, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            ResourceLimits(max_cpu_threads=bad)  # type: ignore[arg-type]
+    for bad in (-1, 1.5, True, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            ResourceReservation(cpu_threads=bad)  # type: ignore[arg-type]

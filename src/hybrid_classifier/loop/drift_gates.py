@@ -7,6 +7,7 @@ passing silently.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 import math
 from typing import Any, Literal, Mapping, Sequence
@@ -285,7 +286,11 @@ def _lineage_tuple(raw: Any) -> tuple[Any, ...] | None:
     return tuple(getattr(raw, k) for k in keys)
 
 
-def _check_lineage(config: DriftGateConfig, wave: Any) -> GateCheck:
+def _check_lineage(
+    config: DriftGateConfig,
+    wave: Any,
+    admitted_shard_ids: Collection[str] | None = None,
+) -> GateCheck:
     name = "lineage_join"
     if not config.require_lineage_join:
         return GateCheck(name, "pass", "lineage join not required")
@@ -296,9 +301,16 @@ def _check_lineage(config: DriftGateConfig, wave: Any) -> GateCheck:
         return GateCheck(name, "fail", "missing_lineage: wave lineage incomplete")
     problems: list[str] = []
     shards = getattr(wave, "shards", {}) or {}
-    for shard_id in getattr(wave, "expected_shard_ids", tuple(shards)):
+    shard_ids = (
+        getattr(wave, "expected_shard_ids", tuple(shards))
+        if admitted_shard_ids is None
+        else admitted_shard_ids
+    )
+    for shard_id in shard_ids:
         shard = shards.get(shard_id)
         if shard is None:
+            if admitted_shard_ids is not None:
+                problems.append(f"missing_lineage: admitted shard {shard_id} absent")
             continue
         lin = getattr(shard, "lineage", None)
         tup = _lineage_tuple(lin)
@@ -328,8 +340,13 @@ def evaluate_drift_gates(
     slice_metrics: Mapping[str, Mapping[str, float]] | None = None,
     baseline_slice_metrics: Mapping[str, Mapping[str, float]] | None = None,
     wave: Any = None,
+    admitted_shard_ids: Collection[str] | None = None,
 ) -> DriftGateReport:
-    """run every deterministic floor gate and return explicit per-check records."""
+    """run every deterministic floor gate and return explicit per-check records.
+
+    admitted_shard_ids limits the lineage check to those shards. When omitted,
+    every expected shard present in the wave is checked.
+    """
 
     checks: list[GateCheck] = [
         _check_holdout_floor(config, holdout_metrics),
@@ -338,7 +355,7 @@ def evaluate_drift_gates(
         _check_routing(config, routing_rates),
     ]
     checks.extend(_check_slices(config, slice_metrics, baseline_slice_metrics))
-    checks.append(_check_lineage(config, wave))
+    checks.append(_check_lineage(config, wave, admitted_shard_ids))
     return DriftGateReport(
         passed=all(c.status == "pass" for c in checks),
         checks=tuple(checks),
