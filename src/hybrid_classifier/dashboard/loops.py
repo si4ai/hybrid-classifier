@@ -917,6 +917,80 @@ def _drift_badge(shadow: Mapping[str, Any], worst_slice: Mapping[str, Any], live
     return "no_data"
 
 
+def _precheck_summary(catalog_row: Mapping[str, Any] | None, ledger_entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """pass through recorded precheck counts (caught, pass_to_hc, combined) when present."""
+
+    candidates: list[Any] = []
+    if isinstance(catalog_row, Mapping):
+        candidates.append(catalog_row.get("precheck"))
+    if isinstance(ledger_entry, Mapping):
+        candidates.append(ledger_entry.get("precheck"))
+        cycles = ledger_entry.get("cycles")
+        if isinstance(cycles, list):
+            for cyc in reversed(cycles):
+                if isinstance(cyc, Mapping):
+                    candidates.append(cyc.get("precheck"))
+    for src in candidates:
+        if not isinstance(src, Mapping) or not src:
+            continue
+        out: dict[str, Any] = {}
+        for key in ("caught", "pass_to_hc", "combined"):
+            if key in src and src[key] is not None:
+                out[key] = src[key]
+        if out:
+            return out
+    return None
+
+
+def _bundle_runtime_format(
+    catalog_row: Mapping[str, Any] | None,
+    ledger_entry: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    """pass through standalone bundle export/runtime format when recorded."""
+
+    blobs: list[Mapping[str, Any]] = []
+
+    def _add(src: Any) -> None:
+        if not isinstance(src, Mapping):
+            return
+        blobs.append(src)
+        for key in ("stat_block", "manifest", "bundle", "export"):
+            nested = src.get(key)
+            if isinstance(nested, Mapping):
+                blobs.append(nested)
+
+    _add(catalog_row)
+    _add(ledger_entry)
+    if isinstance(ledger_entry, Mapping):
+        cycles = ledger_entry.get("cycles")
+        if isinstance(cycles, list) and cycles and isinstance(cycles[-1], Mapping):
+            _add(cycles[-1])
+
+    out: dict[str, Any] = {}
+    aliases = (
+        ("bundle_format", "format"),
+        ("export_format", "format"),
+        ("model_file", "model_file"),
+        ("artifact_type", "artifact_type"),
+        ("runtime_hint", "runtime"),
+        ("runtime_target", "runtime"),
+        ("hardware_target", "target"),
+        ("target", "target"),
+    )
+    for blob in blobs:
+        for src_key, dest in aliases:
+            value = blob.get(src_key)
+            if dest not in out and isinstance(value, str) and value.strip():
+                out[dest] = value.strip()
+    if "model_file" not in out:
+        artifact_type = str(out.get("artifact_type") or "")
+        if artifact_type == "linear_classifier":
+            out["model_file"] = "head_linear.json"
+        elif artifact_type == "onnx_classifier":
+            out["model_file"] = "model.onnx"
+    return out or None
+
+
 def build_operational_stat_block(
     classifier: str,
     *,
@@ -983,6 +1057,8 @@ def build_operational_stat_block(
                 if perf:
                     target_perf_range = perf
                 break
+    if catalog_row and cycle_id is None and catalog_row.get("cycle_id"):
+        cycle_id = str(catalog_row["cycle_id"])
     if ledger_entry:
         if operating_profile is None and ledger_entry.get("operating_profile"):
             operating_profile = str(ledger_entry["operating_profile"])
@@ -1019,6 +1095,8 @@ def build_operational_stat_block(
         "model_backend": model_backend,
         "operating_profile": operating_profile or "balanced",
         "target_perf_range": target_perf_range,
+        "precheck": _precheck_summary(catalog_row, ledger_entry),
+        "bundle_runtime": _bundle_runtime_format(catalog_row, ledger_entry),
         "outcome": outcome,
         "error_stance": error_stance,
         "operational_errors": operational_errors,

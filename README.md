@@ -279,7 +279,11 @@ Preset rules run first, then custom rules, in order. A label is applied only whe
   runs with metrics, best recipe, and the `ResourceMonitor` bottleneck), and
   `GET /api/dashboard/resources`. Runs are journaled under `<state_dir>/dashboard/`; loop
   runs from the existing `state/<classifier>/audit` files are listed too. The dashboard
-  never changes classifier state.
+  never changes classifier state. Classifier operation cards show `cycle_id`,
+  `model_backend`, `operating_profile`, and `target_perf_range` from the operational
+  stat block, plus recorded precheck counts (`caught`, `pass_to_hc`, `combined`) and
+  standalone bundle format (`head_linear.json` or `model.onnx`, runtime, and target)
+  when those fields are present; missing values render as not reported.
 
 ```bash
 hc serve --config examples/hybrid-classifier.toml --port 8765
