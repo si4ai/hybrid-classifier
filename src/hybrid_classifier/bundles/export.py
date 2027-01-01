@@ -15,7 +15,11 @@ from hybrid_classifier.bundles.manifest import (
     ArtifactLicense,
     BundleError,
     BundleManifest,
+    FeatureSpec,
+    ManifestError,
+    TextPreprocessSpec,
     assert_finite_floats,
+    is_valid_runner_version,
     loads_strict_json,
     sha256_file,
     stage_bundle_atomic,
@@ -290,6 +294,33 @@ def _parity_for(
         return ParityResult(False, runtime, 0, [str(exc)], eps)
 
 
+def _coerce_feature_schema(value: Sequence[Any] | None) -> tuple[FeatureSpec, ...] | None:
+    """validate export-time feature_schema (FeatureSpec objects or manifest dicts)."""
+
+    if value is None:
+        return None
+    if isinstance(value, (str, bytes, Mapping)) or not isinstance(value, Sequence):
+        raise ExportError("feature_schema must be a list of feature specs")
+    try:
+        specs = tuple(item if isinstance(item, FeatureSpec) else FeatureSpec.from_dict(item) for item in value)
+        if not specs:
+            raise ManifestError("feature_schema must not be empty when present")
+    except ManifestError as exc:
+        raise ExportError(f"invalid feature_schema: {exc}") from exc
+    return specs
+
+
+def _coerce_text_preprocess(value: Any) -> TextPreprocessSpec | None:
+    """validate export-time text_preprocess (TextPreprocessSpec or manifest dict)."""
+
+    if value is None or isinstance(value, TextPreprocessSpec):
+        return value
+    try:
+        return TextPreprocessSpec.from_dict(value)
+    except ManifestError as exc:
+        raise ExportError(f"invalid text_preprocess: {exc}") from exc
+
+
 def export_standalone_bundle(
     artifact_version_dir: str | Path,
     output_dir: str | Path,
@@ -306,6 +337,9 @@ def export_standalone_bundle(
     operating_profile: str = "balanced",
     gpu_runtime: str = "onnxruntime-gpu",
     registry: RuntimeRegistry | None = None,
+    feature_schema: Sequence[Any] | None = None,
+    text_preprocess: Mapping[str, Any] | Any | None = None,
+    min_runner_version: str | None = None,
 ) -> ExportResult:
     """export one artifact version directory as a standalone bundle.
 
@@ -346,6 +380,10 @@ def export_standalone_bundle(
     license_block = ArtifactLicense(identifier=license_id, terms_ref=terms_ref)
     key_bytes = _load_signing_key(signing_key) if signing_key is not None else None
     artifact_type = "onnx_classifier" if ONNX_MODEL_FILE in files else "linear_classifier"
+    schema_specs = _coerce_feature_schema(feature_schema)
+    preprocess_spec = _coerce_text_preprocess(text_preprocess)
+    if min_runner_version is not None and not is_valid_runner_version(min_runner_version):
+        raise ExportError(f"min_runner_version {min_runner_version!r} is not a valid PEP 440 version")
 
     def make_manifest(bundle_target: str, siblings: Sequence[str] = ()) -> BundleManifest:
         return BundleManifest(
@@ -365,6 +403,9 @@ def export_standalone_bundle(
             target=bundle_target,
             runtime_hint="blas_linear" if artifact_type == "linear_classifier" else "onnxruntime-cpu",
             sibling_bundles=tuple(siblings),
+            feature_schema=schema_specs,
+            text_preprocess=preprocess_spec,
+            min_runner_version=min_runner_version,
         )
 
     out = Path(output_dir)

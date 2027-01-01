@@ -8,7 +8,7 @@ except ModuleNotFoundError:  # python 3.10
     import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
-PIN = "f12898f0bbd9240281945838583a566658aa6c6e"
+PIN = "18991fb34b994b8f343caa91aa1754c360342a06"
 
 
 def _text(name):
@@ -56,7 +56,7 @@ def test_gate_covers_planned_jobs_and_excludes_macos():
     gated = set(re.findall(r"(?m)^      - ([a-z_][a-z0-9_]*)$", gate_body))
     assert gated == jobs - {"ci_gate"}
     planned = {j for rule in cfg["rule"] for j in rule["jobs"]}
-    gate = cfg["gate"]
+    gate = tomllib.loads((ROOT / "ci" / "gate.toml").read_text(encoding="utf-8"))
 
     def collect(value):
         if isinstance(value, dict):
@@ -67,18 +67,33 @@ def test_gate_covers_planned_jobs_and_excludes_macos():
             planned.update(value)
 
     collect(gate)
-    assert planned <= jobs
+    core_jobs = {
+        "reuse", "hygiene", "hidden_code", "pytest", "pytest_py311", "pytest_py313",
+        "pytest_windows", "pack", "codeql_python", "codeql_actions", "actionlint", "validator",
+    }
+    assert jobs == {"core", "protocol_conformance", "ci_gate"}
+    assert f"uses: si4ai/.github/.github/workflows/ci-core.yml@{PIN}" in text
+    assert planned <= core_jobs | (jobs - {"core", "ci_gate"})
     assert not any("macos" in job for job in jobs)
     assert "pytest_windows" in gate["into_release"]
     assert "pytest_windows" in gate["into_main"]
-    assert "run_macos: false" in text
-    mac = _text("macos-check.yml")
-    assert "schedule:" in mac
-    assert "run_macos: true" in mac
+    assert not (ROOT / ".github" / "workflows" / "macos-check.yml").exists()
+    daily = _text("pytest-os.yml")
+    assert "schedule:" in daily
+    assert "daily_os_check: true" in daily
+    for name in ("run_macos", "run_linux_arm64"):
+        line = next(line for line in daily.splitlines() if line.strip().startswith(name + ":"))
+        assert "github.event_name == 'schedule'" in line
+
+    pr_text = _text("pr_text.yml")
+    assert f"uses: si4ai/.github/.github/workflows/pr_text.yml@{PIN}" in pr_text
+    assert "edited" in pr_text
+    assert "merge_group:" in pr_text
+    assert "edited" not in text.split("\njobs:\n", 1)[0]
 
 
 def test_codeql_languages_are_separate():
-    for name in ("ci.yml", "codeql.yml"):
+    for name in ("codeql.yml",):
         text = _text(name)
         assert "codeql_python" in _jobs(text)
         assert "codeql_actions" in _jobs(text)
@@ -90,3 +105,5 @@ def test_release_grants_ci_reuse_permissions():
     release = _text("release.yml").split("    uses: ./.github/workflows/ci.yml", 1)[0]
     assert "actions: read" in release
     assert "checks: read" in release
+    assert "statuses: read" in release
+    assert "\n  workflow_call:\n" in _text("ci.yml")

@@ -42,6 +42,10 @@ class TranspositionError(BundleError):
     """runtime selection, execution, or parity failed."""
 
 
+class FeatureSchemaError(TranspositionError):
+    """named or positional input does not match the bundle feature_schema (fail closed)."""
+
+
 class BundleVerificationFailed(TranspositionError):
     """bundle verification failed before any runtime loaded the model."""
 
@@ -342,6 +346,7 @@ def load_verified_bundle(
     policy: SignaturePolicy | None = None,
     op_policy: OnnxOpPolicy | None = None,
     providers: Mapping[str, Any] | None = None,
+    runner_version: str | None = None,
 ) -> LoadedBundle:
     """verify the bundle (signatures first) and only then read calibration.json."""
 
@@ -353,6 +358,7 @@ def load_verified_bundle(
         op_policy=op_policy,
         allowed_artifact_types=ALLOWED_BUNDLE_ARTIFACT_TYPES,
         providers=providers,
+        runner_version=runner_version,
     )
     if not result.ok or result.manifest is None:
         raise BundleVerificationFailed(result.stage, result.errors)
@@ -373,6 +379,63 @@ class RuntimeAdapter(Protocol):
     def supports(self, loaded: LoadedBundle) -> bool: ...
 
     def logits(self, loaded: LoadedBundle, features: Sequence[float]) -> dict[str, float]: ...
+
+
+_ROW_META_KEYS = frozenset({"profile", "operating_profile", "label"})
+
+
+def _check_feature_value(spec: Any, value: Any) -> float:
+    name = spec.name
+    if value is None:
+        if spec.nullable:
+            return 0.0
+        raise FeatureSchemaError(f"feature {name!r} is null but feature_schema marks it non-nullable")
+    dtype = spec.dtype
+    if dtype == "float":
+        ok = not isinstance(value, bool) and isinstance(value, (int, float))
+    elif dtype == "int":
+        ok = not isinstance(value, bool) and isinstance(value, int)
+    elif dtype == "bool":
+        ok = isinstance(value, bool)
+    else:
+        ok = isinstance(value, str)
+    if not ok:
+        raise FeatureSchemaError(f"feature {name!r} must be {dtype}, got {value!r}")
+    if dtype == "string":
+        raise FeatureSchemaError(f"feature {name!r} is a string; this runtime scores numeric feature vectors only")
+    number = float(value)
+    if not math.isfinite(number):
+        raise FeatureSchemaError(f"feature {name!r} must be finite, got {value!r}")
+    if spec.min_value is not None and number < spec.min_value:
+        raise FeatureSchemaError(f"feature {name!r} value {value!r} is below min_value {spec.min_value}")
+    if spec.max_value is not None and number > spec.max_value:
+        raise FeatureSchemaError(f"feature {name!r} value {value!r} is above max_value {spec.max_value}")
+    return number
+
+
+def extract_schema_features(row: Any, schema: Sequence[Any]) -> list[float]:
+    """extract features in feature_schema order; reject missing, extra, or wrong-type values."""
+
+    names = [spec.name for spec in schema]
+    if isinstance(row, Mapping):
+        if "features" in row:
+            body = row["features"]
+        else:
+            body = {key: value for key, value in row.items() if key not in _ROW_META_KEYS}
+        if isinstance(body, Mapping):
+            missing = [name for name in names if name not in body]
+            extra = sorted(str(key) for key in body if key not in names)
+            if missing or extra:
+                raise FeatureSchemaError(
+                    f"named features do not match feature_schema (missing {missing}, extra {extra})"
+                )
+            return [_check_feature_value(spec, body[spec.name]) for spec in schema]
+        row = body
+    if isinstance(row, (str, bytes)) or not isinstance(row, Sequence):
+        raise FeatureSchemaError("features must be a JSON array or an object of named features")
+    if len(row) != len(schema):
+        raise FeatureSchemaError(f"expected {len(schema)} features per feature_schema, got {len(row)}")
+    return [_check_feature_value(spec, value) for spec, value in zip(schema, row)]
 
 
 def _features(row: Sequence[float] | Mapping[str, Any]) -> list[float]:
@@ -577,6 +640,9 @@ class BundleScorer:
         operating_profile: str = "balanced",
         label: str | None = None,
     ) -> CanonicalDecision:
+        schema = self.loaded.manifest.feature_schema
+        if schema is not None:
+            features = extract_schema_features(features, schema)
         logits = self.adapter.logits(self.loaded, _features(features))
         return decide_from_logits(
             logits,

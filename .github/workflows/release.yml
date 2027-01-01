@@ -17,18 +17,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The whole ci.yml at this ref first (pytest matrix, package, hygiene,
+  # The whole ci.yml at this ref first (pytest matrix, SPIN protocol, hygiene,
   # hidden_code, pack, pr_text, codeql_python, codeql_actions); ci_gate must be green before
   # anything is built for PyPI.
   ci:
     # A called workflow cannot ask for more than this. ci.yml runs the shared
-    # pr_text and codeql workflows as jobs, and GitHub fails the whole run at
+    # ci-core workflow as a job, and GitHub fails the whole run at
     # startup, before any job, when a nested job asks for a scope that is not
     # granted here, even for a job that is skipped.
     permissions:
       contents: read
       actions: read
       checks: read
+      statuses: read
       issues: read
       pull-requests: read
       security-events: write
@@ -130,7 +131,7 @@ jobs:
     permissions:
       contents: read
       statuses: read
-    uses: si4ai/.github/.github/workflows/release_pass_gate.yml@f12898f0bbd9240281945838583a566658aa6c6e
+    uses: si4ai/.github/.github/workflows/release_pass_gate.yml@18991fb34b994b8f343caa91aa1754c360342a06
 
   publish_pypi:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

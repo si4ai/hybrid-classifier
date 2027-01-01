@@ -7,9 +7,10 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Literal, Mapping
 import uuid
 
 BUNDLE_SCHEMA_VERSION = "hc.bundle.v1"
@@ -511,6 +512,208 @@ class SignatureRecord:
         )
 
 
+FEATURE_DTYPES = ("float", "int", "bool", "string")
+UNICODE_NORMS = ("NFC", "NFKC", "NFD", "NFKD", "none")
+TRUNCATIONS = ("end", "start", "none")
+POOLINGS = ("mean", "cls", "max", "none")
+
+
+def _optional_number(value: Any, name: str) -> float | int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ManifestError(f"{name} must be a finite number or null")
+    return value
+
+
+def _require_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ManifestError(f"{name} must be a boolean")
+    return value
+
+
+@dataclass(frozen=True)
+class FeatureSpec:
+    """one ordered input feature frozen into the bundle contract."""
+
+    name: str
+    dtype: Literal["float", "int", "bool", "string"] = "float"
+    nullable: bool = False
+    min_value: float | int | None = None
+    max_value: float | int | None = None
+
+    def __post_init__(self) -> None:
+        _require_str(self.name, "feature_schema[].name")
+        if self.dtype not in FEATURE_DTYPES:
+            raise ManifestError(f"feature_schema[] {self.name!r} dtype must be one of {FEATURE_DTYPES}, got {self.dtype!r}")
+        _require_bool(self.nullable, f"feature_schema[] {self.name!r} nullable")
+        low = _optional_number(self.min_value, f"feature_schema[] {self.name!r} min_value")
+        high = _optional_number(self.max_value, f"feature_schema[] {self.name!r} max_value")
+        if (low is not None or high is not None) and self.dtype not in ("float", "int"):
+            raise ManifestError(f"feature_schema[] {self.name!r} min_value/max_value apply only to float or int dtype")
+        if low is not None and high is not None and low > high:
+            raise ManifestError(f"feature_schema[] {self.name!r} min_value is greater than max_value")
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"name": self.name, "dtype": self.dtype, "nullable": self.nullable}
+        if self.min_value is not None:
+            out["min_value"] = self.min_value
+        if self.max_value is not None:
+            out["max_value"] = self.max_value
+        return out
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "FeatureSpec":
+        if isinstance(raw, str):
+            return cls(name=raw)
+        raw = _require_mapping(raw, "feature_schema[]")
+        unknown = sorted(set(raw) - {"name", "dtype", "nullable", "min_value", "max_value"})
+        if unknown:
+            raise ManifestError(f"feature_schema[] has unknown keys {unknown}")
+        if "name" not in raw:
+            raise ManifestError("feature_schema[].name is required")
+        return cls(
+            name=raw["name"],
+            dtype=raw.get("dtype", "float"),
+            nullable=raw.get("nullable", False),
+            min_value=raw.get("min_value"),
+            max_value=raw.get("max_value"),
+        )
+
+
+@dataclass(frozen=True)
+class TextPreprocessSpec:
+    """frozen text preprocessing contract recorded in the manifest."""
+
+    unicode_norm: Literal["NFC", "NFKC", "NFD", "NFKD", "none"] = "none"
+    lowercase: bool = False
+    max_length: int | None = None
+    truncation: Literal["end", "start", "none"] = "none"
+    pooling: Literal["mean", "cls", "max", "none"] = "none"
+    l2_normalize: bool = False
+
+    def __post_init__(self) -> None:
+        if self.unicode_norm not in UNICODE_NORMS:
+            raise ManifestError(f"text_preprocess.unicode_norm must be one of {UNICODE_NORMS}, got {self.unicode_norm!r}")
+        _require_bool(self.lowercase, "text_preprocess.lowercase")
+        if self.max_length is not None and (
+            isinstance(self.max_length, bool) or not isinstance(self.max_length, int) or self.max_length < 1
+        ):
+            raise ManifestError("text_preprocess.max_length must be a positive integer or null")
+        if self.truncation not in TRUNCATIONS:
+            raise ManifestError(f"text_preprocess.truncation must be one of {TRUNCATIONS}, got {self.truncation!r}")
+        if self.pooling not in POOLINGS:
+            raise ManifestError(f"text_preprocess.pooling must be one of {POOLINGS}, got {self.pooling!r}")
+        _require_bool(self.l2_normalize, "text_preprocess.l2_normalize")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "unicode_norm": self.unicode_norm,
+            "lowercase": self.lowercase,
+            "max_length": self.max_length,
+            "truncation": self.truncation,
+            "pooling": self.pooling,
+            "l2_normalize": self.l2_normalize,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "TextPreprocessSpec":
+        raw = _require_mapping(raw, "text_preprocess")
+        allowed = {"unicode_norm", "lowercase", "max_length", "truncation", "pooling", "l2_normalize"}
+        unknown = sorted(set(raw) - allowed)
+        if unknown:
+            raise ManifestError(f"text_preprocess has unknown keys {unknown}")
+        return cls(
+            unicode_norm=raw.get("unicode_norm", "none"),
+            lowercase=raw.get("lowercase", False),
+            max_length=raw.get("max_length"),
+            truncation=raw.get("truncation", "none"),
+            pooling=raw.get("pooling", "none"),
+            l2_normalize=raw.get("l2_normalize", False),
+        )
+
+
+_PEP440_RE = re.compile(
+    r"^v?(?:(?P<epoch>[0-9]+)!)?(?P<release>[0-9]+(?:\.[0-9]+)*)"
+    r"(?P<pre>[-_.]?(?:a|b|c|rc|alpha|beta|pre|preview)[-_.]?[0-9]*)?"
+    r"(?P<post>(?:-[0-9]+)|(?:[-_.]?(?:post|rev|r)[-_.]?[0-9]*))?"
+    r"(?P<dev>[-_.]?dev[-_.]?[0-9]*)?"
+    r"(?:\+(?P<local>[a-z0-9]+(?:[-_.][a-z0-9]+)*))?$",
+    re.IGNORECASE,
+)
+
+
+def is_valid_runner_version(value: Any) -> bool:
+    """true when value is a PEP 440 version string such as 0.3.0 or 0.3.0rc1."""
+
+    return isinstance(value, str) and _PEP440_RE.match(value.strip()) is not None
+
+
+def runner_version_key(value: str) -> tuple[Any, ...]:
+    """PEP 440 ordering key; raises ManifestError when malformed."""
+
+    if not is_valid_runner_version(value):
+        raise ManifestError(f"version {value!r} is not a valid PEP 440 version")
+    match = _PEP440_RE.match(value.strip())
+    assert match is not None
+    epoch = int(match.group("epoch") or 0)
+    release = tuple(int(part) for part in match.group("release").split("."))
+    release = release + (0,) * (8 - len(release)) if len(release) < 8 else release
+    pre_text = match.group("pre")
+    post_text = match.group("post")
+    dev_text = match.group("dev")
+
+    def _num(text: str) -> int:
+        digits = re.findall(r"[0-9]+", text)
+        return int(digits[-1]) if digits else 0
+
+    if pre_text is not None:
+        letters = re.sub(r"[^a-z]", "", pre_text.lower())
+        phase = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2, "pre": 2, "preview": 2}[letters]
+        pre_key: tuple[int, int, int] = (0, phase, _num(pre_text))
+    elif dev_text is not None and post_text is None:
+        pre_key = (-1, 0, 0)  # plain .devN sorts before any pre-release
+    else:
+        pre_key = (1, 0, 0)
+    post_key = (1, _num(post_text)) if post_text is not None else (0, 0)
+    dev_key = (0, _num(dev_text)) if dev_text is not None else (1, 0)
+    local_text = match.group("local")
+    if local_text is None:
+        local_key: tuple[Any, ...] = (0,)
+    else:
+        parts = tuple(
+            (1, int(part), "") if part.isdigit() else (0, 0, part.lower())
+            for part in re.split(r"[-_.]", local_text)
+        )
+        local_key = (1, parts)
+    return (epoch, release, pre_key, post_key, dev_key, local_key)
+
+
+def check_min_runner_version(min_runner_version: str | None, runner_version: str) -> str | None:
+    """return a fail-closed reason when runner_version is older than min_runner_version."""
+
+    if min_runner_version is None:
+        return None
+    if not is_valid_runner_version(min_runner_version):
+        return f"min_runner_version {min_runner_version!r} is not a valid PEP 440 version"
+    if not is_valid_runner_version(runner_version):
+        return f"runner version {runner_version!r} is not a valid PEP 440 version"
+    if runner_version_key(runner_version) < runner_version_key(min_runner_version):
+        return (
+            f"bundle requires runner version >= {min_runner_version}, "
+            f"but this runner is {runner_version}"
+        )
+    return None
+
+
+def _parse_feature_schema(value: Any) -> tuple[FeatureSpec, ...] | None:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ManifestError("manifest.feature_schema must be a JSON array")
+    return tuple(FeatureSpec.from_dict(item) for item in value)
+
+
 @dataclass(frozen=True)
 class BundleManifest:
     """signed standalone bundle manifest.
@@ -530,6 +733,9 @@ class BundleManifest:
     runtime_hint: str | None = None
     sibling_bundles: tuple[str, ...] = ()
     schema_version: str = BUNDLE_SCHEMA_VERSION
+    feature_schema: tuple[FeatureSpec, ...] | None = None
+    text_preprocess: TextPreprocessSpec | None = None
+    min_runner_version: str | None = None
 
     def __post_init__(self) -> None:
         _require_str(self.schema_version, "schema_version")
@@ -561,6 +767,22 @@ class BundleManifest:
                 raise ManifestError("signatures[] entries must be SignatureRecord")
         for sibling in self.sibling_bundles:
             _require_str(sibling, "sibling_bundles[]")
+        if self.feature_schema is not None:
+            schema = tuple(self.feature_schema)
+            if not schema:
+                raise ManifestError("feature_schema must not be empty when present")
+            names: set[str] = set()
+            for spec in schema:
+                if not isinstance(spec, FeatureSpec):
+                    raise ManifestError("feature_schema[] entries must be FeatureSpec")
+                if spec.name in names:
+                    raise ManifestError(f"duplicate feature_schema name {spec.name!r}")
+                names.add(spec.name)
+            object.__setattr__(self, "feature_schema", schema)
+        if self.text_preprocess is not None and not isinstance(self.text_preprocess, TextPreprocessSpec):
+            raise ManifestError("text_preprocess must be a TextPreprocessSpec")
+        if self.min_runner_version is not None:
+            _require_str(self.min_runner_version, "min_runner_version")
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -578,6 +800,12 @@ class BundleManifest:
             out["runtime_hint"] = self.runtime_hint
         if self.sibling_bundles:
             out["sibling_bundles"] = list(self.sibling_bundles)
+        if self.feature_schema is not None:
+            out["feature_schema"] = [spec.to_dict() for spec in self.feature_schema]
+        if self.text_preprocess is not None:
+            out["text_preprocess"] = self.text_preprocess.to_dict()
+        if self.min_runner_version is not None:
+            out["min_runner_version"] = self.min_runner_version
         return out
 
     @classmethod
@@ -607,7 +835,13 @@ class BundleManifest:
             target=raw.get("target", "cpu"),
             runtime_hint=raw.get("runtime_hint"),
             sibling_bundles=tuple(siblings_raw),
+            feature_schema=_parse_feature_schema(raw.get("feature_schema")),
+            text_preprocess=(
+                TextPreprocessSpec.from_dict(raw["text_preprocess"]) if raw.get("text_preprocess") is not None else None
+            ),
+            min_runner_version=raw.get("min_runner_version"),
         )
+
 
     def with_signatures(self, signatures: Iterable[SignatureRecord]) -> "BundleManifest":
         return replace(self, signatures=tuple(signatures))

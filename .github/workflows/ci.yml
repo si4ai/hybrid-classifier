@@ -1,683 +1,70 @@
+# Thin CI caller delegating common checks to si4ai/.github ci-core.yml.
+# Replace 18991fb34b994b8f343caa91aa1754c360342a06, <DIST_NAME>, <CLI_NAME>, and <PKG_NAME> before committing.
+# Also copy workflow-templates/pr_text.yml for PR title/body hygiene and
+# workflow-templates/pytest-os.yml for daily macOS and linux ARM64 checks.
+# every repo needs all three workflows at the same pinned sha.
+# Drift is checked deterministically by: si4ai ci check-drift
 name: ci
 
 on:
-  push:
-    branches: ["main", "release/**"]
   pull_request:
-    # edited: a title or body edit keeps the normal plan; ci_gate requires
-    # every applicable job to pass or prove reuse on this commit.
-    types: [opened, synchronize, reopened, edited]
-  # main requires ci_gate; the merge queue needs ci on its merge-group commit.
+    types: [opened, synchronize, reopened]
   merge_group:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       suite:
-        description: "test suite to run manually; macos runs in macos-check.yml or pytest-os.yml"
-        type: choice
-        required: false
-        default: auto
-        options:
-          - auto
-          - all
-          - pytest
-          - pytest_py310
-          - pytest_py311
-          - pytest_py313
-          - pytest_windows
-          - package
-          - pack
-          - codeql_python
-          - codeql_actions
-          - protocol_conformance
-          - hygiene
-          - hidden_code
-      os_scope:
-        description: "windows test scope for a manual run"
-        type: choice
-        required: false
-        default: full
-        options: [selected, full]
-      python_versions:
-        description: "json array of python versions for manual windows runs"
+        description: "test suite override (auto, all, or job name)"
         type: string
         required: false
-        default: '["3.10", "3.13"]'
+        default: auto
+      os_scope:
+        description: "OS test scope (selected or full)"
+        type: choice
+        required: false
+        default: selected
+        options: [selected, full]
   # release.yml calls this workflow at a v* tag, so the ci_gate runs
   # before anything is built for pypi.
   workflow_call:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  select:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      plan: ${{ steps.sel.outputs.plan }}
-      pytest_mode: ${{ steps.sel.outputs.pytest_mode }}
-      selected_tests: ${{ steps.sel.outputs.selected_tests }}
-      scope_mode: ${{ steps.sel.outputs.scope_mode }}
-      force_full: ${{ steps.sel.outputs.force_full }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: si4ai/.github
-          ref: f12898f0bbd9240281945838583a566658aa6c6e
-          path: .si4ai-github
-          persist-credentials: false
-      - name: Select tests and plan jobs
-        id: sel
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_ACTION: ${{ github.event.action }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          MQ_BASE: ${{ github.event.merge_group.base_sha }}
-          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_AFTER: ${{ github.event.after || github.sha }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          MQ_BASE_REF: ${{ github.event.merge_group.base_ref }}
-          DISPATCH_SUITE: ${{ inputs.suite }}
-          WORKFLOW_JOBS: '["select", "reuse", "pytest", "pytest_py310", "pytest_py311", "pytest_py313", "pytest_windows", "package", "hygiene", "hidden_code", "pack", "pr_text", "codeql_python", "codeql_actions", "protocol_conformance"]'
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, os, subprocess, sys
-          from pathlib import Path
-
-          sys.dont_write_bytecode = True
-          sys.path.insert(0, str(Path(".si4ai-github/tools").resolve()))
-          import gate_plan as gp
-          import reuse_pass as rp
-
-          root = Path(".")
-          cfg = gp.load_select_config(root)
-          env = dict(os.environ)
-          event = env.get("EVENT_NAME", "")
-          zero = "0" * 40
-
-          def git(*args):
-              return subprocess.run(["git", *args], check=True, capture_output=True).stdout
-
-          def split(raw):
-              return [p.decode("utf-8") for p in raw.split(b"\0") if p]
-
-          full_event = event == "workflow_dispatch" or gp.is_release_tag(env)
-          target = gp.target_branch(env)
-          fold = target == "main" and (
-              event == "merge_group"
-              or event == "push"
-              or (event == "pull_request" and env.get("PR_HEAD_REF", "").startswith("release/"))
-          )
-          base = head = ""
-          if event == "pull_request":
-              base, head = env.get("PR_BASE", ""), env.get("PR_HEAD", "")
-          elif event == "merge_group":
-              base, head = env.get("MQ_BASE", ""), env.get("MQ_HEAD", "")
-          elif event == "push" and not gp.is_release_tag(env):
-              base, head = env.get("PUSH_BEFORE", ""), env.get("PUSH_AFTER", "")
-
-          if not base or base == zero or not head:
-              changed = split(git("ls-files", "-z"))
-              full_event = True
-          else:
-              # a git error fails select; it must not look like an empty diff.
-              args = [f"{base}...{head}"] if event == "pull_request" else [base, head]
-              changed = split(git("diff", "--name-only", "--no-renames", "-z", *args))
-
-          match = lambda f, pats: any(rp.match_glob(f, pat) for pat in pats)
-          path_map = cfg.get("path_map", {})
-          buckets = cfg["code_buckets"]["paths"]
-          versions = ["pytest", "pytest_py310", "pytest_py311", "pytest_py313"]
-          full_paths = [
-              "pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini",
-              "conftest.py", "tests/**/conftest.py", "tests/support/**",
-              "ci/**", "tools/**", ".gitattributes", ".github/workflows/ci.yml",
-              "src/hybrid_classifier/*.py",
-          ]
-
-          def selector(files):
-              picked = set()
-              for f in files:
-                  if match(f, buckets):
-                      found = [t for pat, targets in path_map.items() if rp.match_glob(f, pat) for t in targets]
-                      if not found:
-                          raise ValueError(f"{f} has no test mapping")
-                      picked.update(found)
-                      parts = f.split("/")
-                      if len(parts) >= 4 and parts[:2] == ["src", "hybrid_classifier"]:
-                          future = Path("tests") / parts[2]
-                          if future.is_dir():
-                              picked.add(future.as_posix())
-                      if f.startswith("src/"):
-                          picked.add("tests/test_bundle_security_and_manifest.py::test_no_unsafe_deserialization_in_src")
-                  elif f.startswith("tests/") and f.endswith(".py"):
-                      if not Path(f).is_file():
-                          raise ValueError(f"{f} was deleted")
-                      picked.add(f)
-              return sorted(picked)
-
-          res = gp.select_for_changes(changed, root, test_selector=selector)
-          flags = res["flags"]
-          mode = res["pytest_mode"]
-          selected = res["selected_tests"]
-          reason = res["pytest_fallback_reason"]
-          rules = cfg.get("rule", [])
-
-          # protocol runs for its declared paths. its reuse hash includes all source
-          # so it cannot reuse a result after an indirect source change.
-          protocol_paths = [p for r in rules if "protocol_conformance" in r.get("jobs", []) for p in r.get("paths", [])]
-          flags["protocol_conformance"] = str(any(match(f, protocol_paths) for f in changed)).lower()
-
-          known = list(path_map) + ["docs/**", "LICENSE", "README.md", "CHANGELOG.md", ".github/dependabot.yml"]
-          known += [p for r in rules for p in r.get("paths", [])]
-          unknown = [f for f in changed if not match(f, known)]
-
-          if any(match(f, full_paths) for f in changed):
-              mode, selected, reason = "full", [], "shared configuration or core code changed"
-          elif unknown:
-              mode, selected, reason = "full", [], "unmapped paths: " + ", ".join(unknown)
-          elif any(f.startswith("tests/") and not Path(f.split("::", 1)[0]).exists() for f in changed + selected):
-              mode, selected, reason = "full", [], "a selected test or test support file was deleted"
-          elif any(f.startswith("tests/") for f in changed) and mode == "none":
-              mode, selected, reason = "full", [], "test data changed"
-
-          release_full = full_event or fold
-          if release_full:
-              mode, selected = "full", []
-          for v in versions:
-              flags[v] = "true" if mode != "none" else "false"
-          if release_full:
-              for j in versions + ["package", "pack", "codeql_python", "codeql_actions", "protocol_conformance", "pytest_windows"]:
-                  flags[j] = "true"
-
-          scope = mode if mode in ("full", "mapped", "selected") else "selected"
-          planned = gp.plan(flags, env, cfg["gate"])
-
-          suite = env.get("DISPATCH_SUITE", "").strip()
-          if event == "workflow_dispatch" and suite and suite not in ("auto", "all"):
-              requested = set(planned)
-              if "pytest" in requested:
-                  requested.update(versions)
-              if requested & set(versions + ["pytest_windows", "package", "pack", "protocol_conformance"]):
-                  requested.add("reuse")
-              planned = sorted(requested)
-
-          jobs = set(json.loads(env["WORKFLOW_JOBS"]))
-          unknown_jobs = set(planned) - jobs
-          if unknown_jobs:
-              raise SystemExit("unknown planned jobs: " + ", ".join(sorted(unknown_jobs)))
-          print(f"changed files: {len(changed)}; pytest mode: {mode}; {reason}", file=sys.stderr)
-          gp._write_outputs([
-              ("plan", json.dumps(planned, separators=(",", ":"))),
-              ("pytest_mode", mode),
-              ("selected_tests", json.dumps(selected, separators=(",", ":"))),
-              ("scope_mode", scope),
-              ("force_full", "true" if release_full else "false"),
-          ])
-          PY
-
-  reuse:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.plan || '[]'), 'reuse')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  core:
     permissions:
       contents: read
       actions: read
       checks: read
       pull-requests: read
-    outputs:
-      passed: ${{ steps.merge.outputs.passed }}
-      keys: ${{ steps.merge.outputs.keys }}
-    steps:
-      - id: py312
-        uses: si4ai/.github/.github/actions/reuse-pass@f12898f0bbd9240281945838583a566658aa6c6e
-        with:
-          jobs: "pytest package protocol_conformance pytest_windows"
-          python-version: "3.12"
-          input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.10"
-      - name: provide tomllib on python 3.10
-        shell: bash
-        run: |
-          python -m pip install tomli
-          python -c "import pathlib,sys,sysconfig; sys.version_info<(3,11) and pathlib.Path(sysconfig.get_path('purelib'),'tomllib.py').write_text('from tomli import loads, load, TOMLDecodeError'+chr(10))"
-      - id: py310
-        uses: si4ai/.github/.github/actions/reuse-pass@f12898f0bbd9240281945838583a566658aa6c6e
-        with:
-          jobs: "pytest_py310"
-          python-version: "3.10"
-          input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
-      - id: py311
-        uses: si4ai/.github/.github/actions/reuse-pass@f12898f0bbd9240281945838583a566658aa6c6e
-        with:
-          jobs: "pytest_py311"
-          python-version: "3.11"
-          input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
-      - id: py313
-        uses: si4ai/.github/.github/actions/reuse-pass@f12898f0bbd9240281945838583a566658aa6c6e
-        with:
-          jobs: "pytest_py313"
-          python-version: "3.13"
-          input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
-      - name: combine reuse results
-        id: merge
-        shell: bash
-        env:
-          PY312_PASSED: ${{ steps.py312.outputs.passed }}
-          PY312_KEYS: ${{ steps.py312.outputs.keys }}
-          PY310_PASSED: ${{ steps.py310.outputs.passed }}
-          PY310_KEYS: ${{ steps.py310.outputs.keys }}
-          PY311_PASSED: ${{ steps.py311.outputs.passed }}
-          PY311_KEYS: ${{ steps.py311.outputs.keys }}
-          PY313_PASSED: ${{ steps.py313.outputs.passed }}
-          PY313_KEYS: ${{ steps.py313.outputs.keys }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import json, os
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              for kind in ("passed", "keys"):
-                  merged = {}
-                  for ident in ("PY312", "PY310", "PY311", "PY313"):
-                      merged.update(json.loads(os.environ[ident + "_" + kind.upper()] or "{}"))
-                  out.write(kind + "=" + json.dumps(merged, separators=(",", ":")) + chr(10))
-          PY
-
-  pytest:
-    name: pytest
-    needs: [select, reuse]
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest') &&
-      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest == '')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Install package and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-      - name: Run unit and integration tests
-        id: run_pytest
-        shell: bash
-        env:
-          PYTEST_MODE: ${{ needs.select.outputs.pytest_mode }}
-          SELECTED_TESTS: ${{ needs.select.outputs.selected_tests }}
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json, os, subprocess, sys
-          mode = os.environ["PYTEST_MODE"]
-          tests = json.loads(os.environ.get("SELECTED_TESTS") or "[]")
-          cmd = [sys.executable, "-m", "pytest", "-n", "1"]
-          if mode in ("mapped", "selected") and tests:
-              cmd.extend(tests)
-          sys.exit(subprocess.call(cmd))
-          PY
-      - id: reuse_key
-        if: success()
-        uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
-        with:
-          job: pytest
-          input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
-      - name: ${{ steps.reuse_key.outputs.key }}
-        if: success() && steps.reuse_key.outputs.key != ''
-        run: "true"
-
-  pytest_py310:
-    name: pytest_py310
-    needs: [select, reuse]
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_py310') &&
-      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_py310 == '')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.10"
-      - name: Install package and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-          # the shared fingerprint tool imports tomllib, added in python 3.11.
-          python -c "import pathlib,sys,sysconfig; sys.version_info<(3,11) and pathlib.Path(sysconfig.get_path('purelib'),'tomllib.py').write_text('from tomli import loads, load, TOMLDecodeError'+chr(10))"
-      - name: Run unit and integration tests
-        id: run_pytest
-        shell: bash
-        env:
-          PYTEST_MODE: ${{ needs.select.outputs.pytest_mode }}
-          SELECTED_TESTS: ${{ needs.select.outputs.selected_tests }}
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json, os, subprocess, sys
-          mode = os.environ["PYTEST_MODE"]
-          tests = json.loads(os.environ.get("SELECTED_TESTS") or "[]")
-          cmd = [sys.executable, "-m", "pytest", "-n", "1"]
-          if mode in ("mapped", "selected") and tests:
-              cmd.extend(tests)
-          sys.exit(subprocess.call(cmd))
-          PY
-      - id: reuse_key
-        if: success()
-        uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
-        with:
-          job: pytest_py310
-          input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
-      - name: ${{ steps.reuse_key.outputs.key }}
-        if: success() && steps.reuse_key.outputs.key != ''
-        run: "true"
-
-  pytest_py311:
-    name: pytest_py311
-    needs: [select, reuse]
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_py311') &&
-      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_py311 == '')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.11"
-      - name: Install package and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-      - name: Run unit and integration tests
-        id: run_pytest
-        shell: bash
-        env:
-          PYTEST_MODE: ${{ needs.select.outputs.pytest_mode }}
-          SELECTED_TESTS: ${{ needs.select.outputs.selected_tests }}
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json, os, subprocess, sys
-          mode = os.environ["PYTEST_MODE"]
-          tests = json.loads(os.environ.get("SELECTED_TESTS") or "[]")
-          cmd = [sys.executable, "-m", "pytest", "-n", "1"]
-          if mode in ("mapped", "selected") and tests:
-              cmd.extend(tests)
-          sys.exit(subprocess.call(cmd))
-          PY
-      - id: reuse_key
-        if: success()
-        uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
-        with:
-          job: pytest_py311
-          input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
-      - name: ${{ steps.reuse_key.outputs.key }}
-        if: success() && steps.reuse_key.outputs.key != ''
-        run: "true"
-
-  pytest_py313:
-    name: pytest_py313
-    needs: [select, reuse]
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_py313') &&
-      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_py313 == '')
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      - name: Install package and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[dev]"
-      - name: Run unit and integration tests
-        id: run_pytest
-        shell: bash
-        env:
-          PYTEST_MODE: ${{ needs.select.outputs.pytest_mode }}
-          SELECTED_TESTS: ${{ needs.select.outputs.selected_tests }}
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json, os, subprocess, sys
-          mode = os.environ["PYTEST_MODE"]
-          tests = json.loads(os.environ.get("SELECTED_TESTS") or "[]")
-          cmd = [sys.executable, "-m", "pytest", "-n", "1"]
-          if mode in ("mapped", "selected") and tests:
-              cmd.extend(tests)
-          sys.exit(subprocess.call(cmd))
-          PY
-      - id: reuse_key
-        if: success()
-        uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
-        with:
-          job: pytest_py313
-          input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
-      - name: ${{ steps.reuse_key.outputs.key }}
-        if: success() && steps.reuse_key.outputs.key != ''
-        run: "true"
-
-  # targeted windows tests on release/* and main. rco tests --os windows
-  # selects direct os-boundary tests and skips the windows runner if none apply.
-  pytest_windows:
-    needs: [select, reuse]
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pytest_windows') &&
-      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').pytest_windows == '')
-    permissions:
-      contents: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@f12898f0bbd9240281945838583a566658aa6c6e
-    with:
-      python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
-      install_cmd: "pip install -e \".[dev]\" && python -c \"import pathlib,sys,sysconfig; sys.version_info<(3,11) and pathlib.Path(sysconfig.get_path('purelib'),'tomllib.py').write_text('from tomli import loads, load, TOMLDecodeError'+chr(10))\""
-      pytest_args: "-n 1"
-      force_full: ${{ needs.select.outputs.force_full == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.os_scope == 'selected') }}
-      run_windows: true
-      # macos pytest runs off-peak in macos-check.yml, never in ci_gate
-      run_macos: false
-      run_linux_arm64: false
-      defer_unavailable: true
-
-  package:
-    needs: [select, reuse]
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'package') &&
-      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').package == '')
-    name: package
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Build sdist and wheel
-        run: |
-          python -m pip install --upgrade pip
-          pip install build twine
-          python -m build
-      - name: Check distribution metadata
-        run: twine check dist/*
-      - name: Smoke test the installed wheel and CLI
-        run: |
-          python -m venv /tmp/hc-smoke
-          /tmp/hc-smoke/bin/pip install dist/*.whl
-          cd /tmp
-          /tmp/hc-smoke/bin/hc --help
-          /tmp/hc-smoke/bin/hc serve --help
-          /tmp/hc-smoke/bin/hc loop --help
-          /tmp/hc-smoke/bin/hc classify --help
-          /tmp/hc-smoke/bin/hc validate-config --config "$GITHUB_WORKSPACE/examples/hybrid-classifier.toml"
-          /tmp/hc-smoke/bin/hc monitor --no-gpu
-      - id: reuse_key
-        if: success()
-        uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
-        with:
-          job: package
-          input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
-      - name: ${{ steps.reuse_key.outputs.key }}
-        if: success() && steps.reuse_key.outputs.key != ''
-        run: "true"
-
-  # The shared si4ai/.github hygiene scan over the commit range, plus the
-  # PR title and body on a pull request. strict: findings fail the job.
-  hygiene:
-    needs: select
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'hygiene')
-    permissions:
-      contents: read
-      pull-requests: read
-    uses: si4ai/.github/.github/workflows/hygiene.yml@f12898f0bbd9240281945838583a566658aa6c6e
-    with:
-      strict: true
-
-  # Hidden-code report (shared), which carries the action-pin check.
-  # Report only (strict: false), as in repo-context-optimizer and md2xarticle.
-  hidden_code:
-    needs: select
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'hidden_code')
-    permissions:
-      contents: read
-    uses: si4ai/.github/.github/workflows/hidden_code.yml@f12898f0bbd9240281945838583a566658aa6c6e
-
-  # Shared build_pack, check_pack and cli_smoke. check_pack is report only
-  # (strict: false): the sdist ships examples/, which the pack allowlist
-  # does not list yet. install_deps lets pip resolve tomli on Python 3.10.
-  pack:
-    needs: select
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pack')
-    permissions:
-      contents: read
-    uses: si4ai/.github/.github/workflows/pack.yml@f12898f0bbd9240281945838583a566658aa6c6e
+      statuses: read
+      security-events: write
+    uses: si4ai/.github/.github/workflows/ci-core.yml@18991fb34b994b8f343caa91aa1754c360342a06
     with:
       dist_name: hybrid-classifier
       cli: hc
       packages: hybrid_classifier
       src: src
-      strict: false
-      install_deps: true
-
-  # PR title and body text on pull requests. The shared event scan reads
-  # only pull_request events, so this job runs on pull_request only and is
-  # skipped on push, merge_group and tags.
-  # The issue, comment and daily sweeps stay in pr_text.yml.
-  pr_text:
-    needs: select
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'pr_text')
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-    uses: si4ai/.github/.github/workflows/pr_text.yml@f12898f0bbd9240281945838583a566658aa6c6e
-
-  codeql_python:
-    needs: select
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'codeql_python')
-    permissions:
-      contents: read
-      security-events: write
-    uses: si4ai/.github/.github/workflows/codeql.yml@f12898f0bbd9240281945838583a566658aa6c6e
-    with:
-      languages: '["python"]'
-
-  codeql_actions:
-    needs: select
-    if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'codeql_actions')
-    permissions:
-      contents: read
-      security-events: write
-    uses: si4ai/.github/.github/workflows/codeql.yml@f12898f0bbd9240281945838583a566658aa6c6e
-    with:
-      languages: '["actions"]'
+      # check_pack is report only: the sdist ships examples/, which the pack
+      # allowlist does not list yet.
+      pack_strict: false
+      suite: ${{ inputs.suite || 'auto' }}
+      os_scope: ${{ inputs.os_scope || 'selected' }}
 
   # SPIN models plus the code-to-protocol conformance tests (trace replay,
   # DispatchedLease checks, fault injection, HC_STRICT_PROTOCOL=1).
   protocol_conformance:
-    needs: [select, reuse]
+    needs: core
     if: >-
-      !cancelled() &&
-      needs.select.result == 'success' &&
-      contains(fromJSON(needs.select.outputs.plan || '[]'), 'protocol_conformance') &&
-      (needs.reuse.result != 'success' || fromJSON(needs.reuse.outputs.passed || '{}').protocol_conformance == '')
+      needs.core.outputs.pre_ci_ok == 'true' &&
+      contains(fromJSON(needs.core.outputs.plan || '[]'), 'protocol_conformance')
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -729,61 +116,44 @@ jobs:
             tests/test_loop_3layer_concurrency.py
       - id: reuse_key
         if: success()
-        uses: si4ai/.github/.github/actions/reuse-key@f12898f0bbd9240281945838583a566658aa6c6e
+        uses: si4ai/.github/.github/actions/reuse-key@18991fb34b994b8f343caa91aa1754c360342a06
         with:
           job: protocol_conformance
           input-hash: "true"
-          scope-mode: ${{ needs.select.outputs.scope_mode }}
+          scope-mode: ${{ needs.core.outputs.scope_mode }}
       - name: ${{ steps.reuse_key.outputs.key }}
         if: success() && steps.reuse_key.outputs.key != ''
         run: "true"
 
   ci_gate:
-    name: ci_gate
     needs:
-      - select
-      - reuse
-      - pytest
-      - pytest_py310
-      - pytest_py311
-      - pytest_py313
-      - pytest_windows
-      - package
-      - hygiene
-      - hidden_code
-      - pack
-      - pr_text
-      - codeql_python
-      - codeql_actions
+      - core
       - protocol_conformance
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read
-      checks: read
       pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           repository: si4ai/.github
-          ref: f12898f0bbd9240281945838583a566658aa6c6e
+          ref: 18991fb34b994b8f343caa91aa1754c360342a06
           path: .si4ai-github
           persist-credentials: false
-      - name: Judge the plan
+      - name: judge caller gate
         env:
           NEEDS: ${{ toJSON(needs) }}
-          PLAN: ${{ needs.select.outputs.plan }}
-          REUSED: ${{ needs.reuse.outputs.passed }}
-          REUSE_KEYS: ${{ needs.reuse.outputs.keys }}
-          REUSE_SCOPE_MODE: ${{ needs.select.outputs.scope_mode }}
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
-          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-        run: python3 .si4ai-github/tools/gate_plan.py judge
+          PLAN: ${{ needs.core.outputs.plan }}
+          CORE_OK: ${{ needs.core.outputs.core_ok }}
+        run: python3 .si4ai-github/tools/gate_plan.py judge --caller
+      - name: check PR text
+        if: always() && !cancelled() && github.event_name == 'merge_group'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SI4AI_CHECK_ROOT: ${{ github.workspace }}
+        run: python3 .si4ai-github/tools/check_pr_text.py current --hygiene strict
