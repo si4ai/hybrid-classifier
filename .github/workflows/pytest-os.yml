@@ -7,7 +7,7 @@
 # macOS-only macos-check.yml; delete that file when migrating to avoid duplicates.
 # Passing runs record a v2 reuse-key fingerprint so
 # follow-up PR, merge_group, fold, and push runs can skip unchanged OS tests.
-# Replace 18991fb34b994b8f343caa91aa1754c360342a06 with the same sha as ci.yml and pr_text.yml.
+# Replace 5e6ca1e758c6caf598e508f8ccf95707f35ee77c with the same sha as ci.yml and pr_text.yml.
 name: pytest-os
 
 on:
@@ -47,12 +47,18 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  checks: read
+  pull-requests: read
 
 jobs:
   pytest_os:
     permissions:
       contents: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@18991fb34b994b8f343caa91aa1754c360342a06
+      actions: read
+      checks: read
+      pull-requests: read
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
     with:
       python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
       install_cmd: "pip install -e \".[dev]\" && python -c \"import pathlib,sys,sysconfig; sys.version_info<(3,11) and pathlib.Path(sysconfig.get_path('purelib'),'tomllib.py').write_text('from tomli import loads, load, TOMLDecodeError'+chr(10))\""
