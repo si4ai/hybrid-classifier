@@ -461,7 +461,11 @@ epochs = 15
 
 `hc export` writes a trained artifact version as a standalone bundle (`manifest.json`,
 `head_linear.json` or `model.onnx`, `calibration.json`, `parity_fixtures.jsonl`), optionally
-signed with ed25519. `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
+signed with ed25519 (`pip install 'hybrid-classifier[signing]'`). `hc export` accepts
+`--feature-schema`, `--text-preprocess`, `--min-runner-version`, `--cycle-id`,
+`--model-backend`, and `--target-perf-range`, and records `cycle_id`, `model_backend`,
+`operating_profile`, and `target_perf_range` in `manifest.json` `stat_block` (and in
+artifact manifests, operational stat blocks, and shadow JSONL records). `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
 signed manifest against pinned public keys before loading anything, then check parity or score
 feature rows on a runtime chosen by consumer policy (`--require-provider cpu` by default).
 Score output is formatted as `json`, `md`, or `jsonl` and exits 0 for accept, 1 for reject,

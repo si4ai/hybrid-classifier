@@ -327,6 +327,9 @@ class AdvisoryStatBlock:
     by_profile: Mapping[str, Mapping[str, Any]] | None = None
     slices: Mapping[str, Mapping[str, Any]] | None = None
     lineage: BundleLineage | None = None
+    cycle_id: str | None = None
+    model_backend: str | None = None
+    target_perf_range: Mapping[str, Any] | None = None
     advisory: bool = True
 
     def __post_init__(self) -> None:
@@ -378,6 +381,12 @@ class AdvisoryStatBlock:
             _check_nested_mapping(self.slices, "stat_block.slices")
         if self.lineage is not None and not isinstance(self.lineage, BundleLineage):
             raise ManifestError("stat_block.lineage must be a BundleLineage")
+        _optional_str(self.cycle_id, "stat_block.cycle_id")
+        _optional_str(self.model_backend, "stat_block.model_backend")
+        if self.target_perf_range is not None:
+            if not isinstance(self.target_perf_range, Mapping):
+                raise ManifestError("stat_block.target_perf_range must be a JSON object")
+            assert_finite_floats(self.target_perf_range, path="stat_block.target_perf_range")
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -401,6 +410,12 @@ class AdvisoryStatBlock:
             out["slices"] = {k: dict(v) for k, v in self.slices.items()}
         if self.lineage is not None:
             out["lineage"] = self.lineage.to_dict()
+        if self.cycle_id is not None:
+            out["cycle_id"] = self.cycle_id
+        if self.model_backend is not None:
+            out["model_backend"] = self.model_backend
+        if self.target_perf_range is not None:
+            out["target_perf_range"] = dict(self.target_perf_range)
         return out
 
     @classmethod
@@ -427,6 +442,9 @@ class AdvisoryStatBlock:
             "by_profile",
             "slices",
             "lineage",
+            "cycle_id",
+            "model_backend",
+            "target_perf_range",
         }
         unknown = sorted(set(raw) - known)
         if unknown:
@@ -447,6 +465,9 @@ class AdvisoryStatBlock:
             by_profile=raw.get("by_profile"),
             slices=raw.get("slices"),
             lineage=BundleLineage.from_dict(lineage) if lineage is not None else None,
+            cycle_id=raw.get("cycle_id"),
+            model_backend=raw.get("model_backend"),
+            target_perf_range=raw.get("target_perf_range"),
             advisory=raw.get("advisory", True),
         )
 

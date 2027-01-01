@@ -73,6 +73,7 @@ class LoopResult(ShardManifestEmitter):
     protocol_violations: dict[str, int] = field(default_factory=dict)
     prob_calibration: dict[str, Any] | None = None
     error_analysis: dict[str, Any] | None = None
+    precheck: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -342,6 +343,20 @@ class LoopPipeline:
         }
         if calibrator.last_calibration_metrics is not None:
             prob_calibration_summary["fit_metrics"] = calibrator.last_calibration_metrics.to_dict()
+        precheck_summary: dict[str, Any] | None = None
+        if self.spec.precheck.enabled:
+            from hybrid_classifier.precheck.engine import (
+                combined_precheck_metrics,
+                summarize_precheck,
+            )
+
+            precheck_summary = summarize_precheck(cand_preds)
+            if precheck_summary is not None:
+                precheck_summary["combined"] = combined_precheck_metrics(
+                    cand_preds,
+                    heldout_gold,
+                    profiles=profile_names,
+                )
         error_analysis_dict: dict[str, Any] | None = None
         if self.top_misses > 0:
             ea = collect_top_misses(
@@ -392,6 +407,9 @@ class LoopPipeline:
             manifest_extra={
                 "trainer": self.trainer.name,
                 "loop_run_id": run_id,
+                "cycle_id": run_id,
+                "model_backend": head.name,
+                "operating_profile": gate_profile,
                 "split_manifest_hash": split.manifest_hash,
                 "train_items": len(split.train),
                 "heldout_items": len(split.heldout),
@@ -436,6 +454,7 @@ class LoopPipeline:
             protocol_violations=self.promotions.violations.snapshot(),
             prob_calibration=prob_calibration_summary,
             error_analysis=error_analysis_dict,
+            precheck=precheck_summary,
         )
         self._audit(result)
         return result
