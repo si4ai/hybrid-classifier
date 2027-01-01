@@ -1,5 +1,5 @@
 # Thin CI caller delegating common checks to si4ai/.github ci-core.yml.
-# Replace 5e6ca1e758c6caf598e508f8ccf95707f35ee77c, <DIST_NAME>, <CLI_NAME>, and <PKG_NAME> before committing.
+# Replace 273486fb337df9ab6973f674f700e2bf89e7ef99, <DIST_NAME>, <CLI_NAME>, and <PKG_NAME> before committing.
 # Also copy workflow-templates/pr_text.yml for PR title/body hygiene and
 # workflow-templates/pytest-os.yml for daily macOS and linux ARM64 checks.
 # every repo needs all three workflows at the same pinned sha.
@@ -44,7 +44,7 @@ jobs:
       pull-requests: read
       statuses: read
       security-events: write
-    uses: si4ai/.github/.github/workflows/ci-core.yml@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+    uses: si4ai/.github/.github/workflows/ci-core.yml@273486fb337df9ab6973f674f700e2bf89e7ef99
     with:
       dist_name: hybrid-classifier
       cli: hc
@@ -116,7 +116,7 @@ jobs:
             tests/loop/test_loop_3layer_concurrency.py
       - id: reuse_key
         if: success()
-        uses: si4ai/.github/.github/actions/reuse-key@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+        uses: si4ai/.github/.github/actions/reuse-key@273486fb337df9ab6973f674f700e2bf89e7ef99
         with:
           job: protocol_conformance
           input-hash: "true"
@@ -142,7 +142,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: si4ai/.github
-          ref: 5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+          ref: 273486fb337df9ab6973f674f700e2bf89e7ef99
           path: .si4ai-github
           persist-credentials: false
       - name: judge caller gate

@@ -23,7 +23,7 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: si4ai/.github/.github/workflows/codeql.yml@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+    uses: si4ai/.github/.github/workflows/codeql.yml@273486fb337df9ab6973f674f700e2bf89e7ef99
     with:
       languages: '["python"]'
 
@@ -31,6 +31,6 @@ jobs:
     permissions:
       contents: read
       security-events: write
-    uses: si4ai/.github/.github/workflows/codeql.yml@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
+    uses: si4ai/.github/.github/workflows/codeql.yml@273486fb337df9ab6973f674f700e2bf89e7ef99
     with:
       languages: '["actions"]'

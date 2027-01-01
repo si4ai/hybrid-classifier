@@ -20,7 +20,7 @@ Commands default to Markdown. Pass `--json` when a script parses stdout. Usage, 
 
 Export contract flags: `--feature-schema`, `--text-preprocess`, `--min-runner-version`, `--cycle-id`, `--model-backend`, `--target-perf-range`, `--signing-key`, `--key-id`. Signing needs the `signing` extra (`cryptography`).
 
-Bundle files: `manifest.json` (SHA-256 of every file, optional Ed25519 signature, advisory `stat_block` with `cycle_id`, `model_backend`, `operating_profile`, `target_perf_range`), `calibration.json`, `parity_fixtures.jsonl`, and either `head_linear.json` (zero-dep CPU, `blas_linear`) or `model.onnx` (portable CPU via `onnxruntime`, or GPU batch via `onnxruntime-gpu`). No pickle, joblib, or unsafe `torch.load`. Verification rejects any listed or present file outside the declarative allowlist (manifest, signature, JSON/JSONL, ONNX, SafeTensors) and rejects custom ONNX domains, unknown ONNX operators, and external tensor data outside that allowlist or outside the bundle.
+Bundle files: `manifest.json` (SHA-256 of every file, optional Ed25519 signature, advisory `stat_block` with `cycle_id`, `model_backend`, `operating_profile`, `target_perf_range`; with no holdout eval attached, export records `eval_split: "parity_fixtures"` and `label_source: "synthetic"` because `stat_block` then describes the synthetic `parity_fixtures.jsonl`), `calibration.json`, `parity_fixtures.jsonl`, and either `head_linear.json` (zero-dep CPU, `blas_linear`) or `model.onnx` (portable CPU via `onnxruntime`, or GPU batch via `onnxruntime-gpu`). No pickle, joblib, or unsafe `torch.load`. Verification rejects any listed or present file outside the declarative allowlist (manifest, signature, JSON/JSONL, ONNX, SafeTensors) and rejects custom ONNX domains, unknown ONNX operators, and external tensor data outside that allowlist or outside the bundle.
 
 Runtime matrix: `zero_dep_cpu` = `head_linear.json` + `blas_linear`; `portable_cpu` = `model.onnx` + `onnxruntime`; `gpu_batch` = `model.onnx` + `onnxruntime-gpu` or native PyTorch. `--format auto` picks linear for CPU and ONNX for GPU or both.
 
@@ -484,6 +484,11 @@ and `--target gpu|both --format onnx` for GPU batch `model.onnx` + `onnxruntime-
 unsupported combos fail closed. For zero-training deployments, see the standalone `hc-runtime` / `hc-artifactd` package (`runtime_pkg/`), portable `tools/hc_gate.sh`, and slim offline-pubkey container (`Dockerfile --target artifactd`) in [docs/standalone-runtime-packaging.md](docs/standalone-runtime-packaging.md). `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
 signed manifest against pinned public keys before loading anything, then check parity or score
 feature rows on a runtime chosen by consumer policy (`--require-provider cpu` by default).
+Each takes the bundle as `<bundle>` or `--bundle <dir>`. Without `--runtime`, an `onnx_classifier`
+bundle runs on `onnxruntime` and fails with the reason (missing `onnxruntime`, missing `model.onnx`)
+instead of falling back to `blas_linear`; pass `--runtime blas_linear` to check its linear head.
+`hc bundle score` and `hc bundle gate` return `gray` when an all-zero feature vector (empty text and
+zero signals) would otherwise be accepted from the head bias alone.
 Score output is formatted as `json`, `md`, or `jsonl` and exits 0 for accept, 1 for reject,
 and 2 for gray. See [docs/standalone-bundles.md](docs/standalone-bundles.md).
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hc-runtime"
-version = "0.3.2"
+version = "0.3.3"
 description = "standalone zero-training runtime and hc-artifactd daemon for verified hybrid-classifier bundles"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -34,3 +34,9 @@ hc-artifactd = "hc_runtime.daemon:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[project.urls]
+Homepage = "https://github.com/si4ai/hybrid-classifier"
+Repository = "https://github.com/si4ai/hybrid-classifier"
+Issues = "https://github.com/si4ai/hybrid-classifier/issues"
+Registry = "https://si4ai.github.io/hc-registry/"
