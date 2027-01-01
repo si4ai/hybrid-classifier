@@ -1146,7 +1146,7 @@ class ParallelSearchRunner:
             ),
         )
 
-        # shadow-only hc_warm_start_selector observation (opt-in via HC_META_SHADOW_LOG);
+        # shadow-only hc_warm_start_selector observation (on by default; HC_META_SHADOW_LOG=off opts out);
         # read-only, never raises, and never changes trial order or the report.
         try:
             from hybrid_classifier.meta.shadow import observe_warm_start_search, shadow_enabled

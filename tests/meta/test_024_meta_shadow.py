@@ -31,7 +31,8 @@ DATA = REPO / "examples" / "rco_concepts.labeled.jsonl"
 
 @pytest.fixture(autouse=True)
 def _shadow_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(SHADOW_LOG_ENV, raising=False)
+    # Shadow logging is on by default; keep unrelated cases from writing the default log.
+    monkeypatch.setenv(SHADOW_LOG_ENV, "off")
 
 
 def _rows(path: Path) -> list[dict]:
@@ -273,3 +274,47 @@ def test_unwritable_shadow_log_does_not_break_predict(
     monkeypatch.setenv(SHADOW_LOG_ENV, str(blocker / "shadow.jsonl"))
     assert main(args) == 0
     assert capsys.readouterr().out == base
+
+
+def test_shadow_log_defaults_on_and_opt_out_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hybrid_classifier.meta.shadow import DEFAULT_SHADOW_LOG, shadow_enabled, shadow_log_path
+
+    monkeypatch.delenv(SHADOW_LOG_ENV, raising=False)
+    assert shadow_enabled() is True
+    assert shadow_log_path() == DEFAULT_SHADOW_LOG
+    assert DEFAULT_SHADOW_LOG.as_posix() == ".hc/shadow/meta_shadow.jsonl"
+
+    monkeypatch.setenv(SHADOW_LOG_ENV, "")
+    assert shadow_log_path() == DEFAULT_SHADOW_LOG
+
+    for value in ("off", "OFF", "0", "false", "False"):
+        monkeypatch.setenv(SHADOW_LOG_ENV, value)
+        assert shadow_enabled() is False
+        assert shadow_log_path() is None
+
+    custom = "logs/custom_shadow.jsonl"
+    monkeypatch.setenv(SHADOW_LOG_ENV, custom)
+    assert shadow_log_path() == Path(custom)
+
+
+def test_default_shadow_log_records_predict_without_changing_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, data = _workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv(SHADOW_LOG_ENV, raising=False)
+    capsys.readouterr()
+    args = ["predict", "--config", str(cfg), "--classifier", "demo", "--input", str(data), "--no-judge", "--json"]
+    assert main(args) == 0
+    default_out = capsys.readouterr().out
+    log = tmp_path / ".hc" / "shadow" / "meta_shadow.jsonl"
+    rows = _rows(log)
+    assert rows
+    assert {r["classifier"] for r in rows} == {"hc_judge_router"}
+    assert all(r["mode"] == "shadow" and r["applied"] is False for r in rows)
+
+    monkeypatch.setenv(SHADOW_LOG_ENV, "off")
+    log.unlink()
+    assert main(args) == 0
+    assert capsys.readouterr().out == default_out
+    assert not log.exists()

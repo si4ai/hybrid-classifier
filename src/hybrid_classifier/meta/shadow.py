@@ -5,9 +5,11 @@ Rollout stage is shadow only: the status quo stays the decision maker.
 - label triage status quo: flag a labeled row iff the served decision differs from its label.
 - warm-start status quo: the search strategy's own trial order.
 
-Shadow scoring is opt-in and off by default. Set HC_META_SHADOW_LOG to a JSONL
-path to enable it. Hooks are read-only and never raise: a missing artifact, a
-missing feature, or an unwritable log leaves live output unchanged.
+Shadow logging is on by default and fail-open. When HC_META_SHADOW_LOG is unset,
+rows append to .hc/shadow/meta_shadow.jsonl. Set HC_META_SHADOW_LOG to another
+JSONL path to redirect the log, or to off, 0, or false to disable it. Hooks are
+read-only and never raise: a missing artifact, a missing feature, or an
+unwritable log leaves live output and the exit code unchanged.
 
 Precision-vs-recall tradeoff: hc_judge_router is recall-biased on likely_wrong
 (catch confident out-of-distribution errors), so in shadow a false positive costs
@@ -58,9 +60,18 @@ SHADOW_FIELDS = (
 )
 
 
+DEFAULT_SHADOW_LOG = Path(".hc") / "shadow" / "meta_shadow.jsonl"
+SHADOW_LOG_OFF = frozenset({"off", "0", "false"})
+
+
 def shadow_log_path() -> Path | None:
-    raw = os.environ.get(SHADOW_LOG_ENV, "").strip()
-    return Path(raw) if raw else None
+    raw = os.environ.get(SHADOW_LOG_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_SHADOW_LOG
+    value = raw.strip()
+    if value.lower() in SHADOW_LOG_OFF:
+        return None
+    return Path(value)
 
 
 def shadow_enabled() -> bool:
