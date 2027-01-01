@@ -1,20 +1,38 @@
 # hybrid-classifier
 
-General-purpose, open-source (Apache-2.0) pre-LLM hybrid classifier engine.
+`hybrid-classifier` (`hc`) trains a fast local classifier that decides high-confidence items itself and sends only uncertain gray-zone items to an LLM judge. It exists so agents and services can skip most LLM calls while keeping calibrated accept, reject, and gray decisions. Signed standalone bundles let a consumer verify and score a model without installing the training stack.
 
 Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues
 
-> **New to `hybrid-classifier`?** Follow the hands-on [Build Your Own Classifier Guide](docs/build-your-own-classifier.md) (end-to-end TOML, all 8 task JSONL schemas, `hc train`/`search`/`loop`/`collate`, and `hc serve` shadow mode).
+## Agent reference
 
-It runs a fast local classifier for high-confidence items and escalates only uncertain
-("gray-zone") items to an outbound LLM Judge. One process can host multiple named classifiers
-concurrently while evaluating multiple operating profiles (`recall`, `balanced`, `precision`,
-or custom) in a single embedding and scoring pass.
+Commands default to Markdown. Pass `--json` when a script parses stdout. Usage, config, and input errors exit 2 with one JSON object on stderr (`error`, `kind`, `command`, `valid_options`, `example`, `help`).
+
+| Command | Purpose |
+| --- | --- |
+| `hc train`, `hc search`, `hc loop`, `hc collate`, `hc eval` | train, search, loop, collate, and evaluate |
+| `hc predict`, `hc classify`, `hc serve` | score locally; gray items escalate to the judge unless `--no-judge` |
+| `hc export --output DIR [--target cpu\|gpu\|both] [--format auto\|linear\|onnx]` | write a standalone bundle directory, not a pip wheel |
+| `hc bundle verify\|score\|gate` | verify and score a bundle |
+| `hc-artifactd` / `hc bundle serve` | loopback HTTP daemon |
+| `hc-runtime` | standalone runner package (`runtime_pkg/`), no `hybrid-classifier` dependency |
+| `tools/hc_gate.sh` | POSIX gate wrapper |
+
+Export contract flags: `--feature-schema`, `--text-preprocess`, `--min-runner-version`, `--cycle-id`, `--model-backend`, `--target-perf-range`, `--signing-key`, `--key-id`. Signing needs the `signing` extra (`cryptography`).
+
+Bundle files: `manifest.json` (SHA-256 of every file, optional Ed25519 signature, advisory `stat_block` with `cycle_id`, `model_backend`, `operating_profile`, `target_perf_range`), `calibration.json`, `parity_fixtures.jsonl`, and either `head_linear.json` (zero-dep CPU, `blas_linear`) or `model.onnx` (portable CPU via `onnxruntime`, or GPU batch via `onnxruntime-gpu`). No pickle, joblib, or unsafe `torch.load`.
+
+Runtime matrix: `zero_dep_cpu` = `head_linear.json` + `blas_linear`; `portable_cpu` = `model.onnx` + `onnxruntime`; `gpu_batch` = `model.onnx` + `onnxruntime-gpu` or native PyTorch. `--format auto` picks linear for CPU and ONNX for GPU or both.
+
+Gate exit codes (`hc bundle score`, `hc bundle gate`, `tools/hc_gate.sh`): `0` accept, `1` reject, `2` gray, `3` verify/signature/trust/schema error, `4` runtime/input/usage error. Unsigned bundles fail closed unless `--allow-unsigned`.
+
+`hc-artifactd`: `GET /health`, `GET /info`, `POST /score`, `POST /reload`. Binds `127.0.0.1` unless `--allow-non-local`.
+
+Self-hosted meta shadow log: `hc_judge_router`, `hc_label_noise_triage`, and `hc_warm_start_selector` log by default to `.hc/shadow/meta_shadow.jsonl`. `HC_META_SHADOW_LOG=<path>` redirects the JSONL file. `HC_META_SHADOW_LOG=off`, `0`, or `false` disables logging. Logging is fail-open and never changes stdout, routing, labels, search order, or the exit code.
+
+Guides: [docs/build-your-own-classifier.md](docs/build-your-own-classifier.md), [docs/building-a-classifier.md](docs/building-a-classifier.md), [docs/standalone-bundles.md](docs/standalone-bundles.md), [docs/standalone-runtime-packaging.md](docs/standalone-runtime-packaging.md), [docs/telemetry-and-services.md](docs/telemetry-and-services.md), [docs/two-loop-manifests.md](docs/two-loop-manifests.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Classifiers across the si4ai ecosystem
-
-Summary of classifiers built on `hybrid-classifier` across si4ai repositories, their
-current mode (live vs shadow vs training), and where each runs:
 
 | Repository | Classifier | Mode | Model / Version | Where it runs |
 | --- | --- | --- | --- | --- |
@@ -31,31 +49,21 @@ current mode (live vs shadow vs training), and where each runs:
 | `agent-efficiency-dashboard` (`aed`) | `aed_cli_error_quality` | shadow | bundled shadow | `aed sessions` CLI error quality scoring |
 | `agent-efficiency-dashboard` (`aed`) | `aed_rework_attribution` | shadow | bundled shadow | `aed sessions` rework attribution |
 | `agent-efficiency-dashboard` (`aed`) | `aed_task_complexity` | shadow | bundled shadow | `aed sessions` task complexity scoring |
-| `hybrid-classifier` (`hc`) | `hc_judge_router` | shadow | bundled `v0001` | judge routing path in `hc predict` and `hc classify` (log only) |
-| `hybrid-classifier` (`hc`) | `hc_label_noise_triage` | shadow | bundled `v0001` | `hc eval` label triage (log only) |
-| `hybrid-classifier` (`hc`) | `hc_warm_start_selector` | shadow | bundled `v0001` | `hc search` trial results (log only) |
+| `hybrid-classifier` (`hc`) | `hc_judge_router` | shadow | bundled `v0001` | judge routing path in `hc predict` and `hc classify` (log only, default on) |
+| `hybrid-classifier` (`hc`) | `hc_label_noise_triage` | shadow | bundled `v0001` | `hc eval` label triage (log only, default on) |
+| `hybrid-classifier` (`hc`) | `hc_warm_start_selector` | shadow | bundled `v0001` | `hc search` trial results (log only, default on) |
+| `si4ai/.github` | `hygiene_personal_names` | In training | candidate shadow | shared CI hygiene personal-name check |
 
-Self-hosted meta-classifiers ship inside the `hc` package under
-`src/hybrid_classifier/models/<name>/v0001/` and run in shadow mode only. Shadow
-logging is off by default; set `HC_META_SHADOW_LOG=<path.jsonl>` to append one
-shadow row per observed item or trial. Shadow rows never change live routing,
-labeling, or search order, and a missing artifact or feature only skips the row.
-`hc_judge_router` scores rows whose item metadata carries the training feature
-text under `hc_judge_router_features`; other rows are logged as skipped.
+Self-hosted meta-classifiers ship inside the `hc` package under `src/hybrid_classifier/models/<name>/v0001/` and run in shadow mode only. `hc_judge_router` scores rows whose item metadata carries the training feature text under `hc_judge_router_features`; other rows are logged as skipped.
 
-### 0.2.3 additions
+### What's new in 0.3.x
 
-- **Per-slice evaluation and regression flagging:** `hc eval --slice-by <meta_field>` and
-  `hc search --slice-by <meta_field>` emit per-slice metrics next to pooled numbers
-  (Markdown default, `--json` for scripts) and flag any slice regressing below `--baseline`.
-- **Per-source operating thresholds with grouped-OOF fallback:** profiles support
-  `source_field`, `[...profiles.<p>.sources.<src>]`, `source_oof_fallback_min_positives`
-  (default `10`), `source_oof_percentile`, and `tail_block_max_score`.
-- **Ranking search objectives:** `hc search --objective roc_auc` and
-  `--objective full_recall_precision` are computed natively with zero external dependencies.
-- **Deterministic wave verification and atomic ledger updates:** `hc wave-verify` checks
-  locked split and baseline SHA-256 hashes, runs `hc collate`, atomically updates one loop
-  key in `ledger.json`, and regenerates `ledger.md`.
+- Signed and verified standalone bundles: Ed25519 signatures plus SHA-256 `manifest.json`. Bundles are directories, not pip-installable model wheels, and do not use pickle, joblib, or unsafe `torch.load`.
+- Native deterministic precheck runs before the classifier. Loop run records and dashboard cards can show `caught`, `pass_to_hc`, and `combined` when recorded.
+- Standalone `hc-runtime` / `hc-artifactd` packaging split, POSIX `tools/hc_gate.sh`, and slim offline-pubkey container target `artifactd`.
+- Zero-dependency ONNX export (`hc export --format onnx|auto`) with live CPU and GPU parity against native `hc` on `parity_fixtures.jsonl`.
+- Dashboard operation cards show `cycle_id`, `model_backend`, `operating_profile`, `target_perf_range`, precheck counts, and bundle runtime format, with not-reported fallbacks.
+- Meta-classifier shadow logging is on by default at `.hc/shadow/meta_shadow.jsonl`; opt out with `HC_META_SHADOW_LOG=off`.
 
 ## Architecture and self-improvement loop
 
@@ -279,7 +287,11 @@ Preset rules run first, then custom rules, in order. A label is applied only whe
   runs with metrics, best recipe, and the `ResourceMonitor` bottleneck), and
   `GET /api/dashboard/resources`. Runs are journaled under `<state_dir>/dashboard/`; loop
   runs from the existing `state/<classifier>/audit` files are listed too. The dashboard
-  never changes classifier state.
+  never changes classifier state. Classifier operation cards show `cycle_id`,
+  `model_backend`, `operating_profile`, and `target_perf_range` from the operational
+  stat block, plus recorded precheck counts (`caught`, `pass_to_hc`, `combined`) and
+  standalone bundle format (`head_linear.json` or `model.onnx`, runtime, and target)
+  when those fields are present; missing values render as not reported.
 
 ```bash
 hc serve --config examples/hybrid-classifier.toml --port 8765
@@ -461,7 +473,15 @@ epochs = 15
 
 `hc export` writes a trained artifact version as a standalone bundle (`manifest.json`,
 `head_linear.json` or `model.onnx`, `calibration.json`, `parity_fixtures.jsonl`), optionally
-signed with ed25519. `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
+signed with ed25519 (`pip install 'hybrid-classifier[signing]'`). `hc export` accepts
+`--feature-schema`, `--text-preprocess`, `--min-runner-version`, `--cycle-id`,
+`--model-backend`, and `--target-perf-range`, and records `cycle_id`, `model_backend`,
+`operating_profile`, and `target_perf_range` in `manifest.json` `stat_block` (and in
+artifact manifests, operational stat blocks, and shadow JSONL records). Three runtime x format
+combos are supported (`--target cpu --format linear` for zero-dep CPU `blas_linear`,
+`--target cpu --format onnx` for portable CPU auto-exported `model.onnx` + `onnxruntime-cpu`,
+and `--target gpu|both --format onnx` for GPU batch `model.onnx` + `onnxruntime-gpu`);
+unsupported combos fail closed. For zero-training deployments, see the standalone `hc-runtime` / `hc-artifactd` package (`runtime_pkg/`), portable `tools/hc_gate.sh`, and slim offline-pubkey container (`Dockerfile --target artifactd`) in [docs/standalone-runtime-packaging.md](docs/standalone-runtime-packaging.md). `hc bundle verify`, `hc bundle parity`, and `hc bundle score` verify the
 signed manifest against pinned public keys before loading anything, then check parity or score
 feature rows on a runtime chosen by consumer policy (`--require-provider cpu` by default).
 Score output is formatted as `json`, `md`, or `jsonl` and exits 0 for accept, 1 for reject,

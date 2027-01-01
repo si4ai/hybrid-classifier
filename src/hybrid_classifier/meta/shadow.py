@@ -5,9 +5,11 @@ Rollout stage is shadow only: the status quo stays the decision maker.
 - label triage status quo: flag a labeled row iff the served decision differs from its label.
 - warm-start status quo: the search strategy's own trial order.
 
-Shadow scoring is opt-in and off by default. Set HC_META_SHADOW_LOG to a JSONL
-path to enable it. Hooks are read-only and never raise: a missing artifact, a
-missing feature, or an unwritable log leaves live output unchanged.
+Shadow logging is on by default and fail-open. When HC_META_SHADOW_LOG is unset,
+rows append to .hc/shadow/meta_shadow.jsonl. Set HC_META_SHADOW_LOG to another
+JSONL path to redirect the log, or to off, 0, or false to disable it. Hooks are
+read-only and never raise: a missing artifact, a missing feature, or an
+unwritable log leaves live output and the exit code unchanged.
 
 Precision-vs-recall tradeoff: hc_judge_router is recall-biased on likely_wrong
 (catch confident out-of-distribution errors), so in shadow a false positive costs
@@ -51,12 +53,25 @@ SHADOW_FIELDS = (
     "confidence",
     "shadow_status",
     "latency_ms",
+    "cycle_id",
+    "model_backend",
+    "operating_profile",
+    "target_perf_range",
 )
 
 
+DEFAULT_SHADOW_LOG = Path(".hc") / "shadow" / "meta_shadow.jsonl"
+SHADOW_LOG_OFF = frozenset({"off", "0", "false"})
+
+
 def shadow_log_path() -> Path | None:
-    raw = os.environ.get(SHADOW_LOG_ENV, "").strip()
-    return Path(raw) if raw else None
+    raw = os.environ.get(SHADOW_LOG_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_SHADOW_LOG
+    value = raw.strip()
+    if value.lower() in SHADOW_LOG_OFF:
+        return None
+    return Path(value)
 
 
 def shadow_enabled() -> bool:
@@ -88,6 +103,27 @@ def _record(
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
+    manifest = model.manifest if model is not None else {}
+    operating_profile = str(manifest.get("operating_profile") or "balanced")
+    model_backend = str(
+        manifest.get("model_backend")
+        or manifest.get("head_type")
+        or (model.head.name if model is not None else "unknown")
+    )
+    cycle_id = manifest.get("cycle_id") or manifest.get("trial_id") or manifest.get("loop_run_id")
+    target_perf_range: dict[str, Any] | None = None
+    if isinstance(manifest.get("target_perf_range"), Mapping):
+        target_perf_range = dict(manifest["target_perf_range"])
+    elif model is not None:
+        prof = model.profiles.get(operating_profile) or model.profiles.get("balanced")
+        if isinstance(prof, Mapping):
+            band = prof.get("default_band")
+            if isinstance(band, Mapping) and "low" in band and "high" in band:
+                target_perf_range = {
+                    "operating_profile": operating_profile,
+                    "gray_low": float(band["low"]),
+                    "gray_high": float(band["high"]),
+                }
     rec: dict[str, Any] = {
         "classifier": classifier,
         "version": BUNDLED_VERSION,
@@ -100,6 +136,10 @@ def _record(
         "confidence": None,
         "shadow_status": "skipped",
         "applied": False,
+        "cycle_id": str(cycle_id) if cycle_id is not None else None,
+        "model_backend": model_backend,
+        "operating_profile": operating_profile,
+        "target_perf_range": target_perf_range,
     }
     if model is None:
         rec["shadow_status"] = "unavailable"

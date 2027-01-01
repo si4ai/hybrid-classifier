@@ -29,11 +29,16 @@ hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --por
 hc-artifactd --bundle dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --port 8766
 ```
 
-- `--target cpu` (default) writes one cpu fp32 bundle. `--target gpu` writes one gpu bundle.
+- Supported runtime x format matrix (`--target` x `--format`):
+  1. Zero-dep CPU (`--target cpu --format linear`, default for CPU): `head_linear.json` + `blas_linear`.
+  2. Portable CPU (`--target cpu --format onnx`): auto-exported `model.onnx` + `onnxruntime-cpu` (no PyTorch needed at inference).
+  3. GPU batch (`--target gpu|both --format onnx`, default for GPU/both): auto-exported `model.onnx` + `onnxruntime-gpu` (emits `-cpu`/`-gpu` siblings if parity diverges beyond `--eps`).
+  Unsupported combos (such as `--target gpu --format linear`) are rejected fail-closed.
 - `--target both` replays `parity_fixtures.jsonl` on the cpu and gpu runtimes. It writes one
   `dual` bundle only when both pass within `--eps`; otherwise it writes `<output>-cpu` and
   `<output>-gpu` sibling bundles with separate manifests and `sibling_bundles` references.
-- `--signing-key` is an ed25519 private key (32 raw bytes or base64) and needs `--key-id`.
+- `--signing-key` is an ed25519 private key (32 raw bytes or base64) and needs `--key-id` (install with `pip install 'hybrid-classifier[signing]'`).
+- `--feature-schema`, `--text-preprocess`, `--min-runner-version`, `--cycle-id`, `--model-backend`, and `--target-perf-range` freeze input/preprocessing contracts and `stat_block` metadata directly from the CLI (JSON string or `@path/to/file.json`).
   Without it the bundle is unsigned, and verification rejects unsigned bundles unless
   `--allow-unsigned` is given.
 - `--pubkey-file` (alias `--keyring`) is a pinned trust keyring JSON: `{"keys": [{"key_id": ..., "alg": "ed25519", "pubkey_b64": ...}]}`.
@@ -181,3 +186,7 @@ blocking `POST /score`.
 ## telemetry evaluation and OS service wrappers
 
 See [docs/telemetry-and-services.md](telemetry-and-services.md) for deterministic scored-request telemetry evaluation (`hc telemetry eval`), additive shadow-mode telemetry triage, and cross-platform service wrappers (`hc bundle service-template` for systemd, launchd, and Windows).
+
+## Standalone runtime packaging (`hc-runtime`)
+
+See [docs/standalone-runtime-packaging.md](standalone-runtime-packaging.md) for the zero-training `hc-runtime` / `hc-artifactd` package layout (`runtime_pkg/`), `tools/hc_gate.sh`, and the slim offline-pubkey `Dockerfile --target artifactd` image.
