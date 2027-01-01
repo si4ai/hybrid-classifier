@@ -1,5 +1,5 @@
 # separate PR text check. Copy to .github/workflows/pr_text.yml and replace
-# 18991fb34b994b8f343caa91aa1754c360342a06 with the same sha as ci.yml. Title and body edits check only
+# 5e6ca1e758c6caf598e508f8ccf95707f35ee77c with the same sha as ci.yml. Title and body edits check only
 # text and never cancel or restart code CI.
 # The merge-queue ci_gate checks the latest text again before merging.
 # Require "pr_text / event" in branch rulesets to block bad text before a PR
@@ -31,6 +31,6 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    uses: si4ai/.github/.github/workflows/pr_text.yml@18991fb34b994b8f343caa91aa1754c360342a06
+    uses: si4ai/.github/.github/workflows/pr_text.yml@5e6ca1e758c6caf598e508f8ccf95707f35ee77c
     with:
       hygiene_mode: strict
