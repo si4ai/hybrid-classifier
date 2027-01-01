@@ -2,6 +2,8 @@
 
 General-purpose, open-source (Apache-2.0) pre-LLM hybrid classifier engine.
 
+Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues
+
 > **New to `hybrid-classifier`?** Follow the hands-on [Build Your Own Classifier Guide](docs/build-your-own-classifier.md) (end-to-end TOML, all 8 task JSONL schemas, `hc train`/`search`/`loop`/`collate`, and `hc serve` shadow mode).
 
 It runs a fast local classifier for high-confidence items and escalates only uncertain
@@ -727,8 +729,6 @@ hc bundle serve dist/rco-bundle --keyring trust-keys.json --host 127.0.0.1 --por
   `POST /reload` (optional `--reload-token`, atomic verified swap with rollback on failure).
   Optional `--webhook-url` dispatches non-blocking HMAC-SHA256 signed events over a bounded
   queue with raw input redacted by default.
-
-Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues
 
 ## Classifiers
 
