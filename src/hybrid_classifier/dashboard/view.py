@@ -1636,12 +1636,62 @@ footer.foot {
     // 5. token & runtime efficiency + gray-band fallback
     var foot = (fp.encoder_type ? esc(fp.encoder_type) : "encoder not reported") + ", artifact " + esc(kb(fp.artifact_bytes)) +
       ", latency " + (isNum(fp.latency_ms_avg) ? esc(fp.latency_ms_avg.toFixed(1)) + " ms" : "not reported");
+    function textOrFallback(value, fallback) {
+      if (value === null || value === undefined || value === "") return fallback;
+      return String(value);
+    }
+    function perfRangeText(value) {
+      if (!isObj(value)) return "not reported";
+      var keys = Object.keys(value);
+      if (!keys.length) return "not reported";
+      return keys.map(function (k) {
+        var v = value[k];
+        if (v === null || v === undefined || v === "") return k + "=not reported";
+        if (isObj(v) || Array.isArray(v)) return k + "=" + JSON.stringify(v);
+        return k + "=" + String(v);
+      }).join(", ");
+    }
+    var backendLine = "cycle " + esc(textOrFallback(op.cycle_id, "not reported")) +
+      ", backend " + esc(textOrFallback(op.model_backend, "not reported")) +
+      ", operating profile " + esc(textOrFallback(op.operating_profile, "not reported")) +
+      ", target perf range " + esc(perfRangeText(op.target_perf_range));
+    var pre = isObj(op.precheck) ? op.precheck : null;
+    var precheckLine;
+    if (!pre) {
+      precheckLine = "precheck not recorded";
+    } else {
+      var combined = pre.combined;
+      var combinedText = "not reported";
+      if (isObj(combined)) {
+        combinedText = Object.keys(combined).map(function (k) {
+          return k + "=" + String(combined[k]);
+        }).join(", ") || "not reported";
+      } else if (combined !== null && combined !== undefined && combined !== "") {
+        combinedText = String(combined);
+      }
+      precheckLine = "precheck caught " + esc(textOrFallback(pre.caught, "not reported")) +
+        ", pass_to_hc " + esc(textOrFallback(pre.pass_to_hc, "not reported")) +
+        ", combined " + esc(combinedText);
+    }
+    var br = isObj(op.bundle_runtime) ? op.bundle_runtime : null;
+    var bundleLine;
+    if (!br) {
+      bundleLine = "bundle format not recorded (head_linear.json or model.onnx)";
+    } else {
+      bundleLine = "bundle format " + esc(textOrFallback(br.format || br.model_file, "not reported")) +
+        ", model file " + esc(textOrFallback(br.model_file, "not reported")) +
+        ", runtime " + esc(textOrFallback(br.runtime, "not reported")) +
+        ", target " + esc(textOrFallback(br.target, "not reported"));
+    }
     var noDecisions = !tr.llm_calls_avoided && !tr.tokens_saved && !tr.gray_band_escalation_rate && !tr.avoidance_rate;
     var f5 = (noDecisions ? '<span class="muted">no served decisions recorded yet</span>' : '<span class="big">' + esc(pct(tr.avoidance_rate)) + "</span> resolved with zero LLM tokens") +
       '<span class="why">gray band escalated to LLM: ' + esc(pct(tr.gray_band_escalation_rate)) +
       "; gray-band items go to: " + esc(plain(tr.gray_band_fallback)) + "</span>" +
       '<span class="why">LLM calls avoided ' + esc(intc(tr.llm_calls_avoided)) + ", net tokens saved " + esc(intc(tr.net_tokens_saved)) + "</span>" +
-      '<span class="why">runtime: ' + foot + "</span>";
+      '<span class="why">runtime: ' + foot + "</span>" +
+      '<span class="why">backend: ' + backendLine + "</span>" +
+      '<span class="why">' + precheckLine + "</span>" +
+      '<span class="why">' + bundleLine + "</span>";
     // 6. trust health & rollback trigger
     var f6 = pillHtml(drift.label, drift.tone, drift.help) +
       '<span class="why">live volume ' + esc(intc(th.live_volume)) + ", shadow volume " + esc(intc(th.shadow_volume)) +
@@ -1686,6 +1736,9 @@ footer.foot {
       kv("calibration", na(best.calibration)) +
       kv("best test micro-F1", f3(best.test_micro_f1)) +
       kv("offline training", plain(ts.mode) + " (" + plain(ts.reason) + ")") +
+      kv("cycle id", op.cycle_id ? String(op.cycle_id) : "not reported") +
+      kv("model backend", op.model_backend ? String(op.model_backend) : "not reported") +
+      kv("operating profile", op.operating_profile ? String(op.operating_profile) : "not reported") +
       "</div>";
 
     var rows = cycles.map(function (c, i) {

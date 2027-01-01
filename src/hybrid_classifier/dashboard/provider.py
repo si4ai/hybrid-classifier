@@ -40,6 +40,35 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _artifact_manifest_fields(
+    artifact_dir: Path, classifier: str, version: str | None
+) -> dict[str, Any]:
+    """read backend, precheck, and bundle-format fields from the current artifact manifest."""
+
+    if not version:
+        return {}
+    vdir = artifact_dir / classifier / version
+    manifest = _read_json(vdir / "manifest.json")
+    if manifest is None:
+        return {}
+    out: dict[str, Any] = {}
+    for key in ("cycle_id", "model_backend", "head_type", "operating_profile", "target_perf_range", "precheck"):
+        if manifest.get(key) is not None:
+            out[key] = manifest[key]
+    if (vdir / "model.onnx").is_file():
+        out["model_file"] = "model.onnx"
+        out.setdefault("artifact_type", "onnx_classifier")
+    elif (vdir / "head.json").is_file() or (vdir / "head_linear.json").is_file():
+        out["model_file"] = "head_linear.json" if (vdir / "head_linear.json").is_file() else "head.json"
+    for key in ("artifact_type", "runtime_hint", "target", "export_format", "bundle_format"):
+        if isinstance(manifest.get(key), str) and manifest[key]:
+            out[key] = manifest[key]
+    stat = manifest.get("stat_block")
+    if isinstance(stat, dict):
+        out["stat_block"] = stat
+    return out
+
+
 def _artifact_bytes(artifact_dir: Path, classifier: str, version: str | None) -> int | None:
     if not version:
         return None
@@ -191,6 +220,9 @@ class DashboardProvider:
                         self.artifact_dir, info.name, info.artifact_version
                     ),
                     "encoder_type": getattr(getattr(spec, "encoder", None), "type", None),
+                    **_artifact_manifest_fields(
+                        self.artifact_dir, info.name, info.artifact_version
+                    ),
                     "warm": info.loaded,
                     "judge_mode": getattr(getattr(spec, "judge", None), "mode", None),
                     "profiles": profiles,
