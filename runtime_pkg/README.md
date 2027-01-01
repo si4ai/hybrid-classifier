@@ -17,6 +17,18 @@ Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues
 - Exported `hc` model bundles are signed directories/archives verified against pinned offline
   public keys; model bundles are **never** packaged as pip-installable wheels.
 
+## Install
+
+```bash
+pip install hc-runtime             # zero dependencies: no onnxruntime, no cryptography; pure-Python blas_linear scoring
+pip install "hc-runtime[signing]"  # adds cryptography for Ed25519 signature verification
+pip install "hc-runtime[onnx]"     # adds onnxruntime, tokenizers, and numpy for ONNX scoring
+pip install "hc-runtime[all]"      # signing and onnx together
+```
+
+For `[onnx]`, `[signing]`, and `[all]`, `pip` detects the machine's OS and CPU at install time and
+downloads the matching prebuilt native wheels from PyPI.
+
 ## Formats and extras
 
 Bundle artifact types accepted by `verify`, `score`, and `gate`: `linear_classifier` and `onnx_classifier`.
