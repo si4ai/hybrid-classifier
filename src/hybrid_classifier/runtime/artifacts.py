@@ -493,6 +493,29 @@ class ArtifactStore:
             ) from exc
         return manifest
 
+    def read_manifest(self, version: str | None = None) -> dict[str, Any] | None:
+        """read manifest.json for a version (or current target); return None if absent."""
+
+        resolved = version if version is not None else self.read_current_target()
+        if not resolved:
+            return None
+        manifest_path = self.root / resolved / "manifest.json"
+        if not manifest_path.is_file():
+            return None
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def includes_top_level_signals(self, version: str | None = None) -> bool:
+        """return True only when the artifact explicitly opted into top-level signals merging."""
+
+        manifest = self.read_manifest(version)
+        if not isinstance(manifest, Mapping):
+            return False
+        return bool(manifest.get("include_top_level_signals", False))
+
     def load_calibrator(self, version: str) -> ProbabilityCalibrator | None:
         """load optional calibrator.json for an already-verified version."""
 

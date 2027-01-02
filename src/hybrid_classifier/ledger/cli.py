@@ -89,6 +89,7 @@ def _cmd_shadow(args: argparse.Namespace) -> int:
             classifier=args.classifier,
             positive_label=args.positive_label,
             min_samples=int(args.min_samples),
+            min_labeled=int(args.min_labeled),
             min_per_class=int(args.min_per_class),
             min_precision=args.min_precision,
             min_recall=args.min_recall,
@@ -175,6 +176,7 @@ def register_ledger_subcommand(sub: Any) -> None:
     p_sh.add_argument("--classifier", default=None, help="optional classifier name filter (and ledger key).")
     p_sh.add_argument("--positive-label", default=None, help="positive class label for binary precision/recall/FPR gates.")
     p_sh.add_argument("--min-samples", type=int, default=1, help="min total shadow rows required (default 1).")
+    p_sh.add_argument("--min-labeled", type=int, default=1, help="min labeled shadow rows required before promotion (default 1; fails closed on unlabeled logs).")
     p_sh.add_argument("--min-per-class", type=int, default=0, help="min labeled rows per gold class (default 0).")
     p_sh.add_argument("--min-precision", type=float, default=None, help="min precision gate.")
     p_sh.add_argument("--min-recall", type=float, default=None, help="min recall gate.")

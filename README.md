@@ -24,19 +24,19 @@ Commands default to Markdown. Pass `--json` when a script parses stdout. Usage, 
 | `hc bundle verify\|parity\|score\|gate\|serve\|service-template` | Verify signatures/digests/ONNX ops, replay parity fixtures, score/gate rows, or run `hc-artifactd` |
 | `hc serve` | Local HTTP daemon sharing warm models across callers (`GET /health`, `POST /predict`, `GET /dashboard`) |
 | `hc mcp` | JSON-RPC 2.0 MCP stdio server exposing `hc` tools to agent hosts |
-| `hc-runtime` | standalone runner package (`runtime_pkg/`) with zero `hybrid-classifier` training dependency |
+| `hc-runtime` | standalone runner package (`runtime_pkg/`, supports `--version` and `--json`/`--format json|md` on `verify`/`parity`) with zero `hybrid-classifier` training dependency |
 | `tools/hc_gate.sh` | POSIX gate wrapper over verified bundle scoring |
 
 ### Key flags and exit codes
 
-- **`hc train`:** `--config <hc.toml> --classifier <name> [--data <jsonl> | --train-data <p> --val-data <p> --test-data <p>] [--group-by <field>] [--budget <n>] [--seed <n>] [--json]`. Exit `0` promoted/ok, `1` gate failed, `2` usage/config/preflight error.
+- **`hc train`:** `--config <hc.toml> --classifier <name> --input <p> [--val <p>] [--test <p>] [--group-by <field>] [--search-budget <n>] [--seed <n>] [--json]`. Emits `artifact_dir`, `promoted`, `heldout_score`, `delta_vs_baseline`, and `gate_failures`; fails closed without moving `current` on failed gates or refused `--test-once-marker`. Top-level `signals` objects in JSONL merge into item metadata. Exit `0` promoted/ok, `1` gate failed, `2` usage/config/preflight error.
 - **`hc export`:** `[--from-ledger <ledger.json> --classifier <name> | --artifact <dir> | --classifier <name>] --output <dir> [--format auto|linear|onnx] [--target cpu|gpu|both] [--signing-key <key> --key-id <id>] [--keyring <keys.json>] [--no-verify] [--json]`. Automatic verify + ONNX static op check + empty-input guard + parity (`>= 20` fixtures) runs before exit `0`; fails closed with no partial output on error (exit `2`).
 - **`hc ledger`:**
   - `status --ledger <ledger.json> [--classifier <name>]`: champions, CPU fallback, `rollout_state`, blockers, 6-field stat block, host CPU/RAM/disk/GPU headroom.
-  - `record --ledger <ledger.json> --classifier <name> [--wave-json <f>] [--collate <path>...] [--test-data <f>]`: verifies locked test-split SHA-256, atomically updates `ledger.json` + `ledger.md`, marks `paused_for_debug` on non-positive delta or failed gate (exit `0` promoted, `1` paused, `2` hash/usage error).
+  - `record --ledger <ledger.json> --classifier <name> [--wave-json <f>] [--collate <path>...] [--test-data <f>]`: verifies locked test-split SHA-256, atomically updates `ledger.json` and a managed summary block in `ledger.md` (preserving narrative prose), preserves a stronger overall champion when recording a weaker CPU fallback wave, and marks `paused_for_debug` on non-positive delta or failed gate (exit `0` promoted, `1` paused, `2` hash/usage error).
   - `run --ledger <ledger.json> [--continuous | --max-waves N] [--auto-export] [--export-format linear|onnx] [--on-event <cmd|url>]`: autonomous wave driver; fires `--on-event` only on `promotion`, `paused_for_debug`, `resource_throttle`, or `queue_complete`; hook commands run without a shell, use single or double quotes for grouping, and preserve backslashes on all platforms (Python API also accepts argv lists). Exit `0` ok, `1` paused, `2` error, `3` throttled.
   - `eval-suite --suite <manifest.toml> [--hc-bin <path>] [--output <report.json>]`: deterministic TOML pack suite comparison against baseline metrics. Exit `0` all pass, `1` regression, `2` error.
-  - `shadow --input <shadow.jsonl> [--classifier <name>] [--min-samples N] [--min-per-class N] [--min-precision F] [--min-recall F] [--min-f1 F] [--max-fpr F] [--max-gray-rate F] [--max-p95-latency-ms F] [--ledger <p> --update-ledger]`: shadow promotion gate checker. Exit `0` promote-ready, `1` gate failed, `2` error.
+  - `shadow --input <shadow.jsonl> [--classifier <name>] [--min-samples N] [--min-labeled N] [--min-per-class N] [--min-precision F] [--min-recall F] [--min-f1 F] [--max-fpr F] [--max-gray-rate F] [--max-p95-latency-ms F] [--ledger <p> --update-ledger]`: shadow promotion gate checker (defaults to `--min-labeled 1`, failing closed when `n_labeled == 0`). Exit `0` promote-ready, `1` gate failed, `2` error.
 - **Gate exit codes (`hc bundle score`, `hc bundle gate`, `tools/hc_gate.sh`):** `0` accept, `1` reject, `2` gray, `3` verify/signature/trust/schema error, `4` runtime/input/usage error. Unsigned bundles fail closed unless `--allow-unsigned`.
 - **`hc-artifactd`:** `GET /health`, `GET /ready`, `POST /score`, `POST /gate`, `POST /reload` (loopback by default).
 
@@ -49,7 +49,7 @@ Commands default to Markdown. Pass `--json` when a script parses stdout. Usage, 
 
 ```bash
 # 1. Train with leak-free grouped split and declarative gates
-hc train --config examples/hybrid-classifier.toml --classifier rco_concepts --data examples/rco_concepts.labeled.jsonl --json
+hc train --config examples/hybrid-classifier.toml --classifier rco_concepts --input examples/rco_concepts.labeled.jsonl --json
 
 # 2. Export verified standalone bundle (linear or ONNX)
 hc export --classifier rco_concepts --output dist/rco-bundle --format onnx --json

@@ -286,6 +286,16 @@ class ClassifierHandle:
             self.calibrator = calibrator
         return snap
 
+    def _load_version_snapshot(self, version: str) -> VerifiedSnapshot:
+        """Load and verify a specific artifact version without altering current."""
+        try:
+            ver, head, profiles = self.artifacts.load_version_verified(version)
+            calibrator = self.artifacts.load_calibrator(ver)
+        except ManifestHashMismatchError:
+            self.violations.record("manifest_hash_mismatch")
+            raise
+        return VerifiedSnapshot(version=ver, head=head, profiles=profiles, calibrator=calibrator)
+
     def predict(
         self,
         items: Sequence[Item],
@@ -294,8 +304,9 @@ class ClassifierHandle:
         allow_judge: bool = True,
         judge_all_labels: bool | None = None,
         ledger: SqliteBudgetLedger | None = None,
+        version: str | None = None,
     ) -> list[Prediction]:
-        snap = self._resolve_snapshot_r1()
+        snap = self._load_version_snapshot(version) if version is not None else self._resolve_snapshot_r1()
         if snap is None:
             if ledger is not None:
                 scorer = self._make_scorer(
@@ -427,6 +438,17 @@ class ClassifierCatalog:
                     )
                 )
             return out
+
+    def artifact_includes_top_level_signals(
+        self, name: str, *, version: str | None = None
+    ) -> bool:
+        """return True only if the loaded artifact explicitly opts into top-level signals merging."""
+
+        with self._lock:
+            if name not in self._specs:
+                return False
+            store = ArtifactStore(self.config.runtime.artifact_dir, name)
+            return store.includes_top_level_signals(version)
 
     def load(self, name: str) -> ClassifierHandle:
         with self._lock:
@@ -593,6 +615,7 @@ class ClassifierCatalog:
         gold_labels: Sequence[Sequence[str]],
         *,
         calibrate_bands: bool = False,
+        promote: bool = True,
     ) -> str:
         from hybrid_classifier.loop.promote import PromotionStore
 
@@ -670,16 +693,25 @@ class ClassifierCatalog:
 
             report_progress(stage="publish", progress_pct=90, stage_detail="publishing trained artifact")
             prom = PromotionStore(handle.artifacts, lock=handle.lock, violations=self.violations)
-            version = prom.train_publish(
-                head,
-                profiles,
-                manifest_extra={
-                    "encoder_id": handle.config.encoder.encoder_id,
-                    "encoder_revision": handle.config.encoder.revision,
-                    "train_items": len(items),
-                },
-            )
-            self.reload(name)
+            manifest_extra = {
+                "encoder_id": handle.config.encoder.encoder_id,
+                "encoder_revision": handle.config.encoder.revision,
+                "train_items": len(items),
+                "include_top_level_signals": True,
+            }
+            if promote:
+                version = prom.train_publish(
+                    head,
+                    profiles,
+                    manifest_extra=manifest_extra,
+                )
+                self.reload(name)
+            else:
+                version = prom.save_candidate(
+                    head,
+                    profiles,
+                    manifest_extra=manifest_extra,
+                )
             return version
 
     def train_estimator(
@@ -703,6 +735,7 @@ class ClassifierCatalog:
         allow_judge: bool = True,
         judge_all_labels: bool | None = None,
         budget_window: str | None = None,
+        version: str | None = None,
     ) -> list[Prediction]:
         handle = self.load(name)
         if profiles is not None:
@@ -722,6 +755,16 @@ class ClassifierCatalog:
         from hybrid_classifier.tasks import strategy_for
 
         def _score(residual):
+            inner = getattr(handle, "_inner", handle)
+            if version is not None and isinstance(inner, ClassifierHandle):
+                return inner.predict(
+                    residual,
+                    profiles=req_profiles,
+                    allow_judge=allow_judge,
+                    judge_all_labels=judge_all_labels,
+                    ledger=ledger_override,
+                    version=version,
+                )
             return strategy_for(handle.config.task).predict(
                 handle,
                 residual,
@@ -736,7 +779,7 @@ class ClassifierCatalog:
             return _score(items)
         from hybrid_classifier.precheck.engine import apply_precheck
 
-        version = getattr(handle, "artifact_version", "unversioned")
+        art_version = version or getattr(handle, "artifact_version", "unversioned")
         profiles = getattr(handle, "profiles", None) or handle.config.profiles
         return apply_precheck(
             precheck,
@@ -745,7 +788,7 @@ class ClassifierCatalog:
             labels=handle.config.labels,
             profiles=profiles,
             requested=tuple(req_profiles or (handle.config.default_profile,)),
-            artifact_version=version,
+            artifact_version=art_version,
             score_residual=_score,
             task=handle.config.task,
         )

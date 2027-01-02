@@ -261,6 +261,7 @@ def check_empty_input_guard(
     classifier_name: str,
     *,
     profile: str | None = None,
+    version: str | None = None,
 ) -> bool:
     """Verify the trained classifier handles empty/whitespace/empty-signals rows safely."""
     task = getattr(catalog.config.classifiers.get(classifier_name), "task", "classifier")
@@ -276,7 +277,10 @@ def check_empty_input_guard(
         ]
     profiles = (profile,) if profile else None
     try:
-        preds = catalog.predict(classifier_name, probes, profiles=profiles, allow_judge=False)
+        if version is not None:
+            preds = catalog.predict(classifier_name, probes, profiles=profiles, allow_judge=False, version=version)
+        else:
+            preds = catalog.predict(classifier_name, probes, profiles=profiles, allow_judge=False)
     except Exception as exc:
         raise PreflightError(f"empty_input_guard failed during prediction: {exc}") from exc
     if len(preds) != len(probes):

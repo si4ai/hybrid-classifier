@@ -37,10 +37,12 @@ from hybrid_classifier.training.preflight import (
 )
 
 
-def _load_jsonl_with_raw(path: str | Path) -> tuple[list[Item], list[list[str]], list[dict[str, Any]]]:
+def _load_jsonl_with_raw(
+    path: str | Path, *, include_top_level_signals: bool = True
+) -> tuple[list[Item], list[list[str]], list[dict[str, Any]]]:
     from hybrid_classifier.cli.main import _load_jsonl_items
 
-    items, gold = _load_jsonl_items(path)
+    items, gold = _load_jsonl_items(path, include_top_level_signals=include_top_level_signals)
     p = Path(path)
     raw_rows: list[dict[str, Any]] = []
     for raw_line in p.read_text(encoding="utf-8").splitlines():
@@ -82,6 +84,42 @@ def _artifact_dir_bytes(catalog: ClassifierCatalog, classifier: str, version: st
         return sum(f.stat().st_size for f in vdir.rglob("*") if f.is_file())
     except Exception:
         return 0
+
+
+def _extract_gate_failures(test_eval_block: Mapping[str, Any] | None) -> list[str]:
+    if not isinstance(test_eval_block, Mapping):
+        return []
+    gates = test_eval_block.get("gates")
+    if not isinstance(gates, Mapping):
+        return []
+    failures: list[str] = []
+    if isinstance(gates.get("failures"), list):
+        failures.extend(str(x) for x in gates["failures"])
+    checks = gates.get("checks")
+    if not failures and isinstance(checks, list):
+        for chk in checks:
+            if isinstance(chk, Mapping) and chk.get("passed") is False:
+                name = str(chk.get("name") or "gate")
+                detail = str(chk.get("detail") or "").strip()
+                failures.append(f"{name}: {detail}" if detail else name)
+    return failures
+
+
+def _mark_candidate_rejected(handle: Any, version: str, failures: Sequence[str]) -> None:
+    """Mark a staged candidate manifest as rejected without touching current."""
+    from hybrid_classifier.telemetry.bundles import atomic_write_text
+
+    manifest_path = handle.artifacts.root / version / "manifest.json"
+    if not manifest_path.is_file():
+        return
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            data["status"] = "rejected"
+            data["gate"] = {"promote": False, "failures": [str(x) for x in failures]}
+            atomic_write_text(manifest_path, json.dumps(data, indent=2, sort_keys=True) + "\n")
+    except Exception:
+        pass
 
 
 def _cmd_validate_only(args: argparse.Namespace) -> int:
@@ -133,6 +171,7 @@ def _evaluate_split(
     train_groups: set[str] | None = None,
     baseline_path: str | Path | None = None,
     profiles_filter: Sequence[str] | None = None,
+    eval_version: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
     cls_cfg = cfg.classifiers[classifier]
     default_profile = cls_cfg.default_profile
@@ -144,7 +183,16 @@ def _evaluate_split(
     preds = []
     for item in test_items:
         t0 = time.perf_counter()
-        pred = catalog.predict(classifier, [item], profiles=tuple(all_profiles), allow_judge=False)[0]
+        if eval_version is not None:
+            pred = catalog.predict(
+                classifier,
+                [item],
+                profiles=tuple(all_profiles),
+                allow_judge=False,
+                version=eval_version,
+            )[0]
+        else:
+            pred = catalog.predict(classifier, [item], profiles=tuple(all_profiles), allow_judge=False)[0]
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
         preds.append(pred)
 
@@ -230,15 +278,20 @@ def _run_eval_only(args: argparse.Namespace) -> int:
             ledger_path=args.ledger,
             classifier=args.classifier,
         )
-    test_items, test_gold_raw, test_raw = _load_jsonl_with_raw(eval_path)
+    catalog = ClassifierCatalog(cfg)
+    include_signals = catalog.artifact_includes_top_level_signals(args.classifier)
+    test_items, test_gold_raw, test_raw = _load_jsonl_with_raw(
+        eval_path, include_top_level_signals=include_signals
+    )
     test_gold = _normalize_gold(cfg, args.classifier, test_gold_raw)
 
     train_groups: set[str] | None = None
     if args.group_by and args.input and args.test:
-        tr_items, _, tr_raw = _load_jsonl_with_raw(args.input)
+        tr_items, _, tr_raw = _load_jsonl_with_raw(
+            args.input, include_top_level_signals=include_signals
+        )
         train_groups = set(extract_groups(tr_items, tr_raw, args.group_by))
 
-    catalog = ClassifierCatalog(cfg)
     handle = catalog.load(args.classifier)
     version = handle.artifacts.read_current_target() or handle.artifact_version
     if version == "unfitted":
@@ -417,10 +470,15 @@ def _train_micro_f1(
     classifier: str,
     items: Sequence[Item],
     gold: Sequence[Sequence[str]],
+    *,
+    version: str | None = None,
 ) -> float | None:
     try:
         default_profile = catalog.load(classifier).config.default_profile
-        preds = catalog.predict(classifier, items, profiles=(default_profile,), allow_judge=False)
+        if version is not None:
+            preds = catalog.predict(classifier, items, profiles=(default_profile,), allow_judge=False, version=version)
+        else:
+            preds = catalog.predict(classifier, items, profiles=(default_profile,), allow_judge=False)
         tp = fp = fn = 0
         for pred, labels in zip(preds, gold):
             decision = pred.by_profile.get(default_profile)
@@ -481,10 +539,15 @@ def _cmd_train_inner(args: argparse.Namespace, journal: Any) -> int:
 
             items, targets = _load_jsonl_targets(args.input, cls_cfg.target)
             version = catalog.train_estimator(args.classifier, items, targets)
+            est_handle = catalog.load(args.classifier)
+            est_vdir = str((est_handle.artifacts.root / version).resolve())
             payload: dict[str, Any] = {
                 "task": strategy.name,
                 "classifier": args.classifier,
                 "version": version,
+                "promoted": True,
+                "artifact_dir": est_vdir,
+                "artifact_bytes": _artifact_dir_bytes(catalog, args.classifier, version),
                 "train_items": len(items),
             }
             if args.output:
@@ -527,6 +590,15 @@ def _cmd_train_inner(args: argparse.Namespace, journal: Any) -> int:
             input_path=args.input,
         )
 
+        # 1b. Fail closed BEFORE training/staging if explicit --test-once-marker already exists
+        if args.test and args.test_once_marker:
+            explicit_marker = Path(args.test_once_marker)
+            if explicit_marker.exists():
+                raise TestOnceError(
+                    f"locked test split already evaluated (test_once guard exists at {explicit_marker}); "
+                    "refusing to re-evaluate the test split."
+                )
+
         # 2. Optional augmentation
         augment_summary = None
         if args.augment:
@@ -543,17 +615,19 @@ def _cmd_train_inner(args: argparse.Namespace, journal: Any) -> int:
         if args.search:
             search_summary = _run_search_step(cfg, args.classifier, args.input, args.val, args)
 
-        # 4. Training: distillation OR grouped OOF OR standard catalog.train
+        # 4. Training: stage candidate without moving current until gates & guards pass
+        from hybrid_classifier.loop.promote import PromotionStore
+
         distill_report = None
         oof_report = None
         groups = extract_groups(train_items, train_raw, args.group_by)
+        handle = catalog.load(args.classifier)
+        staged_only = False
 
         if args.distill_from or args.group_by:
             from hybrid_classifier.heads.linear_logistic import LinearLogisticHead
-            from hybrid_classifier.loop.promote import PromotionStore
             from hybrid_classifier.loop.train import LinearLogisticTrainer
 
-            handle = catalog.load(args.classifier)
             adapted_train = handle.feature_adapter.adapt_items(train_items)
             with handle.lock.acquire():
                 train_vecs = catalog.encoder_cache.encode_items(handle.encoder_key, adapted_train)
@@ -611,6 +685,7 @@ def _cmd_train_inner(args: argparse.Namespace, journal: Any) -> int:
                     "encoder_revision": cls_cfg.encoder.revision,
                     "train_items": len(train_items),
                     "test_used_for_selection": False,
+                    "include_top_level_signals": True,
                 }
                 if oof_report is not None:
                     manifest_extra["oof_calibration"] = oof_report.to_dict()
@@ -618,13 +693,22 @@ def _cmd_train_inner(args: argparse.Namespace, journal: Any) -> int:
                     manifest_extra["distillation"] = distill_report.to_dict()
 
                 prom = PromotionStore(handle.artifacts, lock=handle.lock, violations=catalog.violations)
-                version = prom.train_publish(
+                version = prom.save_candidate(
                     head,
                     profiles,
                     manifest_extra=manifest_extra,
                     calibrator=calibrator,
                 )
-            catalog.reload(args.classifier)
+            staged_only = True
+        elif cls_cfg.task in ("binary", "multilabel", "classifier"):
+            version = catalog._train_classifier(
+                args.classifier,
+                train_items,
+                train_gold,
+                calibrate_bands=bool(args.calibrate_bands),
+                promote=False,
+            )
+            staged_only = True
         else:
             version = catalog.train(
                 args.classifier,
@@ -640,15 +724,26 @@ def _cmd_train_inner(args: argparse.Namespace, journal: Any) -> int:
             args.classifier,
             source="train",
             n_samples=len(train_items),
-            train_f1=_train_micro_f1(catalog, args.classifier, train_items, train_gold),
+            train_f1=_train_micro_f1(
+                catalog,
+                args.classifier,
+                train_items,
+                train_gold,
+                version=version if staged_only else None,
+            ),
         )
 
-        # 5. Post-publish empty_input_guard check (fail closed)
-        empty_ok = check_empty_input_guard(catalog, args.classifier, profile=cls_cfg.default_profile)
+        # 5. Pre-promotion empty_input_guard check (fail closed)
+        empty_ok = check_empty_input_guard(
+            catalog,
+            args.classifier,
+            profile=cls_cfg.default_profile,
+            version=version if staged_only else None,
+        )
         preflight_dict = preflight.to_dict()
         preflight_dict["empty_input_guard_ok"] = empty_ok
 
-        # 6. Single-shot locked-test eval & declarative promotion gates
+        # 6. Single-shot locked-test eval & declarative promotion gates (before promoting current)
         test_eval_block = None
         gates_passed = True
         if args.test and test_items is not None and test_gold is not None and test_raw is not None:
@@ -683,14 +778,33 @@ def _cmd_train_inner(args: argparse.Namespace, journal: Any) -> int:
                 group_by=args.group_by,
                 train_groups=set(groups) if args.group_by else None,
                 baseline_path=args.baseline,
+                eval_version=version if staged_only else None,
             )
 
+        gate_failures = _extract_gate_failures(test_eval_block)
+        promoted = bool(gates_passed and empty_ok)
+        if staged_only:
+            prom = PromotionStore(handle.artifacts, lock=handle.lock, violations=catalog.violations)
+            if promoted:
+                prom.promote(version)
+                catalog.reload(args.classifier)
+            else:
+                _mark_candidate_rejected(handle, version, gate_failures)
+
+        vdir = str((handle.artifacts.root / version).resolve())
+        art_bytes = _artifact_dir_bytes(catalog, args.classifier, version)
         payload = {
             "classifier": args.classifier,
             "version": version,
+            "promoted": promoted,
+            "artifact_dir": vdir if promoted else None,
+            "artifact_bytes": art_bytes,
+            "primary_metric": "micro_f1",
             "train_items": len(train_items),
             "preflight": preflight_dict,
         }
+        if not promoted:
+            payload["candidate_artifact_dir"] = vdir
         if oof_report is not None:
             payload["oof_calibration"] = oof_report.to_dict()
         if distill_report is not None:
@@ -700,13 +814,24 @@ def _cmd_train_inner(args: argparse.Namespace, journal: Any) -> int:
         if search_summary is not None:
             payload["search"] = search_summary
         if test_eval_block is not None:
+            overall = test_eval_block.get("overall") if isinstance(test_eval_block.get("overall"), Mapping) else {}
+            deltas = test_eval_block.get("deltas") if isinstance(test_eval_block.get("deltas"), Mapping) else {}
             payload["test_eval"] = test_eval_block
             payload["gates_passed"] = gates_passed
+            payload["gate_failures"] = gate_failures
+            payload["metrics"] = dict(overall)
+            payload["heldout_score"] = overall.get("micro_f1")
+            payload["delta_vs_baseline"] = (
+                deltas.get("overall_f1_delta") if "overall_f1_delta" in deltas else None
+            )
+            payload["n_test"] = len(test_items) if test_items is not None else overall.get("n_samples")
+            payload["latency_ms_p50"] = overall.get("latency_ms_p50")
+            payload["test_sha256"] = preflight.test_sha256
 
         if args.output:
             Path(args.output).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         cli_output.emit(payload, args)
-        return 0 if gates_passed else 1
+        return 0 if promoted else 1
     except (PreflightError, TestOnceError) as exc:
         emit_error({"error": str(exc), "kind": "preflight"}, cli_usage.CURRENT_ARGV)
         return 2
