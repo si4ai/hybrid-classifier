@@ -456,7 +456,7 @@ baseline_metrics = {{ micro_f1 = 0.5 }}
 def test_p1_10_and_12_hc_runtime_version_and_parity_json_flags(tmp_path: Path) -> None:
     env = dict(os.environ)
     repo_root = Path(__file__).resolve().parents[1]
-    env["PYTHONPATH"] = f"{repo_root / 'runtime_pkg' / 'src'}:{repo_root / 'src'}"
+    env["PYTHONPATH"] = os.pathsep.join([str(repo_root / "runtime_pkg" / "src"), str(repo_root / "src")])
 
     # #10: hc-runtime --version
     proc_ver = subprocess.run(
