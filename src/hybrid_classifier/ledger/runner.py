@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import sys
@@ -28,8 +28,53 @@ EXIT_USAGE = 2
 EXIT_THROTTLED = 3
 
 
+Command = str | Sequence[str | os.PathLike[str]]
+
+
+def parse_command(command: Command) -> list[str]:
+    """Parse a portable command; preserve backslashes and pass argv items through unchanged."""
+    if not isinstance(command, str):
+        if isinstance(command, (bytes, bytearray)) or not isinstance(command, Sequence):
+            raise LedgerError("command must be a string or a sequence of arguments")
+        result: list[str] = []
+        for arg in command:
+            if isinstance(arg, os.PathLike):
+                arg = os.fspath(arg)
+            if not isinstance(arg, str):
+                raise LedgerError("command arguments must be strings or paths")
+            result.append(arg)
+        return result
+
+    argv: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    started = False
+    for ch in command:
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                buf.append(ch)
+        elif ch in ("'", '"'):
+            quote = ch
+            started = True
+        elif ch in " \t\r\n":
+            if started:
+                argv.append("".join(buf))
+                buf.clear()
+                started = False
+        else:
+            buf.append(ch)
+            started = True
+    if quote is not None:
+        raise ValueError("No closing quotation")
+    if started:
+        argv.append("".join(buf))
+    return argv
+
+
 def dispatch_event_hook(
-    hook: str | None,
+    hook: Command | None,
     event_type: str,
     payload: Mapping[str, Any],
     *,
@@ -48,7 +93,7 @@ def dispatch_event_hook(
         return {"event": event_type, "dispatched": False}
 
     body = json.dumps(envelope, sort_keys=True).encode("utf-8")
-    if hook.startswith("http://") or hook.startswith("https://"):
+    if isinstance(hook, str) and (hook.startswith("http://") or hook.startswith("https://")):
         req = urllib.request.Request(
             hook,
             data=body,
@@ -71,7 +116,7 @@ def dispatch_event_hook(
                 "error": str(exc),
             }
 
-    argv = shlex.split(hook)
+    argv = parse_command(hook)
     if not argv:
         return {"event": event_type, "dispatched": False, "error": "empty hook command"}
     try:
@@ -192,8 +237,10 @@ def _default_wave_executor(
         if val is not None:
             cmd.extend([flag, str(val)])
     extra = run_cfg.get("extra_args")
-    if isinstance(extra, list):
+    if isinstance(extra, (list, tuple)):
         cmd.extend(str(a) for a in extra)
+    elif isinstance(extra, str):
+        cmd.extend(parse_command(extra))
 
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     parsed: dict[str, Any] = {}
@@ -270,7 +317,7 @@ def run_ledger_waves(
     auto_export: bool = False,
     export_dir: str | Path | None = None,
     export_format: str = "linear",
-    on_event: str | None = None,
+    on_event: Command | None = None,
     min_free_ram_mb: float = 256.0,
     max_cpu_pct: float = 95.0,
     min_free_disk_mb: float = 256.0,
