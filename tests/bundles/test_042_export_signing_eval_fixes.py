@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import sys
+import sysconfig
 
 try:
     import tomllib
@@ -365,11 +366,14 @@ def test_eval_suite_hc_bin_reads_by_profile_accepted_labels_and_matches_inproces
     )
 
     inproc = run_eval_suite(suite_path)
-    hc_bin = str(Path(sys.executable).parent / "hc")
+    # Use this interpreter's console script (Scripts/hc.exe on standard Windows installs).
+    # rco:os=sensitive
+    hc_name = "hc.exe" if sys.platform == "win32" else "hc"
+    hc_bin = str(Path(sysconfig.get_path("scripts")) / hc_name)
     subproc = run_eval_suite(suite_path, hc_bin=hc_bin)
 
     assert inproc["ok"] is True
-    assert subproc["ok"] is True
+    assert subproc["ok"] is True, subproc
     for metric in ("micro_f1", "precision", "recall"):
         assert subproc["packs"][0]["candidate_metrics"][metric] == inproc["packs"][0]["candidate_metrics"][metric]
         assert subproc["packs"][0]["candidate_metrics"][metric] > 0.0
