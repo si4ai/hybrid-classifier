@@ -545,6 +545,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_ledger_subcommand(sub)
 
+    from hybrid_classifier.recipes.cli import register_recipe_subcommand
+
+    register_recipe_subcommand(sub)
+
+    from hybrid_classifier.gate.cli import register_gate_subcommand
+
+    register_gate_subcommand(sub)
+
     p_mcp = sub.add_parser(
         "mcp",
         help="Run the MCP stdio server (JSON-RPC 2.0) exposing hc tools to agents.",

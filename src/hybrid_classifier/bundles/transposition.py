@@ -35,7 +35,8 @@ PARITY_FIXTURES_FILE = "parity_fixtures.jsonl"
 CALIBRATION_FILE = "calibration.json"
 LINEAR_HEAD_FILE = "head_linear.json"
 ONNX_MODEL_FILE = "model.onnx"
-ALLOWED_BUNDLE_ARTIFACT_TYPES = ("onnx_classifier", "linear_classifier")
+BLEND_CONFIG_FILE = "blend.json"
+ALLOWED_BUNDLE_ARTIFACT_TYPES = ("onnx_classifier", "linear_classifier", "blend_onnx")
 
 
 class TranspositionError(BundleError):
@@ -579,6 +580,78 @@ def onnxruntime_available() -> bool:
     return True
 
 
+
+def _load_blend_spec(loaded: LoadedBundle) -> dict[str, Any]:
+    """load and validate blend.json from a verified blend_onnx bundle."""
+    blend_path = loaded.bundle_dir / BLEND_CONFIG_FILE
+    if not blend_path.is_file():
+        raise TranspositionError(f"blend_onnx bundle has no {BLEND_CONFIG_FILE}")
+    entry = next((e for e in loaded.manifest.files if e.path == BLEND_CONFIG_FILE), None)
+    if entry is None or sha256_file(blend_path) != entry.sha256:
+        raise TranspositionError("blend.json digest does not match the verified manifest")
+    payload = loads_strict_json(blend_path.read_bytes())
+    if not isinstance(payload, dict):
+        raise TranspositionError("blend.json must be a JSON object")
+    combine = payload.get("combine")
+    if combine not in ("logit_weighted_sum", "softmax_avg"):
+        raise TranspositionError(f"unsupported blend combine mode {combine!r}")
+    members = payload.get("members")
+    if not isinstance(members, list) or not members:
+        raise TranspositionError("blend.json must contain a non-empty members list")
+    return payload
+
+
+def _combine_blend_rows(
+    member_rows: Sequence[Sequence[list[float]]],
+    members: Sequence[Mapping[str, Any]],
+    combine: str,
+    is_multiclass: bool,
+) -> list[list[float]]:
+    """combine per-member calibrated logits across rows using logit_weighted_sum or softmax_avg."""
+    if not member_rows or not member_rows[0]:
+        return []
+    n_rows = len(member_rows[0])
+    n_labels = len(member_rows[0][0])
+    weights = [float(m["weight"]) for m in members]
+    total_w = sum(weights)
+    if total_w <= 0.0:
+        raise TranspositionError("blend member weights must sum to > 0")
+    norm_w = [w / total_w for w in weights]
+    out: list[list[float]] = []
+    for r_idx in range(n_rows):
+        if combine == "logit_weighted_sum":
+            acc = [0.0] * n_labels
+            for m_idx, w in enumerate(norm_w):
+                a = float(members[m_idx].get("platt_a", 1.0))
+                b = float(members[m_idx].get("platt_b", 0.0))
+                row = member_rows[m_idx][r_idx]
+                for c_idx in range(n_labels):
+                    acc[c_idx] += w * (a * float(row[c_idx]) + b)
+            out.append(acc)
+        else:
+            # softmax_avg: average member probabilities then map back to canonical logits
+            probs_acc = [0.0] * n_labels
+            for m_idx, w in enumerate(norm_w):
+                a = float(members[m_idx].get("platt_a", 1.0))
+                b = float(members[m_idx].get("platt_b", 0.0))
+                cal_z = [a * float(v) + b for v in member_rows[m_idx][r_idx]]
+                if is_multiclass and n_labels > 1:
+                    m_max = max(cal_z)
+                    exps = [math.exp(z - m_max) for z in cal_z]
+                    denom = sum(exps) or 1.0
+                    probs = [e / denom for e in exps]
+                else:
+                    probs = [_sigmoid(z) for z in cal_z]
+                for c_idx in range(n_labels):
+                    probs_acc[c_idx] += w * probs[c_idx]
+            eps = 1e-7
+            if is_multiclass and n_labels > 1:
+                out.append([math.log(max(eps, min(1.0 - eps, p))) for p in probs_acc])
+            else:
+                out.append([math.log(max(eps, min(1.0 - eps, p)) / (1.0 - max(eps, min(1.0 - eps, p)))) for p in probs_acc])
+    return out
+
+
 class OnnxRuntimeAdapter:
     """onnx runtime adapter for model.onnx taking a float feature vector input."""
 
@@ -599,11 +672,74 @@ class OnnxRuntimeAdapter:
         return [p for p in ("CUDAExecutionProvider", "DmlExecutionProvider", "CoreMLExecutionProvider") if p in available]
 
     def supports(self, loaded: LoadedBundle) -> bool:
-        if not onnxruntime_available() or not (loaded.bundle_dir / ONNX_MODEL_FILE).is_file():
+        if not onnxruntime_available():
+            return False
+        if loaded.manifest.artifact_type == "blend_onnx":
+            if not (loaded.bundle_dir / BLEND_CONFIG_FILE).is_file():
+                return False
+        elif not (loaded.bundle_dir / ONNX_MODEL_FILE).is_file():
             return False
         if self.provider == "gpu" and not self.gpu_providers():
             return False
         return True
+
+    def _open_verified_session(
+        self,
+        loaded: LoadedBundle,
+        rel_path: str,
+        *,
+        expected_sha256: str | None = None,
+    ) -> Any:
+        import onnxruntime
+
+        model_path = loaded.bundle_dir / Path(*rel_path.split("/"))
+        entry = next((e for e in loaded.manifest.files if e.path == rel_path), None)
+        if entry is None or not model_path.is_file():
+            raise TranspositionError(f"{rel_path} is missing from verified manifest or disk")
+        actual_sha = sha256_file(model_path)
+        if actual_sha != entry.sha256:
+            raise TranspositionError(f"{rel_path} digest does not match the verified manifest")
+        if expected_sha256 is not None and actual_sha != expected_sha256:
+            raise TranspositionError(f"{rel_path} digest does not match blend.json sha256")
+        key = f"{model_path}:{actual_sha}"
+        session = self._sessions.get(key)
+        if session is None:
+            providers = ["CPUExecutionProvider"] if self.provider == "cpu" else [*self.gpu_providers(), "CPUExecutionProvider"]
+            session = onnxruntime.InferenceSession(str(model_path), providers=providers)
+            self._sessions[key] = session
+        return session
+
+    def _blend_logits_batch(
+        self,
+        loaded: LoadedBundle,
+        matrix: Any,
+    ) -> list[dict[str, float]]:
+        import numpy
+
+        spec = _load_blend_spec(loaded)
+        members = spec["members"]
+        combine = str(spec["combine"])
+        labels = list(loaded.calibration.get("labels") or [])
+        is_multiclass = str(loaded.calibration.get("task_type") or "") == "multiclass"
+        member_outputs: list[list[list[float]]] = []
+        for member in members:
+            rel_path = str(member["onnx"])
+            expected_sha = str(member["sha256"])
+            session = self._open_verified_session(loaded, rel_path, expected_sha256=expected_sha)
+            input_name = session.get_inputs()[0].name
+            outputs = session.run(None, {input_name: matrix})
+            arr = numpy.asarray(outputs[0], dtype=numpy.float64)
+            if arr.ndim == 1:
+                arr = arr.reshape(1, -1)
+            if not labels:
+                labels = [str(i) for i in range(arr.shape[1])]
+            if len(labels) != arr.shape[1]:
+                raise TranspositionError(
+                    f"blend member {rel_path!r} output width {arr.shape[1]} != calibration labels {len(labels)}"
+                )
+            member_outputs.append(arr.tolist())
+        combined = _combine_blend_rows(member_outputs, members, combine, is_multiclass)
+        return [{label: float(v) for label, v in zip(labels, row)} for row in combined]
 
     def logits(self, loaded: LoadedBundle, features: Sequence[float]) -> dict[str, float]:
         # verification already happened in load_verified_bundle; re-check the model
@@ -616,17 +752,10 @@ class OnnxRuntimeAdapter:
                 "onnxruntime is not installed; install with: pip install 'hybrid-classifier[onnx]' or 'hc-runtime[onnx]'"
             ) from exc
 
-        model_path = loaded.bundle_dir / ONNX_MODEL_FILE
-        entry = next((e for e in loaded.manifest.files if e.path == ONNX_MODEL_FILE), None)
-        if entry is None or sha256_file(model_path) != entry.sha256:
-            raise TranspositionError("model.onnx digest does not match the verified manifest")
-        key = str(model_path)
-        session = self._sessions.get(key)
-        if session is None:
-            providers = ["CPUExecutionProvider"] if self.provider == "cpu" else [*self.gpu_providers(), "CPUExecutionProvider"]
-            session = onnxruntime.InferenceSession(str(model_path), providers=providers)
-            self._sessions[key] = session
         x = _features(features)
+        if loaded.manifest.artifact_type == "blend_onnx":
+            return self._blend_logits_batch(loaded, numpy.asarray([x], dtype=numpy.float32))[0]
+        session = self._open_verified_session(loaded, ONNX_MODEL_FILE)
         input_name = session.get_inputs()[0].name
         outputs = session.run(None, {input_name: numpy.asarray([x], dtype=numpy.float32)})
         labels = list(loaded.calibration.get("labels") or [])
@@ -653,17 +782,10 @@ class OnnxRuntimeAdapter:
                 "onnxruntime is not installed; install with: pip install 'hybrid-classifier[onnx]' or 'hc-runtime[onnx]'"
             ) from exc
 
-        model_path = loaded.bundle_dir / ONNX_MODEL_FILE
-        entry = next((e for e in loaded.manifest.files if e.path == ONNX_MODEL_FILE), None)
-        if entry is None or sha256_file(model_path) != entry.sha256:
-            raise TranspositionError("model.onnx digest does not match the verified manifest")
-        key = str(model_path)
-        session = self._sessions.get(key)
-        if session is None:
-            providers = ["CPUExecutionProvider"] if self.provider == "cpu" else [*self.gpu_providers(), "CPUExecutionProvider"]
-            session = onnxruntime.InferenceSession(str(model_path), providers=providers)
-            self._sessions[key] = session
         matrix = numpy.asarray([_features(r) for r in rows], dtype=numpy.float32)
+        if loaded.manifest.artifact_type == "blend_onnx":
+            return self._blend_logits_batch(loaded, matrix)
+        session = self._open_verified_session(loaded, ONNX_MODEL_FILE)
         input_name = session.get_inputs()[0].name
         outputs = session.run(None, {input_name: matrix})
         arr = numpy.asarray(outputs[0])
@@ -702,7 +824,10 @@ class RuntimeRegistry:
         if name.startswith("onnxruntime"):
             if not onnxruntime_available():
                 return "onnxruntime is not installed (pip install 'hc-runtime[onnx]' or 'hybrid-classifier[onnx]')"
-            if not (loaded.bundle_dir / ONNX_MODEL_FILE).is_file():
+            if loaded.manifest.artifact_type == "blend_onnx":
+                if not (loaded.bundle_dir / BLEND_CONFIG_FILE).is_file():
+                    return f"blend_onnx bundle has no {BLEND_CONFIG_FILE}"
+            elif not (loaded.bundle_dir / ONNX_MODEL_FILE).is_file():
                 return f"bundle has no {ONNX_MODEL_FILE} (linear_classifier bundles run on blas_linear)"
             if adapter.provider == "gpu":
                 return "no GPU execution provider is available in this onnxruntime"
@@ -718,7 +843,7 @@ class RuntimeRegistry:
         runtime: str | None = None,
     ) -> RuntimeAdapter:
         policy = policy or ConsumerPolicy()
-        onnx_bundle = loaded.manifest.artifact_type == "onnx_classifier"
+        onnx_bundle = loaded.manifest.artifact_type in ("onnx_classifier", "blend_onnx")
         if runtime:
             candidates = [runtime]
         else:

@@ -146,6 +146,67 @@ GUIDES: dict[str, CommandGuide] = {
             "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",
         ),
     ),
+
+    "hc recipe": CommandGuide(
+        example="hc recipe list",
+        examples=(
+            "hc recipe list",
+            "hc recipe show cpu-distill",
+            "hc recipe init --from cpu-distill --output recipe.toml",
+            "hc recipe run --train splits/train.jsonl --out out/ --json",
+        ),
+        defaults=("unnamed 'hc recipe run' uses ./recipe.toml if present, else cpu-distill (with --teacher-oof) or cpu-fast.",),
+        precedence="precedence: named runs resolve explicit .toml path -> --recipes-dir/<name>.toml -> ./recipes/<name>.toml -> built-in <name>.toml.",
+    ),
+    "hc recipe list": CommandGuide(
+        example="hc recipe list --json",
+        examples=("hc recipe list", "hc recipe list --recipes-dir recipes --json"),
+        defaults=("lists packaged built-ins plus any .toml files in ./recipes/ or --recipes-dir.",),
+        precedence="precedence: --recipes-dir overrides ./recipes/ which overrides packaged built-ins of the same stem.",
+    ),
+    "hc recipe show": CommandGuide(
+        example="hc recipe show cpu-fast",
+        examples=("hc recipe show cpu-fast", "hc recipe show recipe.toml --json"),
+        defaults=("prints resolved recipe fields in compact markdown; pass --json or --raw.",),
+        precedence="precedence: explicit .toml path -> --recipes-dir/<name>.toml -> ./recipes/<name>.toml -> built-in <name>.toml.",
+    ),
+    "hc recipe init": CommandGuide(
+        example="hc recipe init --from cpu-distill --output recipe.toml",
+        examples=("hc recipe init --from cpu-distill --output recipe.toml", "hc recipe init --from veto-recall-1 --output recipes/veto.toml --name my-veto"),
+        defaults=("--output defaults to recipe.toml; refuses to overwrite unless --overwrite is set.",),
+        precedence="precedence: generated .toml inherits all unspecified fields from the built-in named by --from.",
+    ),
+    "hc recipe run": CommandGuide(
+        example="hc recipe run --train splits/train.jsonl --out out/ --json",
+        examples=(
+            "hc recipe run --train splits/train.jsonl --out out/ --json",
+            "hc recipe run --train splits/train.jsonl --teacher-oof teacher_oof.json --out out/ --json",
+            "hc recipe run my-blend.toml --out out_blend/ --json",
+        ),
+        defaults=("unnamed run uses ./recipe.toml if present, else cpu-distill with --teacher-oof or cpu-fast.",),
+        precedence="precedence: CLI --gate-spec/--license/--classifier flags override the resolved .toml recipe.",
+    ),
+    "hc gate": CommandGuide(
+        example="hc gate calibrate --oof out/oof_probs.json --out out/ --json",
+        examples=(
+            "hc gate calibrate --oof out/oof_probs.json --gate-spec gate_spec.json --out out/ --json",
+            "hc gate verify --selection out/selection.json --test splits/test.jsonl --train splits/train.jsonl --candidate-probs out/test_probs.json --sentinel out/once.started --bundle out/bundle --allow-unsigned --json",
+        ),
+        defaults=("calibrate never reads test.jsonl; verify enforces an atomic O_CREAT|O_EXCL one-shot sentinel.",),
+        precedence="precedence: explicit CLI flags (--expected-test-sha256, --selection-sha256) override fields in gate_spec.json.",
+    ),
+    "hc gate calibrate": CommandGuide(
+        example="hc gate calibrate --oof out/oof_probs.json --out out/ --json",
+        examples=("hc gate calibrate --oof out/oof_probs.json --gate-spec gate_spec.json --out out/ --json",),
+        defaults=("writes selection.json and selection.sha256 with thr_hr <= thr_bal and test_read_during_selection=false.",),
+        precedence="precedence: --gate-spec sets recall_floor, worst_fold_recall_floor, fpr_guard, and metric; CLI flags override metadata fields.",
+    ),
+    "hc gate verify": CommandGuide(
+        example="hc gate verify --selection out/selection.json --test splits/test.jsonl --train splits/train.jsonl --candidate-probs out/test_probs.json --sentinel out/once.started --bundle out/bundle --allow-unsigned --json",
+        examples=("hc gate verify --selection out/selection.json --test splits/test.jsonl --train splits/train.jsonl --candidate-probs out/test_probs.json --sentinel out/once.started --bundle out/bundle --allow-unsigned --json",),
+        defaults=("emits PROMOTE (exit 0), PAUSED_FOR_DEBUG (exit 1), or sentinel conflict (exit 2).",),
+        precedence="precedence: --expected-test-sha256 and --selection-sha256 override values embedded in gate_spec.json or sidecar files.",
+    ),
     "hc mcp": CommandGuide(
         example="hc mcp",
         examples=(

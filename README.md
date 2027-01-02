@@ -105,3 +105,34 @@ pip install hybrid-classifier  # includes cryptography for Ed25519 bundle signin
 # Optional extras: sentence-transformers, finetune, lora, onnx, http, mcp, dev
 pip install "hybrid-classifier[onnx]"
 ```
+
+## Declarative TOML recipes (`hc recipe`), `blend-onnx`, and `hc gate`
+
+Built-in recipes ship as real `.toml` files in `src/hybrid_classifier/recipes/builtins/` (`cpu-fast`, `cpu-distill`, `gpu-stack`, `veto-recall-1`). Recipes are **TOML-only**, flat (at most 2 levels: `[recipe]`, `[features]`, `[train]`, `[distill]`, `[blend]`, `[gate]`, `[export]`, plus `[[views]]` or `[[members]]`), with zero runtime Python plugins. Unknown keys and bad types fail fast with key name and line number before training starts.
+
+**Lookup order** (shared by CLI and `hybrid_classifier.recipes.run_recipe()`):
+- Unnamed `hc recipe run`: uses `./recipe.toml` if present (fails fast if both `./recipe.toml` and `./recipes/recipe.toml` exist and differ), otherwise falls back to built-in `cpu-distill` when `--teacher-oof` is given, else `cpu-fast`.
+- Named `hc recipe run <name_or_path>`: explicit `.toml` path -> `--recipes-dir/<name>.toml` -> `./recipes/<name>.toml` -> built-in `<name>.toml`.
+
+```bash
+# List, inspect, and scaffold TOML recipes
+hc recipe list
+hc recipe show cpu-distill
+hc recipe init --from cpu-distill --output recipe.toml
+
+# Run manually via CLI (or programmatically via hybrid_classifier.recipes.run_recipe)
+hc recipe run --train splits/train.jsonl --out out/ --json
+hc recipe run --train splits/train.jsonl --teacher-oof teacher_oof.json --out out/ --json
+
+# Optional GPU teacher stack (8 GiB-safe frozen concat bge-base + mpnet + bf16 DeBERTa-v3)
+pip install "hybrid-classifier[gpu]"
+hc recipe run gpu-stack --train splits/train.jsonl --out out_gpu/ --json
+
+# gate (OOF-only calibrate + one-shot locked-test verify)
+hc gate calibrate --oof out/oof_probs.json --gate-spec gate_spec.json --out out/ --json
+hc gate verify --selection out/selection.json --test splits/test.jsonl --train splits/train.jsonl \
+  --candidate-probs out/test_probs.json --gate-spec gate_spec.json --sentinel out/test_once.started \
+  --bundle out/bundle --allow-unsigned --out out/verdict.json --json
+```
+
+Multi-member ONNX ensembles use `artifact_type = "blend_onnx"` (`[blend]` + `[[members]]`, `combine = "logit_weighted_sum" | "softmax_avg"`); `hc-runtime` verifies every member's SHA-256 and runs all members directly through ONNX Runtime with no pickle or Python plugins. See [`docs/migration-recipes-gate.md`](docs/migration-recipes-gate.md) for 0.x alpha migration notes.

@@ -116,6 +116,7 @@ ALLOWED_BUNDLE_FILE_NAMES = frozenset(
         "model.json",
         "tree.json",
         "model.onnx",
+        "blend.json",
         "parity_fixtures.jsonl",
         "config.json",
         "tokenizer.json",
@@ -177,6 +178,83 @@ def bundle_file_allowlist_problem(rel: str) -> str | None:
     if name in ALLOWED_BUNDLE_FILE_NAMES or suffix in ALLOWED_BUNDLE_FILE_SUFFIXES:
         return None
     return f"file not in the bundle file allowlist: {rel}"
+
+
+
+BLEND_COMBINE_MODES = frozenset({"logit_weighted_sum", "softmax_avg"})
+
+
+def _validate_blend_config(
+    root: Path,
+    listed: set[str],
+    manifest_hashes: Mapping[str, str],
+) -> list[str]:
+    """validate blend.json and every member ONNX digest for blend_onnx bundles."""
+    errors: list[str] = []
+    if "blend.json" not in listed:
+        return ["blend_onnx bundle must list blend.json in manifest files[]"]
+    blend_path = root / "blend.json"
+    if not blend_path.is_file():
+        return ["blend_onnx bundle is missing blend.json"]
+    try:
+        payload = loads_strict_json(blend_path.read_bytes())
+        assert_finite_floats(payload, path="blend.json")
+    except BundleError as exc:
+        return [f"blend.json: {exc}"]
+    if not isinstance(payload, dict):
+        return ["blend.json must be a JSON object"]
+    schema_version = payload.get("schema_version")
+    if schema_version != "hc.blend.v1":
+        errors.append(f"blend.json schema_version must be 'hc.blend.v1', got {schema_version!r}")
+    combine = payload.get("combine")
+    if combine not in BLEND_COMBINE_MODES:
+        errors.append(
+            f"blend.json combine must be one of {sorted(BLEND_COMBINE_MODES)}, got {combine!r}"
+        )
+    members = payload.get("members")
+    if not isinstance(members, list) or not members:
+        errors.append("blend.json members must be a non-empty list")
+        return errors
+    total_weight = 0.0
+    for idx, member in enumerate(members):
+        prefix = f"blend.json members[{idx}]"
+        if not isinstance(member, dict):
+            errors.append(f"{prefix} must be a JSON object")
+            continue
+        onnx_rel = member.get("onnx")
+        if not isinstance(onnx_rel, str) or not onnx_rel.strip():
+            errors.append(f"{prefix}.onnx must be a non-empty string")
+            continue
+        try:
+            norm = check_bundle_relative_path(onnx_rel)
+            member_path = resolve_contained_file(root, onnx_rel)
+        except BundleError as exc:
+            errors.append(f"{prefix}.onnx: {exc}")
+            continue
+        if not norm.lower().endswith(".onnx"):
+            errors.append(f"{prefix}.onnx must end with .onnx, got {norm!r}")
+        if norm not in listed:
+            errors.append(f"{prefix}.onnx {norm!r} is not listed in manifest files[]")
+        sha_val = member.get("sha256")
+        if not isinstance(sha_val, str) or len(sha_val) != 64 or any(c not in "0123456789abcdef" for c in sha_val):
+            errors.append(f"{prefix}.sha256 must be a 64-char lowercase hex digest")
+        else:
+            if norm in manifest_hashes and manifest_hashes[norm] != sha_val:
+                errors.append(f"{prefix}.sha256 does not match manifest files[] digest for {norm}")
+            if member_path.is_file() and sha256_file(member_path) != sha_val:
+                errors.append(f"{prefix}.sha256 mismatch against {norm}")
+        weight = member.get("weight")
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)) or float(weight) < 0.0:
+            errors.append(f"{prefix}.weight must be a non-negative finite number")
+        else:
+            total_weight += float(weight)
+        for pkey in ("platt_a", "platt_b"):
+            pval = member.get(pkey, 1.0 if pkey == "platt_a" else 0.0)
+            if isinstance(pval, bool) or not isinstance(pval, (int, float)):
+                errors.append(f"{prefix}.{pkey} must be a finite number")
+    if total_weight <= 0.0:
+        errors.append("blend.json sum of member weights must be > 0")
+    return errors
 
 
 def _external_data_allowlist_problem(location: str) -> str | None:
@@ -316,7 +394,10 @@ def verify_bundle(
     if errors:
         return _fail("files", errors, checked_files=tuple(checked), **sig_fields)
 
-    # 5. calibration finite floats and static ONNX inspection
+    # 5. calibration finite floats, blend.json contract, and static ONNX inspection
+    manifest_hashes = {check_bundle_relative_path(e.path): e.sha256 for e in manifest.files}
+    if manifest.artifact_type == "blend_onnx":
+        errors.extend(_validate_blend_config(root, listed, manifest_hashes))
     inspected: list[str] = []
     for rel in sorted(listed):
         path = root / Path(*rel.split("/"))
