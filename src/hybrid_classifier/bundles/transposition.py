@@ -258,6 +258,28 @@ def _classify(score: float, low: float, high: float) -> DecisionKind:
     return "gray"
 
 
+def _softmax_map(logits: Mapping[str, float], calibrator: Mapping[str, Any] | None = None) -> dict[str, float]:
+    scaled: dict[str, float] = {k: float(v) for k, v in logits.items()}
+    if calibrator and str(calibrator.get("method", "none")) == "temperature":
+        temp = float(calibrator.get("temperature", 1.0))
+        if temp <= 0:
+            raise TranspositionError("temperature must be positive")
+        scaled = {k: v / temp for k, v in scaled.items()}
+    if not scaled:
+        return {}
+    max_z = max(scaled.values())
+    exps = {k: math.exp(max(-60.0, min(60.0, v - max_z))) for k, v in scaled.items()}
+    total = sum(exps.values()) or 1.0
+    return {k: v / total for k, v in exps.items()}
+
+
+def _is_multiclass_calibration(calibration: Mapping[str, Any]) -> bool:
+    if calibration.get("head_type") == "multiclass_softmax" or calibration.get("task") == "multiclass":
+        return True
+    profiles = calibration.get("profiles")
+    return isinstance(profiles, Mapping) and profiles.get("task") == "multiclass" and isinstance(profiles.get("gates"), Mapping)
+
+
 def decide_from_logits(
     logits: Mapping[str, float],
     calibration: Mapping[str, Any],
@@ -270,15 +292,67 @@ def decide_from_logits(
     """turn per-label logits into the canonical decision using calibration.json."""
 
     profiles = calibration.get("profiles") or {}
+    calibrator = calibration.get("calibrator")
+    if _is_multiclass_calibration(calibration):
+        gates = profiles.get("gates") if isinstance(profiles, Mapping) and isinstance(profiles.get("gates"), Mapping) else profiles
+        if not isinstance(gates, Mapping) or operating_profile not in gates:
+            avail = sorted(gates.keys()) if isinstance(gates, Mapping) else []
+            raise TranspositionError(
+                f"unknown operating profile {operating_profile!r}; bundle has {avail}"
+            )
+        gate = gates[operating_profile]
+        if not isinstance(gate, Mapping):
+            raise TranspositionError(f"invalid multiclass gate for profile {operating_profile!r}")
+        ordered_labels = list(calibration.get("labels") or logits.keys())
+        scores = _softmax_map({k: float(logits[k]) for k in ordered_labels if k in logits}, calibrator)
+        ranked = sorted(range(len(ordered_labels)), key=lambda idx: (-scores[ordered_labels[idx]], idx))
+        first = ordered_labels[ranked[0]]
+        second = ordered_labels[ranked[1]] if len(ranked) > 1 else first
+        top1_score = scores[first]
+        second_score = scores[second] if len(ranked) > 1 else 0.0
+        top_margin = top1_score - second_score
+        min_top1 = float(gate.get("min_top1", 0.5))
+        min_margin = float(gate.get("min_margin", 0.0))
+        gray_fallback = str(gate.get("gray_fallback", "undecided"))
+        confident = top1_score >= min_top1 and top_margin >= min_margin
+        label_decisions: dict[str, str] = {name: "reject" for name in ordered_labels}
+        if confident:
+            label_decisions[first] = "accept"
+            overall: str = "accept"
+        elif gray_fallback == "accept":
+            label_decisions[first] = "accept"
+            overall = "accept"
+        elif gray_fallback == "reject":
+            overall = "reject"
+        else:
+            label_decisions[first] = "gray"
+            label_decisions[second] = "gray"
+            overall = "gray"
+        margins: dict[str, float] = {name: scores[name] - min_top1 for name in ordered_labels}
+        if label is not None:
+            if label not in label_decisions:
+                raise TranspositionError(f"unknown label {label!r}; bundle has {sorted(label_decisions)}")
+            overall = label_decisions[label]
+        return CanonicalDecision(
+            logits={k: float(v) for k, v in logits.items()},
+            calibrated_scores=scores,
+            decision=overall,  # type: ignore[arg-type]
+            margins=margins,
+            operating_profile=operating_profile,
+            artifact_digest=artifact_digest,
+            runtime_used=runtime_used,
+            label=label,
+            label_decisions=label_decisions,
+        )
+
     if operating_profile not in profiles:
         raise TranspositionError(
             f"unknown operating profile {operating_profile!r}; bundle has {sorted(profiles)}"
         )
     profile = profiles[operating_profile]
-    calibrator = calibration.get("calibrator")
-    scores: dict[str, float] = {}
-    margins: dict[str, float] = {}
-    label_decisions: dict[str, str] = {}
+    scores = {}
+    margins = {}
+    label_decisions = {}
     for name, z in logits.items():
         prob = calibrate(_sigmoid(float(z)), calibrator)
         low, high = _band_for(profile, name)
@@ -485,6 +559,14 @@ class BlasLinearRuntime:
                 sim_pos = sum(a * b for a, b in zip(xn, pos))
                 sim_neg = sum(a * b for a, b in zip(xn, neg))
                 out[label] = max(-60.0, min(60.0, scale * (sim_pos - sim_neg)))
+            return out
+        if kind == "multiclass_softmax":
+            weights = head["weights"]
+            biases = head["biases"]
+            for idx, label in enumerate(labels):
+                w = [float(v) for v in weights[idx]]
+                b = float(biases[idx])
+                out[label] = b + sum(wi * xi for wi, xi in zip(w, x))
             return out
         raise TranspositionError(f"unsupported linear head type {kind!r}")
 

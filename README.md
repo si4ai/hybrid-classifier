@@ -30,7 +30,7 @@ Commands default to Markdown. Pass `--json` when a script parses stdout. Usage, 
 ### Key flags and exit codes
 
 - **`hc train`:** `--config <hc.toml> --classifier <name> --input <p> [--val <p>] [--test <p>] [--group-by <field>] [--search-budget <n>] [--seed <n>] [--json]`. Emits `artifact_dir`, `promoted`, `heldout_score`, `delta_vs_baseline`, and `gate_failures`; fails closed without moving `current` on failed gates or refused `--test-once-marker`. Top-level `signals` objects in JSONL merge into item metadata. Exit `0` promoted/ok, `1` gate failed, `2` usage/config/preflight error.
-- **`hc export`:** `[--from-ledger <ledger.json> --classifier <name> | --artifact <dir> | --classifier <name>] --output <dir> [--format auto|linear|onnx] [--target cpu|gpu|both] [--signing-key <key> --key-id <id>] [--keyring <keys.json>] [--no-verify] [--json]`. Automatic verify + ONNX static op check + empty-input guard + parity (`>= 20` fixtures) runs before exit `0`; fails closed with no partial output on error (exit `2`).
+- **`hc export`:** `[--from-ledger <ledger.json> --classifier <name> | --artifact <dir> | --classifier <name>] --output <dir> [--license Apache-2.0|MIT] [--format auto|linear|onnx] [--target cpu|gpu|both] [--signing-key <key> --key-id <id>] [--keyring <keys.json>] [--no-verify] [--json]`. Supports `linear_logistic`, `prototype`, and `multiclass_softmax` heads. Requires `--license {Apache-2.0,MIT}` or pack metadata `license` (`manifest.json` / `hybrid-classifier.toml`; `--license` overrides pack metadata). `--from-ledger` preserves `best.profile` in `stat_block.operating_profile` and `target_perf_range`. Automatic verify + ONNX static op check + empty-input guard + parity (`>= 20` fixtures) runs before exit `0`; fails closed with no partial output on error (exit `2`).
 - **`hc ledger`:**
   - `status --ledger <ledger.json> [--classifier <name>]`: champions, CPU fallback, `rollout_state`, blockers, 6-field stat block, host CPU/RAM/disk/GPU headroom.
   - `record --ledger <ledger.json> --classifier <name> [--wave-json <f>] [--collate <path>...] [--test-data <f>]`: verifies locked test-split SHA-256, atomically updates `ledger.json` and a managed summary block in `ledger.md` (preserving narrative prose), preserves a stronger overall champion when recording a weaker CPU fallback wave, and marks `paused_for_debug` on non-positive delta or failed gate (exit `0` promoted, `1` paused, `2` hash/usage error).
@@ -101,7 +101,7 @@ Self-hosted meta-classifiers ship inside the `hc` package under `src/hybrid_clas
 ## Installation
 
 ```bash
-pip install hybrid-classifier
-# Optional extras: sentence-transformers, finetune, lora, onnx, http, mcp, signing, dev
-pip install "hybrid-classifier[onnx,signing]"
+pip install hybrid-classifier  # includes cryptography for Ed25519 bundle signing
+# Optional extras: sentence-transformers, finetune, lora, onnx, http, mcp, dev
+pip install "hybrid-classifier[onnx]"
 ```

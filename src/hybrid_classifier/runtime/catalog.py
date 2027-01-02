@@ -460,7 +460,7 @@ class ClassifierCatalog:
             enc_key = _make_encoder_key(spec.encoder)
             self.encoder_cache.acquire(enc_key, lambda: _build_encoder(spec.encoder))
 
-            store = ArtifactStore(self.config.runtime.artifact_dir, name)
+            store = ArtifactStore(self.config.runtime.artifact_dir, name, default_license=spec.license)
             lock = ClassifierLock(self.config.runtime.state_dir, name)
             judge = self._judges_override.get(name) or _build_judge(spec.judge)
             feature_adapter = self._feature_adapters_override.get(name) or _build_feature_adapter(

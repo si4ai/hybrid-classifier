@@ -32,8 +32,8 @@ EXIT_RUNTIME_ERROR = 4
 
 EXPORT_DESCRIPTION = (
     "Export a trained hc artifact version as a standalone bundle directory that a runner can "
-    "verify and score without the hc training stack. The bundle holds head_linear.json (linear or "
-    "prototype head), calibration.json (calibrator plus every operating profile), "
+    "verify and score without the hc training stack. The bundle holds head_linear.json (linear, "
+    "prototype, or multiclass_softmax head), calibration.json (calibrator plus every operating profile), "
     "parity_fixtures.jsonl (deterministic accept, reject, and gray fixtures with expected logits, "
     "scores, decisions, and margins), and manifest.json (creator license, advisory stat_block, "
     "sha256 for every file, optional ed25519 signature). Writes go to a staging directory and are "
@@ -232,7 +232,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
             version_dir,
             args.output,
             target=args.target,
-            license_id=args.license_id,
+            license_id=args.license,
             terms_ref=args.terms_ref,
             signing_key=args.signing_key,
             key_id=args.key_id,
@@ -433,7 +433,7 @@ def register_bundle_subcommands(sub: Any) -> None:
     p_exp.add_argument("--version", default=None, help="artifact version such as v0003 (default: current promoted version).")
     p_exp.add_argument("--output", required=True, help="output bundle directory.")
     p_exp.add_argument("--target", choices=["cpu", "gpu", "both"], default="cpu", help="cpu (default), gpu, or both (dual bundle when parity matches, else -cpu/-gpu siblings).")
-    p_exp.add_argument("--license-id", default="LicenseRef-unspecified", help="creator license identifier for the artifact (SPDX or LicenseRef-...); separate from the hc license.")
+    p_exp.add_argument("--license", dest="license", choices=["Apache-2.0", "MIT"], default=None, help="SPDX license identifier for the exported artifact (Apache-2.0 or MIT); overrides pack metadata license.")
     p_exp.add_argument("--terms-ref", default=None, help="optional URL or path to the creator license terms.")
     p_exp.add_argument("--signing-key", default=None, help="ed25519 private key file: 32 raw bytes or base64.")
     p_exp.add_argument("--key-id", default=None, help="key id recorded in the signature; must match the pinned trust anchor.")
@@ -443,7 +443,7 @@ def register_bundle_subcommands(sub: Any) -> None:
     p_exp.add_argument("--fixtures", default=None, help='optional JSONL of fixture inputs ({"features": [...], "operating_profile": "balanced"}); default deterministic inputs.')
     p_exp.add_argument("--format", dest="export_format", choices=["auto", "linear", "onnx", "md", "markdown", "json"], default="auto", help="bundle model format: auto (linear for cpu, onnx for gpu/both), linear (zero-dep CPU only), or onnx (auto-exported model.onnx for portable CPU or GPU batch). md, markdown, and json select the stdout format instead and leave the bundle format at auto; --md and --json do the same.")
     p_exp.add_argument("--onnx-model", default=None, help="optional pre-built model.onnx taking a float feature vector, copied into the bundle (otherwise auto-exported when --format onnx or --target gpu|both).")
-    p_exp.add_argument("--operating-profile", default="balanced", help="operating profile recorded in stat_block (default balanced).")
+    p_exp.add_argument("--operating-profile", default=None, help="operating profile recorded in stat_block (default: ledger best.profile for --from-ledger, otherwise balanced).")
     p_exp.add_argument("--feature-schema", default=None, help="frozen ordered feature_schema[] as a JSON array or @path/to/schema.json.")
     p_exp.add_argument("--text-preprocess", default=None, help="frozen text_preprocess contract as a JSON object or @path/to/preprocess.json.")
     p_exp.add_argument("--min-runner-version", default=None, help="minimum PEP 440 runner version required to load this bundle (e.g. 0.3.1).")

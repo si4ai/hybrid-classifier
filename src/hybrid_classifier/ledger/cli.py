@@ -58,6 +58,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             auto_export=bool(args.auto_export),
             export_dir=args.export_dir,
             export_format=args.export_format,
+            export_license=getattr(args, "export_license", None),
             on_event=args.on_event,
             min_free_ram_mb=float(args.min_free_ram_mb),
             max_cpu_pct=float(args.max_cpu_pct),
@@ -153,6 +154,7 @@ def register_ledger_subcommand(sub: Any) -> None:
     p_run.add_argument("--auto-export", action="store_true", help="export verified standalone bundle on promotion.")
     p_run.add_argument("--export-dir", default=None, help="output root directory for --auto-export bundles.")
     p_run.add_argument("--export-format", choices=["linear", "onnx"], default="linear", help="bundle format for --auto-export (default linear).")
+    p_run.add_argument("--export-license", choices=["Apache-2.0", "MIT"], default=None, help="SPDX license identifier for --auto-export bundles (Apache-2.0 or MIT).")
     p_run.add_argument("--on-event", default=None, help="generic command or HTTP(S) webhook invoked on promotion, paused_for_debug, resource_throttle, or queue_complete. Commands run without a shell; single or double quotes group arguments, and backslashes are literal.")
     p_run.add_argument("--min-free-ram-mb", type=float, default=256.0, help="min free RAM MB before throttling (default 256).")
     p_run.add_argument("--max-cpu-pct", type=float, default=95.0, help="max CPU percent before throttling (default 95).")

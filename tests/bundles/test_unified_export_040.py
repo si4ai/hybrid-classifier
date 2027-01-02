@@ -47,7 +47,7 @@ def _make_artifact(root: Path, classifier: str = "demo_clf", version: str = "v00
 def test_auto_verify_and_min_20_parity_fixtures_linear_and_onnx(tmp_path: Path) -> None:
     v_dir = _make_artifact(tmp_path / "artifacts")
     out_lin = tmp_path / "bundle_linear"
-    res_lin = export_standalone_bundle(v_dir, out_lin, target="cpu", export_format="linear")
+    res_lin = export_standalone_bundle(v_dir, out_lin, target="cpu", license_id="Apache-2.0", export_format="linear")
     assert res_lin.verification["verified"] is True
     assert res_lin.verification["verify_ok"] is True
     assert res_lin.verification["empty_input_guard_ok"] is True
@@ -56,7 +56,7 @@ def test_auto_verify_and_min_20_parity_fixtures_linear_and_onnx(tmp_path: Path) 
     assert (out_lin / "manifest.json").is_file()
 
     out_onnx = tmp_path / "bundle_onnx"
-    res_onnx = export_standalone_bundle(v_dir, out_onnx, target="cpu", export_format="onnx")
+    res_onnx = export_standalone_bundle(v_dir, out_onnx, target="cpu", license_id="Apache-2.0", export_format="onnx")
     assert res_onnx.verification["verified"] is True
     assert res_onnx.verification["parity_ok"] is True
     assert res_onnx.verification["parity_checked"] >= 20
@@ -98,6 +98,8 @@ def test_from_ledger_resolves_champion_and_writes_truthful_holdout_stat_block(
             "demo_clf",
             "--output",
             str(out_dir),
+            "--license",
+            "Apache-2.0",
             "--format",
             "linear",
             "--json",
@@ -142,6 +144,8 @@ def test_from_ledger_rejects_paused_for_debug_and_leaves_no_partial_output(tmp_p
             "paused_clf",
             "--output",
             str(out_dir),
+            "--license",
+            "Apache-2.0",
             "--json",
         ]
     )
@@ -191,6 +195,7 @@ def test_export_fails_closed_on_keyring_mismatch_with_no_partial_bundle(tmp_path
             v_dir,
             out_dir,
             target="cpu",
+            license_id="Apache-2.0",
             signing_key=key_file,
             key_id="k1",
             keyring_path=keyring_file,
@@ -210,6 +215,8 @@ def test_export_no_verify_opt_out_and_no_legacy_export_onnx(
             str(v_dir),
             "--output",
             str(out_dir),
+            "--license",
+            "Apache-2.0",
             "--no-verify",
             "--json",
         ]
@@ -245,7 +252,7 @@ def test_from_ledger_falls_back_to_best_artifact_path(tmp_path: Path, capsys: py
 
     out_dir = tmp_path / "exported_best"
     rc = hc_main(
-        ["export", "--from-ledger", str(ledger_path), "--classifier", "best_clf", "--output", str(out_dir), "--format", "linear", "--json"]
+        ["export", "--from-ledger", str(ledger_path), "--classifier", "best_clf", "--output", str(out_dir), "--license", "Apache-2.0", "--format", "linear", "--json"]
     )
     assert rc == 0, capsys.readouterr()
     assert (out_dir / "manifest.json").is_file()
@@ -292,7 +299,7 @@ def test_from_ledger_maps_best_artifact_path_model_file_and_exports_via_cli(
 
     out_dir = tmp_path / "exported_best_file"
     rc = hc_main(
-        ["export", "--from-ledger", str(ledger_path), "--classifier", "best_file_clf", "--output", str(out_dir), "--format", "linear", "--json"]
+        ["export", "--from-ledger", str(ledger_path), "--classifier", "best_file_clf", "--output", str(out_dir), "--license", "Apache-2.0", "--format", "linear", "--json"]
     )
     assert rc == 0, capsys.readouterr()
     assert (out_dir / "head_linear.json").is_file()

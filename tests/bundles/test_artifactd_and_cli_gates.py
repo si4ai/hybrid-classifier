@@ -88,7 +88,7 @@ def trained(tmp_path_factory):
 @pytest.fixture()
 def bundle(trained, tmp_path):
     out = tmp_path / "bundle_unsigned"
-    export_standalone_bundle(trained, out, target="cpu", license_id="LicenseRef-creator")
+    export_standalone_bundle(trained, out, target="cpu", license_id="Apache-2.0")
     return out
 
 
@@ -111,7 +111,7 @@ def _make_signed_bundle(
     private_key: bytes,
     key_id: str,
     *,
-    license_id: str = "LicenseRef-v1",
+    license_id: str = "Apache-2.0",
 ) -> Path:
     key_path = dest.parent / f"{dest.name}_{key_id}.key"
     key_path.write_bytes(private_key)
@@ -353,10 +353,10 @@ def test_artifactd_http_endpoints_reload_rollback_and_token(trained, tmp_path):
     keyring = TrustKeyring.from_file(keyring_path)
     strict_policy = SignaturePolicy(allow_unsigned=False)
 
-    bundle_v1 = _make_signed_bundle(trained, tmp_path / "signed_v1", private, "creator-1", license_id="LicenseRef-v1")
-    bundle_v2 = _make_signed_bundle(trained, tmp_path / "signed_v2", private, "creator-1", license_id="LicenseRef-v2")
+    bundle_v1 = _make_signed_bundle(trained, tmp_path / "signed_v1", private, "creator-1", license_id="Apache-2.0")
+    bundle_v2 = _make_signed_bundle(trained, tmp_path / "signed_v2", private, "creator-1", license_id="MIT")
     unsigned_bad = tmp_path / "unsigned_bad"
-    export_standalone_bundle(trained, unsigned_bad, target="cpu", license_id="LicenseRef-unsigned")
+    export_standalone_bundle(trained, unsigned_bad, target="cpu", license_id="Apache-2.0")
 
     tampered_v2 = tmp_path / "tampered_v2"
     import shutil
@@ -398,7 +398,7 @@ def test_artifactd_http_endpoints_reload_rollback_and_token(trained, tmp_path):
         status, _, body = _http_request(f"{base_url}/info")
         assert status == 200
         info1 = json.loads(body)
-        assert info1["manifest"]["license"]["identifier"] == "LicenseRef-v1"
+        assert info1["manifest"]["license"]["identifier"] == "Apache-2.0"
         assert "stat_block" in info1
         assert info1["operating_profile"] == "balanced"
 
@@ -494,7 +494,7 @@ def test_artifactd_http_endpoints_reload_rollback_and_token(trained, tmp_path):
         bundle_id_v2 = rel["bundle_id"]
 
         status, _, body = _http_request(f"{base_url}/info")
-        assert json.loads(body)["manifest"]["license"]["identifier"] == "LicenseRef-v2"
+        assert json.loads(body)["manifest"]["license"]["identifier"] == "MIT"
 
         # POST /reload rollback on unsigned bundle -> 422, v2 stays active
         for bad_path in (unsigned_bad, tampered_v2):

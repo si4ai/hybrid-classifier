@@ -42,7 +42,7 @@ def _make_bundle(tmp_path: Path) -> Path:
     }
     version = store.save_and_promote(head, profiles)
     out = tmp_path / "bundle"
-    export_standalone_bundle(store.root / version, out, target="cpu", license_id="LicenseRef-test")
+    export_standalone_bundle(store.root / version, out, target="cpu", license_id="Apache-2.0")
     return out
 
 

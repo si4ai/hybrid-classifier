@@ -223,6 +223,7 @@ def test_ledger_run_auto_export_hooks_and_throttle(tmp_path: Path) -> None:
         auto_export=True,
         export_dir=tmp_path / "exported",
         export_format="linear",
+        export_license="Apache-2.0",
         on_event=hook_cmd,
         min_free_ram_mb=1.0,
         max_cpu_pct=100.0,

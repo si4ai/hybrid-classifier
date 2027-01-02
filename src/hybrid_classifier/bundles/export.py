@@ -47,7 +47,8 @@ from hybrid_classifier.bundles.transposition import (
 from hybrid_classifier.bundles.verify import verify_bundle
 
 EXPORT_TARGETS = ("cpu", "gpu", "both")
-LINEAR_HEAD_TYPES = ("linear_logistic", "prototype")
+LINEAR_HEAD_TYPES = ("linear_logistic", "prototype", "multiclass_softmax")
+ALLOWED_EXPORT_LICENSES = ("Apache-2.0", "MIT")
 
 
 class ExportError(BundleError):
@@ -439,6 +440,21 @@ def _extract_holdout_stat_overrides(
             "producer_loop": "ledger_export",
         },
     }
+    prof_raw = (
+        heldout.get("operating_profile")
+        or heldout.get("profile")
+        or champion.get("operating_profile")
+        or champion.get("profile")
+        or sb.get("operating_profile")
+        or best.get("operating_profile")
+        or best.get("profile")
+        or matched_cycle.get("operating_profile")
+        or matched_cycle.get("profile")
+        or entry.get("operating_profile")
+        or entry.get("profile")
+    )
+    if isinstance(prof_raw, str) and prof_raw.strip():
+        overrides["operating_profile"] = prof_raw.strip()
     if digest_str is not None:
         overrides["eval_set_digest"] = digest_str
     routing_sources: list[Mapping[str, Any]] = [
@@ -568,7 +584,76 @@ def _reference_logits(head: Mapping[str, Any], features: Sequence[float]) -> dic
             sim_neg = sum(a * float(b) for a, b in zip(xn, head["negative"][label]))
             out[label] = max(-60.0, min(60.0, scale * (sim_pos - sim_neg)))
         return out
+    if kind == "multiclass_softmax":
+        return {
+            label: float(head["biases"][k]) + sum(float(w) * xi for w, xi in zip(head["weights"][k], x))
+            for k, label in enumerate(labels)
+        }
     raise ExportError(f"unsupported head type {kind!r}")
+
+
+def _calibration_profile_names(calibration: Mapping[str, Any]) -> list[str]:
+    profiles = calibration.get("profiles")
+    if isinstance(profiles, Mapping):
+        if profiles.get("task") == "multiclass" and isinstance(profiles.get("gates"), Mapping):
+            names = sorted(str(k) for k in profiles["gates"].keys())
+            if names:
+                return names
+        names = sorted(str(k) for k in profiles.keys())
+        if names:
+            return names
+    return ["balanced"]
+
+
+def _resolve_pack_config_license(src: Path, classifier: str) -> str | None:
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover
+        import tomli as tomllib  # type: ignore[no-redef]
+
+    for parent in (src, *src.parents[:4]):
+        cfg_file = parent / "hybrid-classifier.toml"
+        if not cfg_file.is_file():
+            continue
+        try:
+            raw = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        classifiers = raw.get("classifiers")
+        if isinstance(classifiers, Mapping):
+            tbl = classifiers.get(classifier)
+            if isinstance(tbl, Mapping) and isinstance(tbl.get("license"), str) and tbl["license"].strip():
+                return tbl["license"].strip()
+    return None
+
+
+def _resolve_export_license(
+    license_id: str | None,
+    source_manifest: Mapping[str, Any],
+    src: Path,
+    classifier: str,
+) -> str:
+    chosen: str | None = None
+    if license_id is not None and str(license_id).strip():
+        chosen = str(license_id).strip()
+    else:
+        raw_meta = source_manifest.get("license")
+        if isinstance(raw_meta, str) and raw_meta.strip():
+            chosen = raw_meta.strip()
+        elif isinstance(raw_meta, Mapping) and isinstance(raw_meta.get("identifier"), str) and raw_meta["identifier"].strip():
+            chosen = raw_meta["identifier"].strip()
+        else:
+            chosen = _resolve_pack_config_license(src, classifier)
+    if not chosen:
+        raise ExportError(
+            "license is required: pass --license {Apache-2.0,MIT} or set 'license' in pack metadata "
+            "(manifest.json or hybrid-classifier.toml)"
+        )
+    if chosen not in ALLOWED_EXPORT_LICENSES:
+        raise ExportError(
+            f"unsupported artifact license {chosen!r}; must be one of {ALLOWED_EXPORT_LICENSES}"
+        )
+    return chosen
 
 
 def _default_fixture_inputs(head: Mapping[str, Any], calibration: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -577,7 +662,7 @@ def _default_fixture_inputs(head: Mapping[str, Any], calibration: Mapping[str, A
     dims = int(head.get("dims", 0))
     if dims <= 0:
         raise ExportError("head.json has no dims")
-    profiles = sorted((calibration.get("profiles") or {"balanced": {}}).keys())
+    profiles = _calibration_profile_names(calibration)
     vectors: list[list[float]] = [[0.0] * dims]
     vectors.append([1.0] * dims)
     vectors.append([-1.0] * dims)
@@ -587,6 +672,12 @@ def _default_fixture_inputs(head: Mapping[str, Any], calibration: Mapping[str, A
             w = [float(v) for v in head["weights"][label]]
             norm = math.sqrt(sum(v * v for v in w)) or 1.0
             for scale in (-8.0, -1.0, 0.0, 1.0, 8.0):
+                vectors.append([scale * v / norm for v in w])
+    elif head.get("type") == "multiclass_softmax":
+        for k, _label in enumerate(head.get("labels", ())):
+            w = [float(v) for v in head["weights"][k]]
+            norm = math.sqrt(sum(v * v for v in w)) or 1.0
+            for scale in (-2.0, -0.5, 0.0, 0.5, 2.0):
                 vectors.append([scale * v / norm for v in w])
     # Guarantee at least 20 deterministic fixtures across basis/sign/scale patterns
     # so automatic parity replay always validates >= 20 float32 rows.
@@ -685,6 +776,16 @@ def _infer_target_perf_range(
         return dict(existing)
     profiles = calibration.get("profiles")
     if isinstance(profiles, Mapping):
+        if profiles.get("task") == "multiclass" and isinstance(profiles.get("gates"), Mapping):
+            gate = profiles["gates"].get(operating_profile)
+            if isinstance(gate, Mapping):
+                out_mc: dict[str, Any] = {"operating_profile": operating_profile}
+                for key in ("min_top1", "min_margin", "gray_fallback", "target_local_accuracy"):
+                    if gate.get(key) is not None:
+                        out_mc[key] = gate[key]
+                if len(out_mc) > 1:
+                    return out_mc
+            return None
         prof = profiles.get(operating_profile)
         if isinstance(prof, Mapping):
             out: dict[str, Any] = {"operating_profile": operating_profile}
@@ -823,7 +924,7 @@ def export_standalone_bundle(
     output_dir: str | Path,
     *,
     target: str = "cpu",
-    license_id: str = "LicenseRef-unspecified",
+    license_id: str | None = None,
     terms_ref: str | None = None,
     signing_key: str | Path | None = None,
     key_id: str | None = None,
@@ -832,7 +933,7 @@ def export_standalone_bundle(
     onnx_model: str | Path | None = None,
     export_format: str = "auto",
     stat_block: Mapping[str, Any] | None = None,
-    operating_profile: str = "balanced",
+    operating_profile: str | None = None,
     gpu_runtime: str = "onnxruntime-gpu",
     registry: RuntimeRegistry | None = None,
     feature_schema: Sequence[Any] | None = None,
@@ -868,7 +969,14 @@ def export_standalone_bundle(
     classifier = str(source_manifest.get("classifier") or src.parent.name)
     version = str(source_manifest.get("version") or src.name)
     labels = list(head.get("labels", ()))
-    calibration = {"calibrator": calibrator or {"method": "none"}, "profiles": profiles, "labels": labels}
+    calibration: dict[str, Any] = {
+        "calibrator": calibrator or {"method": "none"},
+        "profiles": profiles,
+        "labels": labels,
+        "head_type": head.get("type"),
+    }
+    if head.get("type") == "multiclass_softmax" or (isinstance(profiles, Mapping) and profiles.get("task") == "multiclass"):
+        calibration["task"] = "multiclass"
 
     resolved_format = resolve_export_format(
         target=target,
@@ -887,7 +995,8 @@ def export_standalone_bundle(
     files[PARITY_FIXTURES_FILE] = _fixture_bytes(fixtures)
     fixtures_digest = sha256_file_bytes(files[PARITY_FIXTURES_FILE])
 
-    license_block = ArtifactLicense(identifier=license_id, terms_ref=terms_ref)
+    resolved_license = _resolve_export_license(license_id, source_manifest, src, classifier)
+    license_block = ArtifactLicense(identifier=resolved_license, terms_ref=terms_ref)
     key_bytes = _load_signing_key(signing_key) if signing_key is not None else None
     artifact_type = "onnx_classifier" if ONNX_MODEL_FILE in files else "linear_classifier"
     schema_specs = _coerce_feature_schema(feature_schema)
@@ -906,11 +1015,6 @@ def export_standalone_bundle(
         else ("onnxruntime-cpu" if ONNX_MODEL_FILE in files else str(source_manifest.get("model_backend") or head.get("type") or "blas_linear"))
     )
     resolved_backend = model_backend or default_backend
-    resolved_perf_range = (
-        dict(target_perf_range)
-        if target_perf_range is not None
-        else _infer_target_perf_range(source_manifest, calibration, operating_profile)
-    )
     effective_stat_block = dict(stat_block) if stat_block is not None else None
     if effective_stat_block is None:
         inferred_holdout, inferred_cycle = _extract_holdout_stat_overrides(
@@ -922,6 +1026,21 @@ def export_standalone_bundle(
             effective_stat_block = inferred_holdout
         if resolved_cycle_id is None and inferred_cycle is not None:
             resolved_cycle_id = inferred_cycle
+    available_profiles = _calibration_profile_names(calibration)
+    default_profile = "balanced" if "balanced" in available_profiles else available_profiles[0]
+    if operating_profile is not None:
+        effective_profile = operating_profile
+        if effective_stat_block is not None:
+            effective_stat_block["operating_profile"] = effective_profile
+    elif effective_stat_block is not None and isinstance(effective_stat_block.get("operating_profile"), str) and effective_stat_block["operating_profile"].strip():
+        effective_profile = effective_stat_block["operating_profile"].strip()
+    else:
+        effective_profile = default_profile
+    resolved_perf_range = (
+        dict(target_perf_range)
+        if target_perf_range is not None
+        else _infer_target_perf_range(source_manifest, calibration, effective_profile)
+    )
     truthful_holdout = bool(
         effective_stat_block is not None
         and effective_stat_block.get("eval_split") == "test_holdout"
@@ -936,7 +1055,7 @@ def export_standalone_bundle(
             license=license_block,
             stat_block=_default_stat_block(
                 target=bundle_target,
-                operating_profile=operating_profile,
+                operating_profile=effective_profile,
                 fixtures=fixtures,
                 fixtures_digest=fixtures_digest,
                 classifier=classifier,
@@ -1017,7 +1136,7 @@ def export_standalone_bundle(
             zero_dec = guard_empty_input(
                 scorer,
                 zero_vec,
-                scorer.score(zero_vec, operating_profile=operating_profile),
+                scorer.score(zero_vec, operating_profile=effective_profile),
             )
             if zero_dec.decision not in ("accept", "reject", "gray"):
                 raise ExportError(f"empty-input guard produced invalid decision: {zero_dec.decision!r}")
@@ -1028,7 +1147,7 @@ def export_standalone_bundle(
             zero_dec = decide_from_logits(
                 zero_logits,
                 calibration,
-                operating_profile,
+                effective_profile,
                 artifact_digest="",
                 runtime_used=verify_runtime,
             )
