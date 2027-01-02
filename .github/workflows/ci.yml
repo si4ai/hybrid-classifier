@@ -1,5 +1,5 @@
 # Thin CI caller delegating common checks to si4ai/.github ci-core.yml.
-# Replace 273486fb337df9ab6973f674f700e2bf89e7ef99, <DIST_NAME>, <CLI_NAME>, and <PKG_NAME> before committing.
+# Replace 556b96ddce5af859aaa845233f15ca4c65db5f35, <DIST_NAME>, <CLI_NAME>, and <PKG_NAME> before committing.
 # Also copy workflow-templates/pr_text.yml for PR title/body hygiene and
 # workflow-templates/pytest-os.yml for daily macOS and linux ARM64 checks.
 # every repo needs all three workflows at the same pinned sha.

@@ -7,7 +7,7 @@
 # macOS-only macos-check.yml; delete that file when migrating to avoid duplicates.
 # Passing runs record a v2 reuse-key fingerprint so
 # follow-up PR, merge_group, fold, and push runs can skip unchanged OS tests.
-# Replace 273486fb337df9ab6973f674f700e2bf89e7ef99 with the same sha as ci.yml and pr_text.yml.
+# Replace 556b96ddce5af859aaa845233f15ca4c65db5f35 with the same sha as ci.yml and pr_text.yml.
 name: pytest-os
 
 on:
