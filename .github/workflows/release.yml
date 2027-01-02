@@ -24,7 +24,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    uses: si4ai/.github/.github/workflows/release_build.yml@273486fb337df9ab6973f674f700e2bf89e7ef99
+    uses: si4ai/.github/.github/workflows/release_build.yml@556b96ddce5af859aaa845233f15ca4c65db5f35
     with:
       install_command: |
         python -m pip install build==1.6.1 twine==7.0.0
@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: read
       statuses: read
-    uses: si4ai/.github/.github/workflows/release_pass_gate.yml@273486fb337df9ab6973f674f700e2bf89e7ef99
+    uses: si4ai/.github/.github/workflows/release_pass_gate.yml@556b96ddce5af859aaa845233f15ca4c65db5f35
 
   publish_pypi:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -65,7 +65,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: si4ai/.github/actions/publish-pypi@273486fb337df9ab6973f674f700e2bf89e7ef99
+      - uses: si4ai/.github/actions/publish-pypi@556b96ddce5af859aaa845233f15ca4c65db5f35
 
   # Build the standalone hc-runtime distribution from the same tagged tree
   # through the shared release_build workflow (multi-package inputs).
@@ -76,7 +76,7 @@ jobs:
       contents: read
       actions: read
       checks: read
-    uses: si4ai/.github/.github/workflows/release_build.yml@273486fb337df9ab6973f674f700e2bf89e7ef99
+    uses: si4ai/.github/.github/workflows/release_build.yml@556b96ddce5af859aaa845233f15ca4c65db5f35
     with:
       pre_build_command: python tools/build_runtime_pkg.py
       build_dir: runtime_pkg
@@ -95,6 +95,6 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: si4ai/.github/actions/publish-pypi@273486fb337df9ab6973f674f700e2bf89e7ef99
+      - uses: si4ai/.github/actions/publish-pypi@556b96ddce5af859aaa845233f15ca4c65db5f35
         with:
           artifact: dist-runtime
