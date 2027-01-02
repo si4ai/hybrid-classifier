@@ -46,6 +46,18 @@ def _parse_jsonl_line(path: str | Path, line_number: int, line: str) -> Any:
         ) from exc
 
 
+def _merge_row_metadata(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Build item metadata, merging top-level 'signals' mapping without clobbering explicit metadata."""
+    raw_meta = row.get("metadata")
+    meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+    signals = row.get("signals")
+    if isinstance(signals, Mapping):
+        for sk, sv in signals.items():
+            if sk not in meta:
+                meta[sk] = sv
+    return meta
+
+
 def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
     items: list[Item] = []
     labels: list[list[str]] = _GoldLabels()
@@ -55,7 +67,7 @@ def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
             continue
         row = _parse_jsonl_line(path, idx, line)
         item_id = str(row.get("id", f"row-{idx}"))
-        meta = dict(row.get("metadata", {}))
+        meta = _merge_row_metadata(row)
         if "text" in row:
             text = str(row["text"])
         elif "left" in row and "right" in row:
@@ -147,7 +159,7 @@ def _load_jsonl_targets(path: str | Path, target: str) -> tuple[list[Item], list
             Item(
                 id=str(row.get("id", f"row-{idx}")),
                 text=str(row["text"]),
-                metadata=dict(row.get("metadata", {})),
+                metadata=_merge_row_metadata(row),
             )
         )
         targets.append(target_from_record(row, target, idx))

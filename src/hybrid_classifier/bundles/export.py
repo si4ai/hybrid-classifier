@@ -97,6 +97,48 @@ def resolve_artifact_version_dir(
     return v_dir
 
 
+def _valid_sha256_digest(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if s.startswith("sha256:"):
+        hexpart = s[len("sha256:"):]
+    else:
+        hexpart = s
+    if len(hexpart) == 64 and all(ch in "0123456789abcdef" for ch in hexpart.lower()):
+        return f"sha256:{hexpart.lower()}"
+    return None
+
+
+def _extract_metrics_from_best(best: Mapping[str, Any]) -> dict[str, float]:
+    """Extract held-out metric fields from a legacy/summary 'best' dict without copying gray_rate."""
+    key_map = (
+        ("test_micro_f1", "micro_f1"),
+        ("test_macro_f1", "macro_f1"),
+        ("test_f1", "f1"),
+        ("test_precision", "precision"),
+        ("test_recall", "recall"),
+        ("test_roc_auc", "roc_auc"),
+        ("micro_f1", "micro_f1"),
+        ("macro_f1", "macro_f1"),
+        ("f1", "f1"),
+        ("precision", "precision"),
+        ("recall", "recall"),
+        ("roc_auc", "roc_auc"),
+        ("auc", "roc_auc"),
+    )
+    out: dict[str, float] = {}
+    for src_key, dst_key in key_map:
+        if dst_key in out:
+            continue
+        val = best.get(src_key)
+        if not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val)):
+            out[dst_key] = float(val)
+    return out
+
+
 def _extract_holdout_stat_overrides(
     entry: Mapping[str, Any],
     *,
@@ -106,7 +148,10 @@ def _extract_holdout_stat_overrides(
     """extract truthful held-out test metadata from a ledger or source manifest entry."""
 
     dataset = entry.get("dataset") if isinstance(entry.get("dataset"), Mapping) else {}
+    ds_splits = dataset.get("splits") if isinstance(dataset.get("splits"), Mapping) else {}
+    ds_test = ds_splits.get("test") if isinstance(ds_splits.get("test"), Mapping) else {}
     champion = entry.get("champion") if isinstance(entry.get("champion"), Mapping) else {}
+    best = entry.get("best") if isinstance(entry.get("best"), Mapping) else {}
     sb = entry.get("stat_block") if isinstance(entry.get("stat_block"), Mapping) else {}
     heldout = entry.get("heldout_eval") if isinstance(entry.get("heldout_eval"), Mapping) else {}
 
@@ -115,20 +160,39 @@ def _extract_holdout_stat_overrides(
         or champion.get("cycle_id")
         or sb.get("cycle_id")
         or heldout.get("cycle_id")
+        or best.get("cycle_id")
+        or best.get("cycle")
     )
     cycle_str = str(cycle_id) if cycle_id else None
+
+    matched_cycle: Mapping[str, Any] = {}
+    cycles = entry.get("cycles")
+    if isinstance(cycles, list):
+        for cyc in reversed(cycles):
+            if not isinstance(cyc, Mapping):
+                continue
+            cid = cyc.get("cycle_id") or cyc.get("wave_id") or cyc.get("cycle")
+            if cycle_str and cid and str(cid) == cycle_str:
+                matched_cycle = cyc
+                break
 
     raw_metrics = (
         heldout.get("metrics")
         or champion.get("metrics")
         or entry.get("heldout_metrics")
         or sb.get("metrics")
+        or best.get("metrics")
+        or matched_cycle.get("metrics")
     )
     metrics: dict[str, float] = {}
     if isinstance(raw_metrics, Mapping):
         for k, v in raw_metrics.items():
+            if str(k) == "gray_rate":
+                continue
             if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v)):
                 metrics[str(k)] = float(v)
+    if not metrics and best:
+        metrics = _extract_metrics_from_best(best)
     if not metrics and isinstance(sb.get("heldout_score"), (int, float)) and not isinstance(sb.get("heldout_score"), bool):
         pm = str(sb.get("primary_metric") or "score")
         metrics[pm] = float(sb["heldout_score"])
@@ -137,31 +201,38 @@ def _extract_holdout_stat_overrides(
         heldout.get("n_samples")
         or champion.get("n_test")
         or dataset.get("n_test")
+        or ds_test.get("n")
+        or ds_test.get("n_rows")
+        or ds_test.get("count")
         or sb.get("n_test")
         or sb.get("n_samples")
+        or best.get("n_test")
+        or best.get("n_samples")
+        or matched_cycle.get("n_test")
     )
-    test_sha = (
+    test_sha_raw = (
         heldout.get("eval_set_digest")
         or champion.get("test_sha256")
         or dataset.get("test_sha256")
+        or ds_test.get("sha256")
         or sb.get("eval_set_digest")
+        or best.get("test_sha256")
+        or best.get("eval_set_digest")
+        or matched_cycle.get("test_sha256")
     )
+    digest_str = _valid_sha256_digest(test_sha_raw)
 
-    # Only override stat_block with held-out metadata when real test metadata exists
-    if not (isinstance(n_test, int) and not isinstance(n_test, bool) and n_test > 0 and (metrics or test_sha)):
+    has_n_test = isinstance(n_test, int) and not isinstance(n_test, bool) and n_test > 0
+    # Emit truthful held-out stat_block whenever real held-out metrics exist, or when n_test + test_sha exist.
+    if not (metrics or (has_n_test and digest_str is not None)):
         return None, cycle_str
-
-    digest_str = str(test_sha) if test_sha else "sha256:unknown"
-    if test_sha and not digest_str.startswith("sha256:"):
-        digest_str = f"sha256:{digest_str}"
 
     overrides: dict[str, Any] = {
         "label_source": str(heldout.get("label_source") or sb.get("label_source") or "gold"),
         "eval_split": str(heldout.get("eval_split") or "test_holdout"),
-        "n_samples": int(n_test),
+        "n_samples": int(n_test) if has_n_test else 0,
         "label_coverage": float(heldout.get("label_coverage", 1.0)),
         "metrics": metrics,
-        "eval_set_digest": digest_str,
         "lineage": {
             "run_id": f"export:{classifier}:{version}",
             "artifact_version": version,
@@ -169,6 +240,8 @@ def _extract_holdout_stat_overrides(
             "producer_loop": "ledger_export",
         },
     }
+    if digest_str is not None:
+        overrides["eval_set_digest"] = digest_str
     routing = heldout.get("routing_rates") or champion.get("routing_rates") or sb.get("routing_rates")
     if isinstance(routing, Mapping) and all(k in routing for k in ("accept", "gray", "reject")):
         overrides["routing_rates"] = {k: float(routing[k]) for k in ("accept", "gray", "reject")}
@@ -221,7 +294,9 @@ def resolve_artifact_from_ledger(
         champion.get("artifact_path"),
         entry.get("champion_artifact"),
         entry.get("artifact_dir"),
+        best.get("artifact_dir"),
         best.get("artifact_path"),
+        best.get("candidate_path"),
     ])
 
     resolved_dir: Path | None = None

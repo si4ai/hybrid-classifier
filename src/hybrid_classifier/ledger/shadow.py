@@ -55,6 +55,7 @@ def evaluate_shadow_telemetry(
     classifier: str | None = None,
     positive_label: str | None = None,
     min_samples: int = 1,
+    min_labeled: int = 1,
     min_per_class: int = 0,
     min_precision: float | None = None,
     min_recall: float | None = None,
@@ -146,6 +147,10 @@ def evaluate_shadow_telemetry(
     failed_gates: list[str] = []
     if n_total < min_samples:
         failed_gates.append(f"min_samples:{n_total}<{min_samples}")
+    if min_labeled > 0 and n_labeled < min_labeled:
+        failed_gates.append(f"min_labeled:{n_labeled}<{min_labeled}")
+    elif min_labeled > 0 and n_labeled > 0 and not pairs:
+        failed_gates.append("no_evaluable_labeled_pairs")
     if min_per_class > 0:
         for cls, cnt in sorted(gold_counts.items()):
             if cnt < min_per_class:
