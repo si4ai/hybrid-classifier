@@ -111,7 +111,8 @@ def resolve_recipe_path(
       4. built-in <name>.toml
     """
     base_cwd = Path(cwd) if cwd is not None else Path.cwd()
-    check_default_recipe_conflict(base_cwd)
+    if recipe is None or str(recipe).strip() == "recipe":
+        check_default_recipe_conflict(base_cwd)
 
     if recipe is None:
         local_toml = base_cwd / "recipe.toml"

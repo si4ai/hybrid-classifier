@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import math
@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from hybrid_classifier.bundles.manifest import canonical_json_bytes
+from hybrid_classifier.gate.labels import require_both_classes, resolve_labels
 from hybrid_classifier.gate.metrics import binary_metrics, fold_recalls
 from hybrid_classifier.gate.spec import GateSpec, GateSpecError
 
@@ -41,6 +42,7 @@ class CalibratedSelection:
     fpr_guard: float | None
     selection_sha256: str = ""
     selection_path: Path | None = None
+    label_mapping: dict[str, Any] | None = None
 
     def to_payload(self, *, include_sha: bool = True) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -67,6 +69,8 @@ class CalibratedSelection:
             },
             "fpr_guard": self.fpr_guard,
         }
+        if self.label_mapping is not None:
+            payload["label_mapping"] = dict(self.label_mapping)
         if include_sha and self.selection_sha256:
             payload["selection_sha256"] = self.selection_sha256
         return payload
@@ -167,10 +171,19 @@ def calibrate_oof(
     champion_oof_probs: Sequence[float] | None = None,
     champion_thr_hr: float | None = None,
     output_dir: str | Path | None = None,
+    label_mapping: Mapping[str, Any] | None = None,
 ) -> CalibratedSelection:
     """run grouped OOF-only calibration and optionally freeze selection.json + selection.sha256."""
-    if len(y) == 0 or len(y) != len(probs) or len(y) != len(folds):
+    if len(y) == 0:
+        raise CalibrationError(
+            "OOF dataset is empty or unlabeled; provide 'y', 'label', or 'labels' with both positive and negative classes"
+        )
+    if len(y) != len(probs) or len(y) != len(folds):
         raise CalibrationError("y, probs, and folds must be non-empty sequences of equal length")
+    try:
+        require_both_classes(y, "OOF")
+    except ValueError as exc:
+        raise CalibrationError(str(exc)) from exc
 
     fpr_limits: list[float] = []
     if spec.fpr_guard is not None:
@@ -214,31 +227,10 @@ def calibrate_oof(
         oof_fold_recalls={k: round(v, 4) for k, v in f_recs.items()},
         worst_fold_recall=wf_rec,
         fpr_guard=round(fpr_guard, 6) if fpr_guard is not None else None,
+        label_mapping=dict(label_mapping) if label_mapping is not None else {"positive": 1, "negative": 0},
     )
     digest = compute_selection_sha256(draft.to_payload(include_sha=False))
-    final = CalibratedSelection(
-        classifier=draft.classifier,
-        cycle=draft.cycle,
-        seed=draft.seed,
-        recipe=draft.recipe,
-        recipe_sha256=draft.recipe_sha256,
-        selection_split="grouped_oof",
-        winner=draft.winner,
-        thr_bal=draft.thr_bal,
-        thr_hr=draft.thr_hr,
-        gray_band=draft.gray_band,
-        locked_test_sha256=draft.locked_test_sha256,
-        test_read_during_selection=False,
-        allow_judge=False,
-        metric=draft.metric,
-        oof_balanced=draft.oof_balanced,
-        oof_high_recall=draft.oof_high_recall,
-        oof_fold_recalls=draft.oof_fold_recalls,
-        worst_fold_recall=draft.worst_fold_recall,
-        fpr_guard=draft.fpr_guard,
-        selection_sha256=digest,
-        selection_path=None,
-    )
+    final = replace(draft, selection_sha256=digest, selection_path=None)
 
     sel_path: Path | None = None
     if output_dir is not None:
@@ -248,50 +240,46 @@ def calibrate_oof(
         sel_path.write_bytes(canonical_json_bytes(final.to_dict()) + b"\n")
         (out / "selection.sha256").write_text(f"{digest}\n", encoding="utf-8")
 
-    return CalibratedSelection(
-        classifier=final.classifier,
-        cycle=final.cycle,
-        seed=final.seed,
-        recipe=final.recipe,
-        recipe_sha256=final.recipe_sha256,
-        selection_split="grouped_oof",
-        winner=final.winner,
-        thr_bal=final.thr_bal,
-        thr_hr=final.thr_hr,
-        gray_band=final.gray_band,
-        locked_test_sha256=final.locked_test_sha256,
-        test_read_during_selection=False,
-        allow_judge=False,
-        metric=final.metric,
-        oof_balanced=final.oof_balanced,
-        oof_high_recall=final.oof_high_recall,
-        oof_fold_recalls=final.oof_fold_recalls,
-        worst_fold_recall=final.worst_fold_recall,
-        fpr_guard=final.fpr_guard,
-        selection_sha256=digest,
-        selection_path=sel_path,
-    )
+    return replace(final, selection_path=sel_path)
 
 
 def load_oof_table(path: str | Path, *, pos_label: str | None = None) -> dict[str, Any]:
     """load OOF labels, probabilities, and fold IDs from JSON or JSONL (never reads test splits)."""
     p = Path(path)
     text = p.read_text(encoding="utf-8").strip()
+    if not text:
+        raise GateSpecError("OOF dataset is empty or unlabeled; provide rows with 'y', 'label', or 'labels'")
     if p.suffix.lower() == ".json":
         obj = json.loads(text)
         if not isinstance(obj, dict):
             raise GateSpecError("OOF JSON must be an object with y, probs, folds")
-        y = [int(v) for v in obj["y"]]
+        key = next((k for k in ("y", "label", "labels") if k in obj), None)
+        if key is None:
+            raise GateSpecError("OOF dataset is unlabeled; OOF JSON must contain 'y', 'label', or 'labels'")
+        values = obj[key]
+        if not isinstance(values, list):
+            raise GateSpecError(f"OOF JSON '{key}' must be a list")
+        stored = obj.get("label_mapping")
+        try:
+            y, mapping = resolve_labels(
+                [{key: v} for v in values],
+                pos_label,
+                dataset="OOF",
+                frozen=stored,
+            )
+        except ValueError as exc:
+            raise GateSpecError(str(exc)) from exc
         probs = [float(v) for v in obj["probs"]]
         folds = list(obj["folds"])
-        out: dict[str, Any] = {"y": y, "probs": probs, "folds": folds}
+        out: dict[str, Any] = {"y": y, "probs": probs, "folds": folds, "label_mapping": mapping}
         if "champion_oof_probs" in obj:
             out["champion_oof_probs"] = [float(v) for v in obj["champion_oof_probs"]]
         if "champion_thr_hr" in obj:
             out["champion_thr_hr"] = float(obj["champion_thr_hr"])
         return out
 
-    y_list: list[int] = []
+    label_rows: list[Any] = []
+    line_numbers: list[int] = []
     p_list: list[float] = []
     f_list: list[Any] = []
     champ_list: list[float] = []
@@ -299,22 +287,21 @@ def load_oof_table(path: str | Path, *, pos_label: str | None = None) -> dict[st
         if not line.strip():
             continue
         row = json.loads(line)
-        if "y" in row:
-            yi = int(row["y"])
-        elif pos_label is not None and "label" in row:
-            yi = 1 if str(row["label"]) == pos_label else 0
-        elif "label" in row:
-            yi = int(row["label"])
-        else:
-            raise GateSpecError(f"OOF JSONL line {idx} missing 'y' or 'label'")
+        if not isinstance(row, dict):
+            raise GateSpecError(f"OOF JSONL line {idx} must be an object with 'y', 'label', or 'labels'")
+        label_rows.append(row)
+        line_numbers.append(idx)
         prob = float(row.get("prob", row.get("oof_prob")))
         fold = row.get("fold", row.get("group", 0))
-        y_list.append(yi)
         p_list.append(prob)
         f_list.append(fold)
         if "champion_prob" in row:
             champ_list.append(float(row["champion_prob"]))
-    out = {"y": y_list, "probs": p_list, "folds": f_list}
+    try:
+        y_list, mapping = resolve_labels(label_rows, pos_label, dataset="OOF", line_numbers=line_numbers)
+    except ValueError as exc:
+        raise GateSpecError(str(exc)) from exc
+    out = {"y": y_list, "probs": p_list, "folds": f_list, "label_mapping": mapping}
     if len(champ_list) == len(y_list) and champ_list:
         out["champion_oof_probs"] = champ_list
     return out

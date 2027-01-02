@@ -34,6 +34,7 @@ from hybrid_classifier.bundles.transposition import (
 )
 from hybrid_classifier.bundles.verify import verify_bundle
 from hybrid_classifier.gate.calibrate import CalibratedSelection, calibrate_oof
+from hybrid_classifier.gate.labels import resolve_labels
 from hybrid_classifier.gate.metrics import (
     binary_log_loss,
     binary_metrics,
@@ -68,6 +69,7 @@ class RecipeRunResult:
     bundle_digest: str | None
     oof_path: Path | None
     signed: bool
+    label_mapping: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -86,6 +88,7 @@ class RecipeRunResult:
             "bundle_digest": self.bundle_digest,
             "oof_path": str(self.oof_path) if self.oof_path else None,
             "signed": self.signed,
+            **({"label_mapping": dict(self.label_mapping)} if self.label_mapping is not None else {}),
         }
 
 
@@ -119,21 +122,7 @@ def _load_jsonl(path: str | Path) -> list[dict[str, Any]]:
 
 
 def _extract_labels(rows: Sequence[Mapping[str, Any]], pos_label: str | None) -> list[int]:
-    out: list[int] = []
-    for row in rows:
-        if "y" in row:
-            out.append(int(row["y"]))
-        elif pos_label is not None and "label" in row:
-            out.append(1 if str(row["label"]) == pos_label else 0)
-        elif "label" in row:
-            val = row["label"]
-            if isinstance(val, (int, bool)):
-                out.append(int(val))
-            else:
-                out.append(1 if str(val).lower() in ("1", "true", "pos", "positive") else 0)
-        else:
-            raise ValueError("train rows must contain 'y' or 'label'")
-    return out
+    return resolve_labels(rows, pos_label, dataset="training")[0]
 
 
 def _assign_grouped_folds(rows: Sequence[Mapping[str, Any]], group_field: str, n_folds: int, seed: int) -> list[int]:
@@ -448,7 +437,7 @@ def run_recipe(
         raise ValueError(f"train_path is required for recipe kind {kind!r}")
     train_rows = _load_jsonl(train_path)
     pos_label = spec.train.get("pos_label")
-    y = _extract_labels(train_rows, pos_label)
+    y, label_mapping = resolve_labels(train_rows, pos_label, dataset="training")
     folds = _assign_grouped_folds(train_rows, str(spec.train.get("group_field", "group")), int(spec.train.get("folds", 5)), seed)
 
     # Tier 1 gpu-stack
@@ -486,6 +475,7 @@ def run_recipe(
             winner=f"gpu_stack(w_embed={gpu_res.blend_weight_embed})",
             locked_test_sha256=locked_test_sha256 or gate_spec.locked_test_sha256,
             output_dir=out,
+            label_mapping=label_mapping,
         )
         return RecipeRunResult(
             recipe_name=spec.name,
@@ -503,6 +493,7 @@ def run_recipe(
             bundle_digest=None,
             oof_path=gpu_res.teacher_oof_path,
             signed=False,
+            label_mapping=label_mapping,
         )
 
     # Tier 1/2 CPU recipes: cpu_linear, cpu_distill, veto_recall_1
@@ -583,6 +574,7 @@ def run_recipe(
         "recipe_sha256": spec.recipe_sha256,
         "winner": winner_label,
         "y": y,
+        "label_mapping": dict(label_mapping),
         "folds": folds,
         "probs": [round(float(p), 6) for p in best_oof_probs],
     }
@@ -600,6 +592,7 @@ def run_recipe(
         winner=winner_label,
         locked_test_sha256=locked_test_sha256 or gate_spec.locked_test_sha256,
         output_dir=out,
+        label_mapping=label_mapping,
     )
 
     # Fit full-train student & export verified ONNX bundle
@@ -647,4 +640,5 @@ def run_recipe(
         bundle_digest=bundle_digest,
         oof_path=oof_path,
         signed=signing_key_pem is not None,
+        label_mapping=label_mapping,
     )

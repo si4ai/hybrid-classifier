@@ -134,6 +134,24 @@ class RecipeFeaturizer:
         all_df = {**word_df, **char_df}
         idf = [math.log((1.0 + n_docs) / (1.0 + all_df[t])) + 1.0 for t in vocab]
 
+        # feature-only packs carry no text; use their numeric signals/metadata when none are configured.
+        if not vocab and not sig_specs:
+            inferred: set[str] = set()
+            excluded = {"id", "y", "label", "labels", "gold", "gold_labels", "target", "group", "fold", "split"}
+            for row in rows:
+                for source in ("signals", "metadata"):
+                    values = row.get(source)
+                    if isinstance(values, Mapping):
+                        for name, value in values.items():
+                            if (
+                                isinstance(name, str)
+                                and name not in excluded
+                                and isinstance(value, (int, float))
+                                and math.isfinite(float(value))
+                            ):
+                                inferred.add(name)
+            sig_specs = tuple((name, "float") for name in sorted(inferred))
+
         sig_mean: list[float] = []
         sig_std: list[float] = []
         for sname, stype in sig_specs:
@@ -206,6 +224,8 @@ def _read_signal(row: Mapping[str, Any], name: str, stype: str) -> float:
         raw = sigs[name]
     elif name in row:
         raw = row[name]
+    elif isinstance(row.get("metadata"), Mapping):
+        raw = row["metadata"].get(name)
     if raw is None:
         return 0.0
     if stype == "bool":

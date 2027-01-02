@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 
 from hybrid_classifier.bundles.manifest import canonical_json_bytes, sha256_file
 from hybrid_classifier.gate.calibrate import compute_selection_sha256
+from hybrid_classifier.gate.labels import resolve_labels
 from hybrid_classifier.gate.metrics import slice_metrics
 from hybrid_classifier.gate.spec import GateSpec
 
@@ -51,6 +52,7 @@ class GateVerdict:
     selection_sha256: str
     bundle_digest: str | None = None
     verdict_path: Path | None = None
+    label_mapping: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -65,6 +67,7 @@ class GateVerdict:
             "selection_sha256": self.selection_sha256,
             "bundle_digest": self.bundle_digest,
             "created_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            **({"label_mapping": dict(self.label_mapping)} if self.label_mapping is not None else {}),
         }
 
 
@@ -321,16 +324,43 @@ def verify_gate(
     elif spec.require_zero_overlap:
         checks.append(GateCheck("zero_train_test_overlap", False, "train_path required for zero-overlap check"))
 
-    y_test: list[int] = []
-    for row in test_rows:
-        if "y" in row:
-            y_test.append(int(row["y"]))
-        elif pos_label is not None and "label" in row:
-            y_test.append(1 if str(row["label"]) == pos_label else 0)
-        elif "label" in row:
-            y_test.append(int(row["label"]))
-        else:
-            raise ValueError("test.jsonl rows must contain 'y' or 'label'")
+    stored_mapping = selection.get("label_mapping")
+    if stored_mapping is not None and (
+        not isinstance(stored_mapping, Mapping) or "positive" not in stored_mapping
+    ):
+        raise ValueError("selection.json has an invalid label_mapping; rerun hc gate calibrate")
+
+    oof_metrics = selection.get("oof_metrics")
+    if isinstance(oof_metrics, Mapping):
+        balanced = oof_metrics.get("balanced")
+        if isinstance(balanced, Mapping) and all(k in balanced for k in ("tp", "fn", "tn", "fp")):
+            oof_pos = int(balanced["tp"]) + int(balanced["fn"])
+            oof_neg = int(balanced["tn"]) + int(balanced["fp"])
+            if oof_pos == 0 or oof_neg == 0:
+                raise ValueError(
+                    f"OOF dataset recorded in selection.json contains only one class "
+                    f"({oof_pos} positive, {oof_neg} negative rows); "
+                    "provide both positive and negative rows and rerun hc gate calibrate"
+                )
+
+    frozen = stored_mapping
+    train_mapping: dict[str, Any] | None = None
+    if train_path is not None:
+        train_frozen = stored_mapping if isinstance(stored_mapping, Mapping) and isinstance(stored_mapping.get("positive"), str) else None
+        _, train_mapping = resolve_labels(
+            train_rows,
+            pos_label if train_frozen is None else None,
+            dataset="training",
+            frozen=train_frozen,
+        )
+        if frozen is None or (
+            isinstance(frozen, Mapping)
+            and not isinstance(frozen.get("positive"), str)
+            and isinstance(train_mapping.get("positive"), str)
+        ):
+            frozen = train_mapping
+
+    y_test, label_mapping = resolve_labels(test_rows, pos_label, dataset="test", frozen=frozen)
 
     if seen_groups is None and train_rows:
         seen_groups = {str(r.get("group", r.get("repo", ""))) for r in train_rows if r.get("group") or r.get("repo")}
@@ -466,6 +496,7 @@ def verify_gate(
         selection_sha256=computed_sel_sha,
         bundle_digest=bundle_digest,
         verdict_path=Path(output_path) if output_path is not None else None,
+        label_mapping=label_mapping,
     )
     if output_path is not None:
         out_p = Path(output_path)
