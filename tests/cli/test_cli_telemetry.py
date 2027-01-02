@@ -324,10 +324,11 @@ def test_exceptions_propagate_and_stdout_is_restored(tmp_path, env, exc, code):
 
 def test_text_binary_and_writelines_counts(tmp_path, env, monkeypatch):
     raw = io.BytesIO()
-    stream = io.TextIOWrapper(raw, encoding="utf-8", newline="\n")
+    stream = io.TextIOWrapper(raw, encoding="utf-8")
 
     @telemetry.recorded
     def command(argv=None):
+        sys.stdout.reconfigure(newline='\n')
         sys.stdout.write("\u00e9\n")
         sys.stdout.writelines(["a", "b"])
         sys.stdout.flush()
