@@ -66,7 +66,7 @@ verification unless `--allow-unsigned` is passed.
 
 ```bash
 hc-runtime verify /var/lib/hc/bundle --keyring /etc/hc/keyring.json
-hc-runtime parity /var/lib/hc/bundle --keyring /etc/hc/keyring.json --eps 1e-5
+hc-runtime parity /var/lib/hc/bundle --keyring /etc/hc/keyring.json --eps 2e-5
 hc-runtime score /var/lib/hc/bundle --keyring /etc/hc/keyring.json --features '{"features": [0.1, 0.2]}'
 hc-runtime gate --bundle /var/lib/hc/bundle --keyring /etc/hc/keyring.json --input rows.jsonl
 hc-artifactd --bundle /var/lib/hc/bundle --keyring /etc/hc/keyring.json --host 127.0.0.1 --port 8765

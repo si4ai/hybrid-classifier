@@ -175,6 +175,14 @@ def _extract_holdout_stat_overrides(
     return overrides, cycle_str
 
 
+def _artifact_version_dir(path: Path) -> Path:
+    """map a champion path that names a model file to its parent version directory."""
+
+    if path.is_file():
+        return path.parent
+    return path
+
+
 def resolve_artifact_from_ledger(
     ledger_path: str | Path,
     classifier: str,
@@ -207,11 +215,13 @@ def resolve_artifact_from_ledger(
         cpu_fb = entry.get("cpu_fallback") if isinstance(entry.get("cpu_fallback"), Mapping) else {}
         candidates.extend([cpu_fb.get("artifact_dir"), cpu_fb.get("artifact_path")])
     champion = entry.get("champion") if isinstance(entry.get("champion"), Mapping) else {}
+    best = entry.get("best") if isinstance(entry.get("best"), Mapping) else {}
     candidates.extend([
         champion.get("artifact_dir"),
         champion.get("artifact_path"),
         entry.get("champion_artifact"),
         entry.get("artifact_dir"),
+        best.get("artifact_path"),
     ])
 
     resolved_dir: Path | None = None
@@ -220,7 +230,7 @@ def resolve_artifact_from_ledger(
             p = Path(raw.strip())
             if not p.is_absolute():
                 p = (lpath.parent / p).resolve()
-            resolved_dir = p
+            resolved_dir = _artifact_version_dir(p)
             break
 
     if resolved_dir is None:

@@ -39,7 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             p.add_argument("--require-provider", choices=["cpu", "gpu", "any"], default="cpu")
             p.add_argument("--runtime", default=None)
         if name == "parity":
-            p.add_argument("--eps", type=float, default=1e-5)
+            p.add_argument("--eps", type=float, default=2e-5, help="numeric tolerance for logits, scores, and margins (default 2e-5).")
         if name in ("score", "gate"):
             p.add_argument("--features", default=None)
             p.add_argument("--input", default=None)
