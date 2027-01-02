@@ -1,0 +1,42 @@
+[recipe]
+schema_version = "hc.recipe.v1"
+name = "gpu-stack"
+description = "Default 8 GiB-safe GPU teacher stack: frozen concat bge-base-en-v1.5 + all-mpnet-base-v2 (cached per split) + native torch.bfloat16 DeBERTa-v3, grouped OOF logistic blend, writes teacher_oof for cpu-distill."
+
+[features]
+signal_weight = 0.3
+
+[[views]]
+name = "raw"
+field = "text"
+
+[train]
+kind = "gpu_stack"
+folds = 5
+group_field = "group"
+seed = 42
+calibration = "platt"
+embedders = ["BAAI/bge-base-en-v1.5", "sentence-transformers/all-mpnet-base-v2"]
+backbone = "microsoft/deberta-v3-small"
+dtype = "bfloat16"
+micro_bs = 4
+grad_accum = 4
+max_len = 384
+cache_dir = "embed_cache"
+
+[gate]
+metric = "micro_f1"
+recall_floor = 0.97
+worst_fold_recall_floor = 0.95
+fpr_guard = 0.50
+gray_margin = 0.08
+seed = 42
+require_zero_overlap = true
+require_onnx_parity = true
+require_hygiene = true
+
+[export]
+artifact_type = "onnx_classifier"
+license = "Apache-2.0"
+operating_profile = "balanced"
+parity_samples = 16

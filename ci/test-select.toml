@@ -9,7 +9,7 @@
 [[rule]]
 paths = [
   "src/hybrid_classifier/actions/**", "src/hybrid_classifier/augmentation/**",
-  "src/hybrid_classifier/bundles/**", "src/hybrid_classifier/calibration/**", "src/hybrid_classifier/cli/**",
+  "src/hybrid_classifier/bundles/**", "src/hybrid_classifier/recipes/**", "src/hybrid_classifier/gate/**", "src/hybrid_classifier/calibration/**", "src/hybrid_classifier/cli/**",
   "src/hybrid_classifier/config/**", "src/hybrid_classifier/daemon/**", "src/hybrid_classifier/dashboard/**",
   "src/hybrid_classifier/encoders/**", "src/hybrid_classifier/estimators/**",
   "src/hybrid_classifier/features/**", "src/hybrid_classifier/governor/**", "src/hybrid_classifier/heads/**",
@@ -77,6 +77,8 @@ fallback_job = "pytest"
 
 # declarations for each changed path. an unmapped code path falls back to the full suite.
 [path_map]
+"src/hybrid_classifier/recipes/**" = ["tests/test_recipes.py", "tests/test_blend_onnx.py"]
+"src/hybrid_classifier/gate/**" = ["tests/test_gate.py"]
 "src/hybrid_classifier/actions/**" = ["tests/mcp/test_022_derivatives_mcp_webhooks.py", "tests/actions/test_actions.py"]
 "src/hybrid_classifier/augmentation/**" = [
   "tests/calibration/test_021_dogfood_fixes.py", "tests/augmentation/test_hard_negatives.py",
