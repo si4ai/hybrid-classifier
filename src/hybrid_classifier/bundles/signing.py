@@ -47,7 +47,7 @@ SignatureVerifier = SignatureProvider
 
 
 class Ed25519Provider:
-    """Ed25519 via the optional cryptography package; keys are raw 32-byte values."""
+    """Ed25519 via the cryptography package; keys are raw 32-byte values."""
 
     algorithm = "ed25519"
 
@@ -61,8 +61,8 @@ class Ed25519Provider:
             )
         except ImportError as exc:
             raise SignatureDependencyError(
-                "ed25519 signing and verification need the optional 'cryptography' package; "
-                "install it with: pip install 'hybrid-classifier[signing]' (or pip install cryptography)"
+                "ed25519 signing and verification need the 'cryptography' package; "
+                "install it with: pip install cryptography (included by default in hybrid-classifier, or pip install 'hc-runtime[signing]')"
             ) from exc
         return Ed25519PrivateKey, Ed25519PublicKey, InvalidSignature
 
@@ -101,6 +101,52 @@ class Ed25519Provider:
             format=serialization.PublicFormat.Raw,
         )
         return raw_private, raw_public
+
+
+def load_ed25519_private_key(data: bytes) -> bytes:
+    """normalize an Ed25519 private key file: 32 raw bytes, base64 of 32 bytes, or unencrypted PEM."""
+
+    if len(data) == 32:
+        return bytes(data)
+    try:
+        text = data.decode("ascii", errors="strict").strip()
+    except UnicodeDecodeError as exc:
+        raise SignatureError("ed25519 private key must be 32 raw bytes, base64 of 32 bytes, or PEM") from exc
+    if "-----BEGIN" in text:
+        if "ENCRYPTED" in text:
+            raise SignatureError("encrypted PEM private keys are not supported; provide an unencrypted key")
+        try:
+            from cryptography.hazmat.primitives import serialization
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        except ImportError as exc:
+            raise SignatureDependencyError(
+                "ed25519 signing and verification need the 'cryptography' package; "
+                "install it with: pip install cryptography"
+            ) from exc
+        try:
+            key = serialization.load_pem_private_key(text.encode("ascii"), password=None)
+        except (ValueError, TypeError) as exc:
+            raise SignatureError(f"invalid PEM ed25519 private key: {exc}") from exc
+        if not isinstance(key, Ed25519PrivateKey):
+            raise SignatureError("PEM private key is not an Ed25519 key")
+        return key.private_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PrivateFormat.Raw,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except Exception as exc:
+        raise SignatureError("ed25519 private key must be 32 raw bytes, base64 of 32 bytes, or PEM") from exc
+    if len(raw) != 32:
+        raise SignatureError("base64 ed25519 private key must decode to 32 bytes")
+    return raw
+
+
+def load_ed25519_private_key_file(path: str | Path) -> bytes:
+    """read and normalize an Ed25519 private key file (raw 32 bytes, base64, or PEM)."""
+
+    return load_ed25519_private_key(Path(path).read_bytes())
 
 
 def default_providers() -> dict[str, SignatureProvider]:

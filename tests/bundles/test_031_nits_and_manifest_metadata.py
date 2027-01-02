@@ -84,6 +84,7 @@ def test_nit2_export_cli_flags_feature_schema_text_preprocess_min_runner(
     rc = cli_main(
         [
             "export",
+            "--license", "Apache-2.0",
             "--artifact",
             str(v_dir),
             "--output",
@@ -178,7 +179,7 @@ def test_item2_artifact_manifest_export_dashboard_and_shadow_metadata(tmp_path: 
     assert art_manifest["target_perf_range"] == {"f1_min": 0.85, "f1_max": 0.96}
 
     out_dir = tmp_path / "exported"
-    export_standalone_bundle(v_dir, out_dir)
+    export_standalone_bundle(v_dir, out_dir, license_id="Apache-2.0")
     bundle_manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
     sb = AdvisoryStatBlock.from_dict(bundle_manifest["stat_block"])
     assert sb.cycle_id == "cycle-42"

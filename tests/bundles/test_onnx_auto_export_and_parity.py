@@ -108,6 +108,7 @@ def test_runtime_format_matrix_and_fail_closed_rejections(
     rc = cli_main(
         [
             "export",
+            "--license", "Apache-2.0",
             "--artifact",
             str(v_dir),
             "--output",
@@ -130,6 +131,7 @@ def test_auto_onnx_export_passes_static_inspection(tmp_path: Path, kind: str) ->
     res = export_standalone_bundle(
         v_dir,
         out,
+        license_id="Apache-2.0",
         target="cpu",
         export_format="onnx",
         feature_schema=[{"name": f"f{i}", "dtype": "float"} for i in range(4)],
@@ -155,6 +157,7 @@ def test_live_onnxruntime_cpu_parity_and_batch_scoring(tmp_path: Path, kind: str
     export_standalone_bundle(
         v_dir,
         out,
+        license_id="Apache-2.0",
         target="cpu",
         export_format="onnx",
         feature_schema=schema,
@@ -208,7 +211,7 @@ def test_live_onnxruntime_cpu_parity_and_batch_scoring(tmp_path: Path, kind: str
 def test_live_onnxruntime_gpu_parity(tmp_path: Path) -> None:
     v_dir = _make_linear_artifact(tmp_path)
     out = tmp_path / "bundle_gpu"
-    export_standalone_bundle(v_dir, out, target="gpu", export_format="onnx")
+    export_standalone_bundle(v_dir, out, target="gpu", export_format="onnx", license_id="Apache-2.0")
     parity = run_parity_check(
         out,
         "onnxruntime-gpu",
@@ -223,7 +226,7 @@ def test_live_onnxruntime_gpu_parity(tmp_path: Path) -> None:
 def test_target_both_auto_exports_onnx_and_emits_siblings_without_gpu(tmp_path: Path) -> None:
     v_dir = _make_linear_artifact(tmp_path)
     out = tmp_path / "bundle_both"
-    res = export_standalone_bundle(v_dir, out, target="both")
+    res = export_standalone_bundle(v_dir, out, target="both", license_id="Apache-2.0")
     if res.dual:
         assert (out / "model.onnx").is_file()
     else:

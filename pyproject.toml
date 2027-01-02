@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hybrid-classifier"
-version = "0.4.1"
+version = "0.4.2"
 description = "General-purpose pre-LLM hybrid classifier engine with multi-classifier and concurrent precision/recall/balanced profile support"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -24,12 +24,14 @@ classifiers = [
 ]
 dependencies = [
   "tomli>=2.0; python_version < '3.11'",
+  "cryptography>=42.0",
 ]
 
 [project.optional-dependencies]
 sentence-transformers = ["sentence-transformers>=3.0", "torch>=2.1"]
 finetune = ["sentence-transformers>=3.0", "torch>=2.1", "transformers>=4.40"]
 lora = ["sentence-transformers>=3.0", "torch>=2.1", "transformers>=4.40", "peft>=0.10"]
+gpu = ["torch>=2.1", "transformers>=4.40", "sentence-transformers>=3.0", "accelerate>=0.30"]
 onnx = ["onnxruntime>=1.17", "tokenizers>=0.15", "numpy>=1.24"]
 http = ["fastapi>=0.110", "uvicorn>=0.29"]
 mcp = ["mcp>=1.0"]
@@ -45,7 +47,7 @@ hc-artifactd = "hybrid_classifier.bundles.daemon:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-hybrid_classifier = ["models/**/*.json"]
+hybrid_classifier = ["models/**/*.json", "recipes/builtins/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,49 @@
+[recipe]
+schema_version = "hc.recipe.v1"
+name = "cpu-distill"
+description = "Default default distillation recipe (auto-selected when --teacher-oof is given): teacher OOF -> LinearSVC/ridge/LogReg + optional calibrated-logit blend with prior champion."
+
+[features]
+word_ngram_range = [1, 2]
+word_max_features = 512
+word_min_df = 1
+char_ngram_range = [3, 5]
+char_max_features = 512
+char_min_df = 1
+sublinear_tf = true
+signal_weight = 0.3
+
+[[views]]
+name = "raw"
+field = "text"
+
+[train]
+kind = "cpu_distill"
+models = ["lr", "svc", "ridge_logit"]
+c_grid = [0.5, 1.0, 4.0]
+folds = 5
+group_field = "group"
+seed = 42
+calibration = "auto"
+
+[distill]
+student_kinds = ["lr", "svc", "ridge_logit"]
+alphas = [0.3, 0.6, 0.85]
+blend_weights = [0.4, 0.6, 0.75, 0.85, 1.0]
+
+[gate]
+metric = "micro_f1"
+recall_floor = 0.95
+worst_fold_recall_floor = 0.90
+fpr_guard = 0.50
+gray_margin = 0.08
+seed = 42
+require_zero_overlap = true
+require_onnx_parity = true
+require_hygiene = true
+
+[export]
+artifact_type = "onnx_classifier"
+license = "Apache-2.0"
+operating_profile = "balanced"
+parity_samples = 16

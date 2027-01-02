@@ -32,7 +32,7 @@ Commands default to Markdown. Pass `--json` when a script parses stdout. Usage, 
 ### Key flags and exit codes
 
 - **`hc train`:** `--config <hc.toml> --classifier <name> --input <p> [--val <p>] [--test <p>] [--group-by <field>] [--search-budget <n>] [--seed <n>] [--json]`. Emits `artifact_dir`, `promoted`, `heldout_score`, `delta_vs_baseline`, and `gate_failures`; fails closed without moving `current` on failed gates or refused `--test-once-marker`. Top-level `signals` objects in JSONL merge into item metadata. Exit `0` promoted/ok, `1` gate failed, `2` usage/config/preflight error.
-- **`hc export`:** `[--from-ledger <ledger.json> --classifier <name> | --artifact <dir> | --classifier <name>] --output <dir> [--format auto|linear|onnx] [--target cpu|gpu|both] [--signing-key <key> --key-id <id>] [--keyring <keys.json>] [--no-verify] [--json]`. Automatic verify + ONNX static op check + empty-input guard + parity (`>= 20` fixtures) runs before exit `0`; fails closed with no partial output on error (exit `2`).
+- **`hc export`:** `[--from-ledger <ledger.json> --classifier <name> | --artifact <dir> | --classifier <name>] --output <dir> [--license Apache-2.0|MIT] [--format auto|linear|onnx] [--target cpu|gpu|both] [--signing-key <key> --key-id <id>] [--keyring <keys.json>] [--no-verify] [--json]`. Supports `linear_logistic`, `prototype`, and `multiclass_softmax` heads. Requires `--license {Apache-2.0,MIT}` or pack metadata `license` (`manifest.json` / `hybrid-classifier.toml`; `--license` overrides pack metadata). `--from-ledger` preserves `best.profile` in `stat_block.operating_profile` and `target_perf_range`. Automatic verify + ONNX static op check + empty-input guard + parity (`>= 20` fixtures) runs before exit `0`; fails closed with no partial output on error (exit `2`).
 - **`hc ledger`:**
   - `status --ledger <ledger.json> [--classifier <name>]`: champions, CPU fallback, `rollout_state`, blockers, 6-field stat block, host CPU/RAM/disk/GPU headroom.
   - `record --ledger <ledger.json> --classifier <name> [--wave-json <f>] [--collate <path>...] [--test-data <f>]`: verifies locked test-split SHA-256, atomically updates `ledger.json` and a managed summary block in `ledger.md` (preserving narrative prose), preserves a stronger overall champion when recording a weaker CPU fallback wave, and marks `paused_for_debug` on non-positive delta or failed gate (exit `0` promoted, `1` paused, `2` hash/usage error).
@@ -103,7 +103,43 @@ Self-hosted meta-classifiers ship inside the `hc` package under `src/hybrid_clas
 ## Installation
 
 ```bash
-pip install hybrid-classifier
-# Optional extras: sentence-transformers, finetune, lora, onnx, http, mcp, signing, dev
-pip install "hybrid-classifier[onnx,signing]"
+pip install hybrid-classifier  # includes cryptography for Ed25519 bundle signing
+# Optional extras: sentence-transformers, finetune, lora, onnx, http, mcp, dev
+pip install "hybrid-classifier[onnx]"
 ```
+
+## Declarative TOML recipes (`hc recipe`), `blend-onnx`, and `hc gate`
+
+Built-in recipes ship as real `.toml` files in `src/hybrid_classifier/recipes/builtins/` (`cpu-fast`, `cpu-distill`, `gpu-stack`, `veto-recall-1`). Recipes are **TOML-only**, flat (at most 2 levels: `[recipe]`, `[features]`, `[train]`, `[distill]`, `[blend]`, `[gate]`, `[export]`, plus `[[views]]` or `[[members]]`), with zero runtime Python plugins. Unknown keys and bad types fail fast with key name and line number before training starts.
+
+**Lookup order** (shared by CLI and `hybrid_classifier.recipes.run_recipe()`):
+- Unnamed `hc recipe run`: uses `./recipe.toml` if present (fails fast if both `./recipe.toml` and `./recipes/recipe.toml` exist and differ), otherwise falls back to built-in `cpu-distill` when `--teacher-oof` is given, else `cpu-fast`.
+- Named `hc recipe run <name_or_path>`: explicit `.toml` path -> `--recipes-dir/<name>.toml` -> `./recipes/<name>.toml` -> built-in `<name>.toml`.
+
+```bash
+# List, inspect, and scaffold TOML recipes
+hc recipe list
+hc recipe show cpu-distill
+hc recipe init --from cpu-distill --output recipe.toml
+
+# Run manually via CLI (or programmatically via hybrid_classifier.recipes.run_recipe)
+hc recipe run --train splits/train.jsonl --out out/ --json
+hc recipe run --train splits/train.jsonl --teacher-oof teacher_oof.json --out out/ --json
+
+# Optional GPU teacher stack (8 GiB-safe frozen concat bge-base + mpnet + bf16 DeBERTa-v3)
+pip install "hybrid-classifier[gpu]"
+hc recipe run gpu-stack --train splits/train.jsonl --out out_gpu/ --json
+
+# gate (OOF-only calibrate + one-shot locked-test verify)
+# Score eval/test rows with the saved featurizer.json + bundle (no glue script; reads --input only)
+hc recipe score --run-dir out/ --input splits/eval.jsonl --out out/eval_probs.jsonl --json
+
+hc gate calibrate --oof out/oof_probs.json --gate-spec gate_spec.json --out out/ --json
+hc gate verify --selection out/selection.json --test splits/test.jsonl --train splits/train.jsonl \
+  --candidate-probs out/test_probs.json --gate-spec gate_spec.json --sentinel out/test_once.started \
+  --bundle out/bundle --allow-unsigned --out out/verdict.json --json
+```
+
+`hc recipe run` saves the fitted featurizer as `<out>/featurizer.json` (JSON, no pickle) for CPU recipes. `--sign-key` accepts the same Ed25519 private key formats as `hc export --signing-key`: unencrypted PEM, base64 of 32 bytes, or 32 raw bytes. `blend_onnx` bundles always include `parity_fixtures.jsonl`, and `hc bundle verify` and `hc-runtime verify` accept `artifact_type = "blend_onnx"` by default.
+
+Multi-member ONNX ensembles use `artifact_type = "blend_onnx"` (`[blend]` + `[[members]]`, `combine = "logit_weighted_sum" | "softmax_avg"`); `hc-runtime` verifies every member's SHA-256 and runs all members directly through ONNX Runtime with no pickle or Python plugins. See [`docs/migration-recipes-gate.md`](docs/migration-recipes-gate.md) for 0.x alpha migration notes.

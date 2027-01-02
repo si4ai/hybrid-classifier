@@ -143,8 +143,8 @@ def _eval_pack_subprocess(
     tp = fp = fn = 0
     for row, g in zip(rows, gold):
         gset = set(g)
-        prof_data = (row.get("profiles") or {}).get(profile, {})
-        accepted = set(prof_data.get("accepted") or row.get("accepted_labels") or [])
+        prof_data = (row.get("by_profile") or {}).get(profile) or {}
+        accepted = set(prof_data.get("accepted_labels") or [])
         tp += len(accepted & gset)
         fp += len(accepted - gset)
         fn += len(gset - accepted)
@@ -153,7 +153,7 @@ def _eval_pack_subprocess(
     f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) else 0.0
     return {
         "n_samples": len(gold),
-        "metrics": {"micro_f1": round(f1, 6), "precision": round(prec, 6), "recall": round(rec, 6)},
+        "metrics": {"micro_f1": round(f1, 4), "precision": round(prec, 4), "recall": round(rec, 4)},
         "elapsed_ms": round(elapsed_ms, 2),
     }
 

@@ -25,6 +25,15 @@ COMMANDS = [
     ["bundle", "serve"],
     ["bundle", "service-template"],
     ["ledger"],
+    ["recipe"],
+    ["recipe", "list"],
+    ["recipe", "show"],
+    ["recipe", "init"],
+    ["recipe", "run"],
+    ["recipe", "score"],
+    ["gate"],
+    ["gate", "calibrate"],
+    ["gate", "verify"],
     ["mcp"],
 ]
 

@@ -16,7 +16,7 @@ import uuid
 BUNDLE_SCHEMA_VERSION = "hc.bundle.v1"
 MANIFEST_FILENAME = "manifest.json"
 ALLOWED_TARGETS = ("cpu", "gpu", "dual")
-DEFAULT_ALLOWED_ARTIFACT_TYPES = ("onnx_classifier",)
+DEFAULT_ALLOWED_ARTIFACT_TYPES = ("onnx_classifier", "blend_onnx")
 
 
 class BundleError(ValueError):

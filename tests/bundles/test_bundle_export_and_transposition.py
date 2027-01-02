@@ -68,7 +68,7 @@ def trained(tmp_path_factory):
 @pytest.fixture()
 def bundle(trained, tmp_path):
     out = tmp_path / "bundle"
-    export_standalone_bundle(trained, out, target="cpu", license_id="LicenseRef-creator")
+    export_standalone_bundle(trained, out, target="cpu", license_id="Apache-2.0")
     return out
 
 
@@ -215,7 +215,7 @@ def test_export_cpu_bundle_layout(bundle):
 def test_target_both_matching_targets_emit_dual(trained, tmp_path):
     registry = RuntimeRegistry([BlasLinearRuntime(), FakeGpuRuntime(0.0)])
     out = tmp_path / "both"
-    result = export_standalone_bundle(trained, out, target="both", gpu_runtime="fake-gpu", registry=registry)
+    result = export_standalone_bundle(trained, out, target="both", license_id="Apache-2.0", gpu_runtime="fake-gpu", registry=registry)
     assert result.dual is True
     assert result.bundles == {"dual": str(out)}
     manifest = BundleManifest.from_dict(json.loads((out / "manifest.json").read_text()))
@@ -226,7 +226,7 @@ def test_target_both_matching_targets_emit_dual(trained, tmp_path):
 def test_target_both_diverging_targets_emit_siblings(trained, tmp_path):
     registry = RuntimeRegistry([BlasLinearRuntime(), FakeGpuRuntime(5.0)])
     out = tmp_path / "both"
-    result = export_standalone_bundle(trained, out, target="both", gpu_runtime="fake-gpu", registry=registry)
+    result = export_standalone_bundle(trained, out, target="both", license_id="Apache-2.0", gpu_runtime="fake-gpu", registry=registry)
     assert result.dual is False
     cpu = tmp_path / "both-cpu"
     gpu = tmp_path / "both-gpu"
@@ -241,7 +241,7 @@ def test_target_both_diverging_targets_emit_siblings(trained, tmp_path):
 
 def test_target_both_without_gpu_emits_siblings(trained, tmp_path):
     out = tmp_path / "both"
-    result = export_standalone_bundle(trained, out, target="both")
+    result = export_standalone_bundle(trained, out, target="both", license_id="Apache-2.0")
     assert result.dual is False
     assert (tmp_path / "both-cpu" / "manifest.json").is_file()
     assert (tmp_path / "both-gpu" / "manifest.json").is_file()
@@ -311,7 +311,7 @@ def test_cli_help_is_self_describing():
 
 def test_cli_export_verify_parity(trained, tmp_path):
     out = tmp_path / "cli-bundle"
-    proc = _cli("export", "--artifact", str(trained), "--output", str(out), "--license-id", "LicenseRef-creator", "--json")
+    proc = _cli("export", "--artifact", str(trained), "--output", str(out), "--license", "Apache-2.0", "--json")
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout)
     assert payload["bundles"]["cpu"] == str(out)
@@ -375,7 +375,7 @@ def test_cli_export_signed_and_verify_with_pubkey(trained, tmp_path):
     pub_path = tmp_path / "keys.json"
     pub_path.write_text(json.dumps({"keys": [{"key_id": "creator", "alg": "ed25519", "pubkey_b64": base64.b64encode(public).decode()}]}))
     out = tmp_path / "signed-cli"
-    proc = _cli("export", "--artifact", str(trained), "--output", str(out), "--signing-key", str(key_path), "--key-id", "creator", "--json")
+    proc = _cli("export", "--artifact", str(trained), "--output", str(out), "--license", "Apache-2.0", "--signing-key", str(key_path), "--key-id", "creator", "--json")
     assert proc.returncode == 0, proc.stderr
     proc = _cli("bundle", "verify", str(out), "--pubkey-file", str(pub_path), "--json")
     assert proc.returncode == 0, proc.stdout + proc.stderr

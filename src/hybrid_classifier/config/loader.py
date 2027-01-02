@@ -50,7 +50,7 @@ _CLASSIFIER_KEYS = frozenset({
     "labels", "default_profile", "active_profiles", "profiles", "encoder",
     "features", "head", "calibration", "judge", "preload", "task", "mode",
     "target", "estimator", "buckets", "cascade_delimiter", "cascade_top2_fallback",
-    "miners", "precheck", "gates", "hygiene",
+    "miners", "precheck", "gates", "hygiene", "license",
 })
 _ENCODER_KEYS = frozenset({
     "type", "encoder_id", "revision", "device", "dtype", "dims", "model_name",
@@ -392,6 +392,7 @@ def _parse_classifier(
         precheck=_parse_precheck(name, table),
         gates=_parse_gates(name, table),
         hygiene=_parse_hygiene(name, table),
+        license=(None if table.get("license") is None else str(table["license"]).strip() or None),
     )
 
 
