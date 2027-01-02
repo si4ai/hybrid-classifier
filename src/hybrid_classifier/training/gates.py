@@ -249,7 +249,7 @@ def acquire_test_once_guard(
         sort_keys=True,
     ) + "\n"
     try:
-        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError as exc:
         raise TestOnceError(
             f"locked test split already evaluated (test_once guard exists at {path}); "
