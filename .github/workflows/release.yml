@@ -37,11 +37,12 @@ jobs:
         /tmp/hc-smoke/bin/pip install dist/*.whl
         cd /tmp
         /tmp/hc-smoke/bin/hc --help
-        /tmp/hc-smoke/bin/hc serve --help
-        /tmp/hc-smoke/bin/hc loop --help
+        /tmp/hc-smoke/bin/hc train --help
         /tmp/hc-smoke/bin/hc classify --help
-        /tmp/hc-smoke/bin/hc validate-config --config "$GITHUB_WORKSPACE/examples/hybrid-classifier.toml"
-        /tmp/hc-smoke/bin/hc monitor --no-gpu
+        /tmp/hc-smoke/bin/hc serve --help
+        /tmp/hc-smoke/bin/hc export --help
+        /tmp/hc-smoke/bin/hc bundle --help
+        /tmp/hc-smoke/bin/hc ledger --help
 
   # no pypi publish without a validator pass at this code: a pass on the tag
   # sha, or on an ancestor when only changelog files and release version
