@@ -188,3 +188,55 @@ def test_dockerfile_artifactd_slim_offline_pubkey_target() -> None:
     stage = text.split("FROM python:3.12-slim AS artifactd", 1)[1]
     run_lines = [ln for ln in stage.splitlines() if not ln.strip().startswith("#")]
     assert "tensorrt" not in "\n".join(run_lines).lower()
+
+
+def _shift_fixture_logits(bundle: Path, delta: float) -> None:
+    import hashlib
+
+    fixtures_path = bundle / "parity_fixtures.jsonl"
+    rows = [json.loads(line) for line in fixtures_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for row in rows:
+        logits = row["expected"]["logits"]
+        for label in logits:
+            logits[label] = float(logits[label]) + delta
+    fixtures_path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
+    manifest_path = bundle / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    data = fixtures_path.read_bytes()
+    for entry in manifest["files"]:
+        if entry["path"] == "parity_fixtures.jsonl":
+            entry["sha256"] = hashlib.sha256(data).hexdigest()
+            entry["size_bytes"] = len(data)
+    manifest_path.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
+
+
+def _run_runtime_cli(args: list[str]) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(REPO_ROOT / "runtime_pkg" / "src"), str(REPO_ROOT / "src")])
+    env["AED_TELEMETRY_PATH"] = "off"
+    return subprocess.run(
+        [sys.executable, "-m", "hc_runtime.cli", *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_runtime_parity_default_eps_is_2e5_and_passes_1_22e5_diff(tmp_path: Path) -> None:
+    help_proc = _run_runtime_cli(["parity", "--help"])
+    assert help_proc.returncode == 0, help_proc.stderr
+    assert "default 2e-5" in help_proc.stdout
+
+    bundle = _make_bundle(tmp_path)
+    _shift_fixture_logits(bundle, 1.22e-5)
+
+    strict = _run_runtime_cli(["parity", str(bundle), "--allow-unsigned", "--eps", "1e-5"])
+    assert strict.returncode == 1, strict.stdout + strict.stderr
+    assert json.loads(strict.stdout)["eps"] == pytest.approx(1e-5)
+
+    default = _run_runtime_cli(["parity", str(bundle), "--allow-unsigned"])
+    assert default.returncode == 0, default.stdout + default.stderr
+    payload = json.loads(default.stdout)
+    assert payload["ok"] is True
+    assert payload["eps"] == pytest.approx(2e-5)

@@ -223,3 +223,83 @@ def test_export_no_verify_opt_out_and_no_legacy_export_onnx(
     with pytest.raises(SystemExit) as exc:
         hc_main(["export-onnx", "--help"])
     assert exc.value.code == 2
+
+
+def _write_ledger(path: Path, name: str, entry: dict) -> Path:
+    path.write_text(json.dumps({"schema": "hc-loops-ledger/1", "loops": {name: entry}}), encoding="utf-8")
+    return path
+
+
+def test_from_ledger_falls_back_to_best_artifact_path(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    v_dir = _make_artifact(tmp_path / "artifacts", classifier="best_clf", version="v0004")
+    ledger_path = _write_ledger(
+        tmp_path / "ledger.json",
+        "best_clf",
+        {
+            "status": "shadow_pending",
+            "best": {"artifact_path": str(v_dir), "champion": "v0004", "cycle": "cycle3b_cpu"},
+        },
+    )
+    resolved, _, _ = resolve_artifact_from_ledger(ledger_path, "best_clf")
+    assert resolved == v_dir
+
+    out_dir = tmp_path / "exported_best"
+    rc = hc_main(
+        ["export", "--from-ledger", str(ledger_path), "--classifier", "best_clf", "--output", str(out_dir), "--format", "linear", "--json"]
+    )
+    assert rc == 0, capsys.readouterr()
+    assert (out_dir / "manifest.json").is_file()
+
+
+def test_from_ledger_prefers_champion_artifact_over_best_artifact_path(tmp_path: Path) -> None:
+    champ_dir = _make_artifact(tmp_path / "champion", classifier="pref_clf", version="v0002")
+    best_dir = _make_artifact(tmp_path / "best", classifier="pref_clf", version="v0003")
+    ledger_path = _write_ledger(
+        tmp_path / "ledger.json",
+        "pref_clf",
+        {"champion_artifact": str(champ_dir), "best": {"artifact_path": str(best_dir)}},
+    )
+    resolved, _, _ = resolve_artifact_from_ledger(ledger_path, "pref_clf")
+    assert resolved == champ_dir
+
+
+@pytest.mark.parametrize("model_file", ["model.joblib", "model.onnx", "head.json"])
+def test_from_ledger_maps_champion_model_file_to_parent_version_dir(tmp_path: Path, model_file: str) -> None:
+    v_dir = _make_artifact(tmp_path / "artifacts", classifier="file_clf", version="v0003_gpu")
+    model_path = v_dir / model_file
+    if not model_path.exists():
+        model_path.write_bytes(b"model")
+    ledger_path = _write_ledger(
+        tmp_path / "ledger.json",
+        "file_clf",
+        {"champion_artifact": str(model_path)},
+    )
+    resolved, _, _ = resolve_artifact_from_ledger(ledger_path, "file_clf")
+    assert resolved == v_dir
+
+
+def test_from_ledger_maps_best_artifact_path_model_file_and_exports_via_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    v_dir = _make_artifact(tmp_path / "artifacts", classifier="best_file_clf", version="v0001")
+    ledger_path = _write_ledger(
+        tmp_path / "ledger.json",
+        "best_file_clf",
+        {"best": {"artifact_path": str(v_dir / "head.json")}},
+    )
+    resolved, _, _ = resolve_artifact_from_ledger(ledger_path, "best_file_clf")
+    assert resolved == v_dir
+
+    out_dir = tmp_path / "exported_best_file"
+    rc = hc_main(
+        ["export", "--from-ledger", str(ledger_path), "--classifier", "best_file_clf", "--output", str(out_dir), "--format", "linear", "--json"]
+    )
+    assert rc == 0, capsys.readouterr()
+    assert (out_dir / "head_linear.json").is_file()
+
+
+def test_from_ledger_missing_champion_file_still_reports_missing_directory(tmp_path: Path) -> None:
+    missing = tmp_path / "artifacts" / "gone_clf" / "v0001"
+    ledger_path = _write_ledger(tmp_path / "ledger.json", "gone_clf", {"champion_artifact": str(missing)})
+    with pytest.raises(ExportError, match="does not exist"):
+        resolve_artifact_from_ledger(ledger_path, "gone_clf")
