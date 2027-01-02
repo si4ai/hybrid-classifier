@@ -246,6 +246,7 @@ class ClassifierConfig:
     precheck: PrecheckConfig = field(default_factory=PrecheckConfig)
     gates: PromotionGatesConfig = field(default_factory=PromotionGatesConfig)
     hygiene: HygieneConfig = field(default_factory=HygieneConfig)
+    license: str | None = None
 
     @property
     def is_estimator(self) -> bool:
@@ -284,6 +285,10 @@ class ClassifierConfig:
                 classifier=self.name,
                 labels=self.labels,
                 task=self.task,
+            )
+        if self.license is not None and self.license not in ("Apache-2.0", "MIT"):
+            raise ValueError(
+                f"classifier {self.name!r} unsupported license {self.license!r}; must be 'Apache-2.0' or 'MIT'"
             )
         self._validate_gates_and_hygiene()
         return

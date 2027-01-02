@@ -133,7 +133,7 @@ def test_export_format_linear_with_json_is_not_a_conflict(tmp_path: Path) -> Non
     data = _write_jsonl(work / "rows.jsonl", _rows("labels"))
     assert _cli("train", "--config", "hc.toml", "--classifier", "setup_issue", "--input", str(data), cwd=work).returncode == 0
     proc = _cli(
-        "export", "--classifier", "setup_issue", "--artifact-dir", "artifacts",
+        "export", "--license", "Apache-2.0", "--classifier", "setup_issue", "--artifact-dir", "artifacts",
         "--output", "bundle", "--format", "linear", "--json", cwd=work,
     )
     assert proc.returncode == 0, proc.stderr
@@ -150,7 +150,7 @@ def test_export_stat_block_marks_parity_fixtures_synthetic(tmp_path: Path) -> No
     data = _write_jsonl(work / "rows.jsonl", _rows("labels"))
     assert _cli("train", "--config", "hc.toml", "--classifier", "setup_issue", "--input", str(data), cwd=work).returncode == 0
     out = work / "bundle"
-    export_standalone_bundle(work / "artifacts" / "setup_issue" / "v0001", out, target="cpu")
+    export_standalone_bundle(work / "artifacts" / "setup_issue" / "v0001", out, target="cpu", license_id="Apache-2.0")
     stat = json.loads((out / "manifest.json").read_text())["stat_block"]
     assert stat["eval_split"] == "parity_fixtures"
     assert stat["label_source"] == "synthetic"
@@ -170,7 +170,7 @@ def linear_bundle(tmp_path: Path) -> Path:
     data = _write_jsonl(tmp_path / "rows.jsonl", _rows("labels"))
     assert _cli("train", "--config", "hc.toml", "--classifier", "setup_issue", "--input", str(data), cwd=tmp_path).returncode == 0
     out = tmp_path / "bundle"
-    export_standalone_bundle(tmp_path / "artifacts" / "setup_issue" / "v0001", out, target="cpu")
+    export_standalone_bundle(tmp_path / "artifacts" / "setup_issue" / "v0001", out, target="cpu", license_id="Apache-2.0")
     return out
 
 
@@ -221,7 +221,7 @@ def test_bundle_verify_usage_error_lists_subcommand_options() -> None:
 def onnx_bundle(linear_bundle: Path, tmp_path: Path) -> Path:
     out = tmp_path / "onnx_bundle"
     export_standalone_bundle(
-        linear_bundle.parent / "artifacts" / "setup_issue" / "v0001", out, target="cpu", export_format="onnx"
+        linear_bundle.parent / "artifacts" / "setup_issue" / "v0001", out, target="cpu", license_id="Apache-2.0", export_format="onnx"
     )
     assert (out / "model.onnx").is_file()
     return out

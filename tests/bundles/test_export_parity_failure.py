@@ -51,6 +51,7 @@ def test_auto_verify_reports_parity_failures(tmp_path: Path, monkeypatch: pytest
             store.root / version,
             out,
             target="cpu",
+            license_id="Apache-2.0",
             export_format="linear",
             verify=True,
         )

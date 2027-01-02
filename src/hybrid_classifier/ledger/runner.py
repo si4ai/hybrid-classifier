@@ -412,6 +412,7 @@ def run_ledger_waves(
     auto_export: bool = False,
     export_dir: str | Path | None = None,
     export_format: str = "linear",
+    export_license: str | None = None,
     on_event: Command | None = None,
     min_free_ram_mb: float = 256.0,
     max_cpu_pct: float = 95.0,
@@ -503,10 +504,16 @@ def run_ledger_waves(
                 )
                 exp_root = Path(export_dir) if export_dir is not None else (lpath.parent / "bundles")
                 out_dir = exp_root / name
+                resolved_exp_license = (
+                    export_license
+                    or (str(entry["license"]).strip() if isinstance(entry.get("license"), str) and entry["license"].strip() else None)
+                    or (str(run_cfg["license"]).strip() if isinstance(run_cfg.get("license"), str) and run_cfg["license"].strip() else None)
+                )
                 exp_res = export_standalone_bundle(
                     version_dir,
                     out_dir,
                     target="cpu",
+                    license_id=resolved_exp_license,
                     export_format=export_format,
                     stat_block=ledger_stat_block,
                     cycle_id=ledger_cycle_id,

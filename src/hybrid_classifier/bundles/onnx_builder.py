@@ -191,7 +191,7 @@ def _model_proto(
 
 
 def build_head_onnx_bytes(head: Mapping[str, Any]) -> bytes:
-    """compile a linear_logistic or prototype head.json into an opset-13 model.onnx.
+    """compile a linear_logistic, prototype, or multiclass_softmax head.json into an opset-13 model.onnx.
 
     Input tensor:  "features" FLOAT [batch, dims]
     Output tensor: "logits"   FLOAT [batch, num_labels]
@@ -276,9 +276,46 @@ def build_head_onnx_bytes(head: Mapping[str, Any]) -> bytes:
             outputs=[out_vi],
         )
 
+    if kind == "multiclass_softmax":
+        weights = head.get("weights")
+        biases = head.get("biases")
+        if not isinstance(weights, Sequence) or len(weights) != num_labels:
+            raise BundleError(
+                f"multiclass_softmax weights must have {num_labels} rows, got {len(weights) if isinstance(weights, Sequence) else type(weights).__name__}"
+            )
+        if not isinstance(biases, Sequence) or len(biases) != num_labels:
+            raise BundleError(
+                f"multiclass_softmax biases must have {num_labels} entries, got {len(biases) if isinstance(biases, Sequence) else type(biases).__name__}"
+            )
+        for k, w_vec in enumerate(weights):
+            if not isinstance(w_vec, Sequence) or len(w_vec) != dims:
+                raise BundleError(
+                    f"weight vector for {labels[k]!r} has len {len(w_vec) if isinstance(w_vec, Sequence) else type(w_vec).__name__} != dims {dims}"
+                )
+        w_flat: list[float] = []
+        for i in range(dims):
+            for k in range(num_labels):
+                w_flat.append(float(weights[k][i]))
+        b_flat = [float(biases[k]) for k in range(num_labels)]
+        initializers = [
+            _tensor_proto_float("W", [dims, num_labels], w_flat),
+            _tensor_proto_float("B", [num_labels], b_flat),
+        ]
+        nodes = [
+            _node_proto("MatMul", ["features", "W"], ["mm_out"], name="multiclass_matmul"),
+            _node_proto("Add", ["mm_out", "B"], ["logits"], name="multiclass_bias"),
+        ]
+        return _model_proto(
+            graph_name="hc_multiclass_softmax",
+            nodes=nodes,
+            initializers=initializers,
+            inputs=[inp_vi],
+            outputs=[out_vi],
+        )
+
     raise BundleError(
         f"unsupported head type {kind!r} for automatic ONNX export; "
-        "supported heads: 'linear_logistic', 'prototype'"
+        "supported heads: 'linear_logistic', 'prototype', 'multiclass_softmax'"
     )
 
 

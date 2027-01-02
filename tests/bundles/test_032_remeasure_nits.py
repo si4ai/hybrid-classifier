@@ -42,7 +42,7 @@ def test_export_bundle_format_is_not_an_output_format():
 def test_export_cli_accepts_bundle_format_with_output_shorthand(tmp_path, capsys, extra, expect_json):
     artifact = _make_sample_artifact(tmp_path)
     out = tmp_path / "bundle"
-    rc = cli_main(["export", "--artifact", str(artifact), "--output", str(out), *extra])
+    rc = cli_main(["export", "--artifact", str(artifact), "--output", str(out), "--license", "Apache-2.0", *extra])
     captured = capsys.readouterr()
     assert rc == 0, captured.err
     assert (out / "manifest.json").is_file()

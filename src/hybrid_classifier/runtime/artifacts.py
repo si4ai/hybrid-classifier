@@ -195,11 +195,12 @@ def _deserialize_profiles(raw_profiles: Mapping[str, Any]) -> dict[str, Operatin
 class ArtifactStore:
     """manages artifacts/<classifier>/vNNNN directories and an atomic current symlink."""
 
-    def __init__(self, base_dir: str | Path, classifier: str) -> None:
+    def __init__(self, base_dir: str | Path, classifier: str, *, default_license: str | None = None) -> None:
         self.base_dir = Path(base_dir)
         self.classifier = classifier
         self.root = self.base_dir / classifier
         self.current_link = self.root / "current"
+        self.default_license = default_license
 
     def list_versions(self) -> list[str]:
         if not self.root.exists():
@@ -377,6 +378,8 @@ class ArtifactStore:
         }
         if default_profile is not None:
             manifest["operating_profile"] = default_profile
+        if self.default_license is not None:
+            manifest["license"] = self.default_license
         if manifest_extra:
             manifest.update(manifest_extra)
         manifest["manifest_sha256"] = compute_manifest_sha256(manifest)

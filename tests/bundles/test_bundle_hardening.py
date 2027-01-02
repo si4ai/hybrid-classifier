@@ -75,7 +75,7 @@ def trained(tmp_path_factory):
 @pytest.fixture()
 def bundle(trained, tmp_path):
     out = tmp_path / "bundle_unsigned"
-    export_standalone_bundle(trained, out, target="cpu", license_id="LicenseRef-creator")
+    export_standalone_bundle(trained, out, target="cpu", license_id="Apache-2.0")
     return out
 
 
@@ -96,7 +96,7 @@ def _signed(trained: Path, dest: Path, key_id: str = "creator-a", **kwargs) -> t
         trained,
         dest,
         target="cpu",
-        license_id="LicenseRef-creator",
+        license_id="Apache-2.0",
         signing_key=str(key_path),
         key_id=key_id,
         **kwargs,
@@ -199,7 +199,7 @@ def test_bad_keyring_lifecycle_fields_rejected(lifecycle):
 
 
 def _schema_bundle(trained: Path, dest: Path) -> Path:
-    export_standalone_bundle(trained, dest, target="cpu", license_id="LicenseRef-creator", feature_schema=SCHEMA)
+    export_standalone_bundle(trained, dest, target="cpu", license_id="Apache-2.0", feature_schema=SCHEMA)
     return dest
 
 
@@ -217,7 +217,7 @@ def test_feature_schema_and_text_preprocess_roundtrip(trained, tmp_path):
         trained,
         out,
         target="cpu",
-        license_id="LicenseRef-creator",
+        license_id="Apache-2.0",
         feature_schema=[FeatureSpec("alpha"), {"name": "beta", "dtype": "int", "nullable": True}],
         text_preprocess=preprocess,
         min_runner_version="0.0.1",
@@ -263,7 +263,7 @@ def test_verify_rejects_invalid_feature_schema_on_load(bundle):
 
 def test_named_features_extracted_in_schema_order(trained, tmp_path):
     plain = tmp_path / "plain"
-    export_standalone_bundle(trained, plain, target="cpu", license_id="LicenseRef-creator")
+    export_standalone_bundle(trained, plain, target="cpu", license_id="Apache-2.0")
     rows = _rows(plain)
     dims = len(rows[0]["features"])
     schema = [{"name": f"f{i}", "dtype": "float"} for i in range(dims)]
@@ -282,13 +282,13 @@ def test_named_features_extracted_in_schema_order(trained, tmp_path):
 
 
 def _schema_bundle_custom(trained: Path, dest: Path, schema) -> Path:
-    export_standalone_bundle(trained, dest, target="cpu", license_id="LicenseRef-creator", feature_schema=schema)
+    export_standalone_bundle(trained, dest, target="cpu", license_id="Apache-2.0", feature_schema=schema)
     return dest
 
 
 def test_feature_schema_mismatch_fails_closed(trained, tmp_path):
     plain = tmp_path / "plain"
-    export_standalone_bundle(trained, plain, target="cpu", license_id="LicenseRef-creator")
+    export_standalone_bundle(trained, plain, target="cpu", license_id="Apache-2.0")
     dims = len(_rows(plain)[0]["features"])
     schema = [{"name": f"f{i}", "dtype": "float"} for i in range(dims)]
     out = _schema_bundle_custom(trained, tmp_path / "schema", schema)
@@ -312,7 +312,7 @@ def test_daemon_feature_schema_mismatch_returns_400(trained, tmp_path):
     import urllib.request
 
     plain = tmp_path / "plain"
-    export_standalone_bundle(trained, plain, target="cpu", license_id="LicenseRef-creator")
+    export_standalone_bundle(trained, plain, target="cpu", license_id="Apache-2.0")
     dims = len(_rows(plain)[0]["features"])
     schema = [{"name": f"f{i}", "dtype": "float"} for i in range(dims)]
     out = _schema_bundle_custom(trained, tmp_path / "schema", schema)
@@ -340,14 +340,14 @@ def test_daemon_feature_schema_mismatch_returns_400(trained, tmp_path):
 
 def test_min_runner_version_pass_fail_and_malformed(trained, tmp_path):
     ok_dir = tmp_path / "ok"
-    export_standalone_bundle(trained, ok_dir, target="cpu", min_runner_version="0.0.1")
+    export_standalone_bundle(trained, ok_dir, target="cpu", license_id="Apache-2.0", min_runner_version="0.0.1")
     result = verify_bundle(
         ok_dir, TrustKeyring([]), policy=UNSIGNED, allowed_artifact_types=("linear_classifier",), runner_version="0.3.0"
     )
     assert result.ok, result.errors
 
     new_dir = tmp_path / "needs_newer"
-    export_standalone_bundle(trained, new_dir, target="cpu", min_runner_version="9.0.0")
+    export_standalone_bundle(trained, new_dir, target="cpu", license_id="Apache-2.0", min_runner_version="9.0.0")
     result = verify_bundle(
         new_dir, TrustKeyring([]), policy=UNSIGNED, allowed_artifact_types=("linear_classifier",), runner_version="0.3.0"
     )
@@ -364,7 +364,7 @@ def test_min_runner_version_pass_fail_and_malformed(trained, tmp_path):
     assert proc.returncode == 3, proc.stderr
 
     bad_dir = tmp_path / "bad_version"
-    export_standalone_bundle(trained, bad_dir, target="cpu")
+    export_standalone_bundle(trained, bad_dir, target="cpu", license_id="Apache-2.0")
     _resign_with_manifest_edit(bad_dir, lambda raw: raw.__setitem__("min_runner_version", "latest"))
     result = verify_bundle(bad_dir, TrustKeyring([]), policy=UNSIGNED, allowed_artifact_types=("linear_classifier",))
     assert not result.ok and result.stage == "runner_version"

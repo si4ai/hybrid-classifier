@@ -47,7 +47,7 @@ SignatureVerifier = SignatureProvider
 
 
 class Ed25519Provider:
-    """Ed25519 via the optional cryptography package; keys are raw 32-byte values."""
+    """Ed25519 via the cryptography package; keys are raw 32-byte values."""
 
     algorithm = "ed25519"
 
@@ -61,8 +61,8 @@ class Ed25519Provider:
             )
         except ImportError as exc:
             raise SignatureDependencyError(
-                "ed25519 signing and verification need the optional 'cryptography' package; "
-                "install it with: pip install 'hybrid-classifier[signing]' (or pip install cryptography)"
+                "ed25519 signing and verification need the 'cryptography' package; "
+                "install it with: pip install cryptography (included by default in hybrid-classifier, or pip install 'hc-runtime[signing]')"
             ) from exc
         return Ed25519PrivateKey, Ed25519PublicKey, InvalidSignature
 

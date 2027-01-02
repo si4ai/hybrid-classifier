@@ -141,6 +141,7 @@ def test_p0_1_and_p0_2_ledger_run_maps_flags_and_train_json_emits_wave_fields(tm
         auto_export=True,
         export_dir=exp_dir,
         export_format="linear",
+        export_license="Apache-2.0",
     )
     assert rc == 0, json.dumps(result, indent=2)
     assert len(result["waves_run"]) == 1
@@ -367,6 +368,7 @@ def test_p1_7_and_p1_11_status_and_export_resolve_best_paths_and_truthful_holdou
         resolved_dir,
         out_bundle,
         target="cpu",
+        license_id="Apache-2.0",
         export_format="linear",
         stat_block=stat_overrides,
         cycle_id=cycle_id,
@@ -482,7 +484,7 @@ def test_p1_10_and_12_hc_runtime_version_and_parity_json_flags(tmp_path: Path) -
     ver = cat.train("demo_clf", items, gold)
 
     bundle_dir = tmp_path / "rt_bundle"
-    export_standalone_bundle(art_dir / "demo_clf" / ver, bundle_dir, target="cpu", export_format="linear", verify=True)
+    export_standalone_bundle(art_dir / "demo_clf" / ver, bundle_dir, target="cpu", license_id="Apache-2.0", export_format="linear", verify=True)
 
     proc_parity_json = subprocess.run(
         [sys.executable, "-m", "hc_runtime.cli", "parity", str(bundle_dir), "--allow-unsigned", "--json"],
@@ -825,7 +827,7 @@ def test_redogfood_2_from_ledger_extracts_n_samples_routing_rates_and_multitrack
 
     dir_a, sb_a, cid_a = resolve_artifact_from_ledger(ledger_p, "track_conf_clf")
     exp_a = export_standalone_bundle(
-        dir_a, tmp_path / "bundle_a", target="cpu", export_format="linear", stat_block=sb_a, cycle_id=cid_a, verify=True
+        dir_a, tmp_path / "bundle_a", target="cpu", license_id="Apache-2.0", export_format="linear", stat_block=sb_a, cycle_id=cid_a, verify=True
     )
     assert exp_a.verification["truthful_holdout"] is True
     man_a = json.loads((tmp_path / "bundle_a" / "manifest.json").read_text(encoding="utf-8"))
@@ -837,7 +839,7 @@ def test_redogfood_2_from_ledger_extracts_n_samples_routing_rates_and_multitrack
 
     dir_b, sb_b, cid_b = resolve_artifact_from_ledger(ledger_p, "multitrack_clf")
     exp_b = export_standalone_bundle(
-        dir_b, tmp_path / "bundle_b", target="cpu", export_format="linear", stat_block=sb_b, cycle_id=cid_b, verify=True
+        dir_b, tmp_path / "bundle_b", target="cpu", license_id="Apache-2.0", export_format="linear", stat_block=sb_b, cycle_id=cid_b, verify=True
     )
     assert exp_b.verification["truthful_holdout"] is True
     man_b = json.loads((tmp_path / "bundle_b" / "manifest.json").read_text(encoding="utf-8"))
@@ -891,6 +893,7 @@ def test_redogfood_3_ledger_run_auto_export_writes_truthful_holdout_stats(
         classifier="auto_exp_clf",
         auto_export=True,
         export_dir=exp_root,
+        export_license="Apache-2.0",
         wave_executor=_fake_exec,
     )
     assert rc == 0
