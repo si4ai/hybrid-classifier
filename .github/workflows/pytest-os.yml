@@ -58,7 +58,7 @@ jobs:
       actions: read
       checks: read
       pull-requests: read
-    uses: si4ai/.github/.github/workflows/pytest_os.yml@273486fb337df9ab6973f674f700e2bf89e7ef99
+    uses: si4ai/.github/.github/workflows/pytest_os.yml@556b96ddce5af859aaa845233f15ca4c65db5f35
     with:
       python_versions: ${{ inputs.python_versions || '["3.10", "3.13"]' }}
       install_cmd: "pip install -e \".[dev]\" && python -c \"import pathlib,sys,sysconfig; sys.version_info<(3,11) and pathlib.Path(sysconfig.get_path('purelib'),'tomllib.py').write_text('from tomli import loads, load, TOMLDecodeError'+chr(10))\""

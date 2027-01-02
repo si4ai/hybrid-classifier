@@ -44,7 +44,7 @@ jobs:
       pull-requests: read
       statuses: read
       security-events: write
-    uses: si4ai/.github/.github/workflows/ci-core.yml@273486fb337df9ab6973f674f700e2bf89e7ef99
+    uses: si4ai/.github/.github/workflows/ci-core.yml@556b96ddce5af859aaa845233f15ca4c65db5f35
     with:
       dist_name: hybrid-classifier
       cli: hc
@@ -116,7 +116,7 @@ jobs:
             tests/loop/test_loop_3layer_concurrency.py
       - id: reuse_key
         if: success()
-        uses: si4ai/.github/.github/actions/reuse-key@273486fb337df9ab6973f674f700e2bf89e7ef99
+        uses: si4ai/.github/.github/actions/reuse-key@556b96ddce5af859aaa845233f15ca4c65db5f35
         with:
           job: protocol_conformance
           input-hash: "true"
@@ -142,7 +142,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: si4ai/.github
-          ref: 273486fb337df9ab6973f674f700e2bf89e7ef99
+          ref: 556b96ddce5af859aaa845233f15ca4c65db5f35
           path: .si4ai-github
           persist-credentials: false
       - name: judge caller gate
