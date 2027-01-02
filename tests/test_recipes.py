@@ -401,3 +401,146 @@ def test_default_recipe_uses_numeric_metadata_when_text_is_empty(tmp_path: Path)
     assert result.bundle_dir is not None
     manifest = json.loads((result.bundle_dir / "manifest.json").read_text(encoding="utf-8"))
     assert [f["name"] for f in manifest["feature_schema"]] == ["sig_findings"]
+
+
+def _pem_bytes(raw: bytes) -> bytes:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    return Ed25519PrivateKey.from_private_bytes(raw).private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+
+
+@pytest.mark.parametrize("fmt", ["pem", "base64", "raw"])
+def test_recipe_run_sign_key_accepts_pem_base64_and_raw(tmp_path: Path, fmt: str, capsys: pytest.CaptureFixture[str]) -> None:
+    import base64
+
+    from hybrid_classifier.bundles.export import _load_signing_key
+    from hybrid_classifier.bundles.signing import Ed25519Provider, SignaturePolicy, TrustAnchor, TrustKeyring, load_ed25519_private_key
+    from hybrid_classifier.bundles.verify import verify_bundle
+
+    priv, pub = Ed25519Provider.generate_keypair()
+    data = {"pem": _pem_bytes(priv), "base64": base64.b64encode(priv) + b"\n", "raw": priv}[fmt]
+    key_path = tmp_path / f"key_{fmt}"
+    key_path.write_bytes(data)
+    assert load_ed25519_private_key(data) == priv
+    assert _load_signing_key(key_path) == priv
+
+    keyring_path = tmp_path / "keyring.json"
+    keyring_path.write_text(
+        json.dumps({"keys": [{"key_id": "recipe-key", "alg": "ed25519", "pubkey_b64": base64.b64encode(pub).decode("ascii")}]}),
+        encoding="utf-8",
+    )
+    train_path = _make_train_jsonl(tmp_path / "train.jsonl")
+    out = tmp_path / "out"
+    rc = hc_main([
+        "recipe", "run", "cpu-fast", "--train", str(train_path), "--out", str(out),
+        "--sign-key", str(key_path), "--key-id", "recipe-key", "--keyring", str(keyring_path), "--json",
+    ])
+    assert rc == 0, capsys.readouterr().out
+    ran = json.loads(capsys.readouterr().out)
+    assert ran["signed"] is True
+    ver = verify_bundle(
+        out / "bundle",
+        TrustKeyring([TrustAnchor.from_public_key("recipe-key", "ed25519", pub)]),
+        policy=SignaturePolicy(allow_unsigned=False),
+    )
+    assert ver.ok, ver.errors
+    assert ver.verified_key_ids == ("recipe-key",) or list(ver.verified_key_ids) == ["recipe-key"]
+
+
+def test_recipe_run_rejects_bad_sign_key(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    key_path = tmp_path / "bad.key"
+    key_path.write_bytes(b"not a key")
+    train_path = _make_train_jsonl(tmp_path / "train.jsonl")
+    rc = hc_main([
+        "recipe", "run", "cpu-fast", "--train", str(train_path), "--out", str(tmp_path / "out"),
+        "--sign-key", str(key_path), "--key-id", "recipe-key", "--json",
+    ])
+    assert rc == 2
+    assert "invalid signing key" in capsys.readouterr().out
+
+
+def test_recipe_run_saves_featurizer_and_recipe_score_matches_refit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import numpy as np
+    import onnxruntime as ort
+
+    from hybrid_classifier.recipes.engine import score_recipe_run
+    from hybrid_classifier.recipes.featurizer import RecipeFeaturizer
+    from hybrid_classifier.recipes.loader import load_recipe
+
+    train_path = _make_train_jsonl(tmp_path / "train.jsonl")
+    eval_path = _make_train_jsonl(tmp_path / "eval.jsonl", n_groups=2, per_group=6)
+    out = tmp_path / "run"
+    assert hc_main(["recipe", "run", "cpu-fast", "--train", str(train_path), "--out", str(out), "--json"]) == 0
+    capsys.readouterr()
+    fz_path = out / "featurizer.json"
+    assert fz_path.is_file()
+    saved = json.loads(fz_path.read_text(encoding="utf-8"))
+    assert saved["schema_version"] == "hc.recipe_featurizer.v1"
+    assert "pickle" not in fz_path.read_text(encoding="utf-8")
+
+    probs_path = tmp_path / "eval_probs.jsonl"
+    assert hc_main([
+        "recipe", "score", "--run-dir", str(out), "--input", str(eval_path), "--out", str(probs_path), "--json",
+    ]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    scored = [json.loads(line) for line in probs_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    eval_rows = [json.loads(line) for line in eval_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert summary["rows"] == len(eval_rows) == len(scored)
+
+    # reference: refit the featurizer on train exactly as the glue script did, then run the bundle ONNX
+    train_rows = [json.loads(line) for line in train_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    spec = load_recipe("cpu-fast")
+    ref_fz = RecipeFeaturizer.fit(train_rows, features_cfg=spec.features, views=spec.views)
+    loaded = RecipeFeaturizer.load_json(fz_path)
+    assert loaded.transform(eval_rows) == ref_fz.transform(eval_rows)
+    x = np.asarray(ref_fz.transform(eval_rows), dtype=np.float32)
+    sess = ort.InferenceSession(str(out / "bundle" / "model.onnx"), providers=["CPUExecutionProvider"])
+    logits = np.asarray(sess.run(None, {sess.get_inputs()[0].name: x})[0]).reshape(len(eval_rows), -1)[:, 0]
+    ref_probs = 1.0 / (1.0 + np.exp(-logits))
+    for rec, ref, row in zip(scored, ref_probs, eval_rows):
+        assert rec["id"] == row["id"]
+        assert abs(rec["prob"] - float(ref)) < 1e-5
+
+    # .json output is accepted by hc gate verify candidate probs ({"probs": [...]})
+    json_out = tmp_path / "eval_probs.json"
+    api = score_recipe_run(out, eval_path, json_out)
+    payload = json.loads(json_out.read_text(encoding="utf-8"))
+    assert len(payload["probs"]) == len(eval_rows)
+    assert api["rows"] == len(eval_rows)
+
+
+def test_recipe_run_score_flags_only_when_passed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    train_path = _make_train_jsonl(tmp_path / "train.jsonl")
+    eval_path = _make_train_jsonl(tmp_path / "eval.jsonl", n_groups=2, per_group=4)
+    out = tmp_path / "run"
+    assert hc_main(["recipe", "run", "cpu-fast", "--train", str(train_path), "--out", str(out), "--json"]) == 0
+    ran = json.loads(capsys.readouterr().out)
+    assert "score_out" not in ran
+    score_out = tmp_path / "scored.jsonl"
+    assert hc_main([
+        "recipe", "run", "cpu-fast", "--train", str(train_path), "--out", str(tmp_path / "run2"),
+        "--score-input", str(eval_path), "--json",
+    ]) == 2
+    capsys.readouterr()
+    assert hc_main([
+        "recipe", "run", "cpu-fast", "--train", str(train_path), "--out", str(tmp_path / "run3"),
+        "--score-input", str(eval_path), "--score-out", str(score_out), "--json",
+    ]) == 0
+    ran = json.loads(capsys.readouterr().out)
+    assert ran["scored_rows"] > 0
+    assert score_out.is_file()
+
+
+def test_recipe_score_missing_featurizer_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    eval_path = _make_train_jsonl(tmp_path / "eval.jsonl", n_groups=2, per_group=4)
+    rc = hc_main([
+        "recipe", "score", "--run-dir", str(tmp_path / "missing"), "--input", str(eval_path),
+        "--out", str(tmp_path / "p.jsonl"), "--json",
+    ])
+    assert rc == 2
+    assert "featurizer.json" in capsys.readouterr().out

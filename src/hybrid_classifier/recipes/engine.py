@@ -338,6 +338,20 @@ def _export_linear_onnx_bundle(
     return output_dir, sha256_file(output_dir / MANIFEST_FILENAME)
 
 
+FEATURIZER_FILE = "featurizer.json"
+
+
+def _normalize_signing_key(data: bytes) -> bytes:
+    """accept raw 32-byte, base64, or PEM Ed25519 private keys (same loader as hc export)."""
+
+    from hybrid_classifier.bundles.signing import SignatureError, load_ed25519_private_key
+
+    try:
+        return load_ed25519_private_key(bytes(data))
+    except SignatureError as exc:
+        raise ValueError(f"invalid signing key: {exc}") from exc
+
+
 def run_recipe(
     recipe: str | Path | None = None,
     *,
@@ -373,6 +387,8 @@ def run_recipe(
     lic = license_spdx or str(spec.export.get("license", "Apache-2.0"))
     op_profile = str(spec.export.get("operating_profile", "balanced"))
     kind = str(spec.train["kind"])
+    if signing_key_pem is not None:
+        signing_key_pem = _normalize_signing_key(signing_key_pem)
     seed = int(spec.train.get("seed", gate_spec.seed))
 
     # Tier 3: blend-onnx ensemble export
@@ -414,6 +430,7 @@ def run_recipe(
             signing_key_bytes=signing_key_pem,
             key_id=key_id,
             keyring=keyring,
+            parity_samples=int(spec.export.get("parity_samples", 16)),
         )
         return RecipeRunResult(
             recipe_name=spec.name,
@@ -597,6 +614,8 @@ def run_recipe(
 
     # Fit full-train student & export verified ONNX bundle
     full_fz = RecipeFeaturizer.fit(train_rows, features_cfg=spec.features, views=spec.views)
+    featurizer_path = out / FEATURIZER_FILE
+    full_fz.save_json(featurizer_path)
     x_all = full_fz.transform(train_rows)
     full_model = fit_linear_student(
         str(best_meta["model"]),
@@ -642,3 +661,76 @@ def run_recipe(
         signed=signing_key_pem is not None,
         label_mapping=label_mapping,
     )
+
+
+def score_recipe_run(
+    run_dir: str | Path,
+    input_path: str | Path,
+    out_path: str | Path | None = None,
+    *,
+    bundle_dir: str | Path | None = None,
+    operating_profile: str = "balanced",
+    keyring: TrustKeyring | Mapping[str, Any] | None = None,
+    allow_unsigned: bool = True,
+) -> dict[str, Any]:
+    """score JSONL rows with a finished recipe run: saved featurizer.json + exported bundle.
+
+    Writes one JSON object per input row ({"index", "prob", "logit", "decision", optional "id"})
+    as JSONL, or {"probs": [...]} when out_path ends in .json. Reads only the rows in input_path.
+    """
+
+    run = Path(run_dir)
+    fz_path = run / FEATURIZER_FILE
+    if not fz_path.is_file():
+        raise ValueError(f"run directory has no {FEATURIZER_FILE}: {run}")
+    bundle = Path(bundle_dir) if bundle_dir is not None else run / "bundle"
+    if not bundle.is_dir():
+        raise ValueError(f"run directory has no exported bundle: {bundle}")
+    featurizer = RecipeFeaturizer.load_json(fz_path)
+    rows = _load_jsonl(input_path)
+    vectors = featurizer.transform(rows)
+    scorer = BundleScorer.open(
+        bundle,
+        keyring if keyring is not None else TrustKeyring([]),
+        policy=SignaturePolicy(allow_unsigned=bool(allow_unsigned) and keyring is None),
+        consumer_policy=ConsumerPolicy(require_provider="cpu", allowed_runtimes=("onnxruntime-cpu",)),
+    )
+    decisions = scorer.score_batch(vectors, operating_profile=operating_profile) if vectors else []
+    records: list[dict[str, Any]] = []
+    probs: list[float] = []
+    for idx, (row, dec) in enumerate(zip(rows, decisions)):
+        labels = list(dec.calibrated_scores.keys())
+        if not labels:
+            raise ValueError("bundle returned no calibrated scores")
+        label = labels[0]
+        prob = float(dec.calibrated_scores[label])
+        probs.append(prob)
+        rec: dict[str, Any] = {"index": idx}
+        if "id" in row:
+            rec["id"] = row["id"]
+        rec["prob"] = round(prob, 8)
+        rec["logit"] = round(float(dec.logits[label]), 8)
+        rec["decision"] = dec.decision
+        records.append(rec)
+    written: str | None = None
+    if out_path is not None:
+        dest = Path(out_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.suffix.lower() == ".json":
+            payload: dict[str, Any] = {"probs": [round(p, 8) for p in probs]}
+            ids = [r["id"] for r in records if "id" in r]
+            if len(ids) == len(records):
+                payload["ids"] = ids
+            dest.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+        else:
+            dest.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in records), encoding="utf-8")
+        written = str(dest)
+    return {
+        "run_dir": str(run),
+        "bundle_dir": str(bundle),
+        "featurizer": str(fz_path),
+        "input": str(input_path),
+        "rows": len(records),
+        "out": written,
+        "records": records,
+    }

@@ -288,7 +288,7 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
                     bundle_path,
                     keyring,
                     policy=policy,
-                    allowed_artifact_types=("onnx_classifier", "linear_classifier"),
+                    allowed_artifact_types=("onnx_classifier", "linear_classifier", "blend_onnx"),
                 )
                 _emit(result.to_dict(), args)
                 return 0 if result.ok else 1
@@ -435,7 +435,7 @@ def register_bundle_subcommands(sub: Any) -> None:
     p_exp.add_argument("--target", choices=["cpu", "gpu", "both"], default="cpu", help="cpu (default), gpu, or both (dual bundle when parity matches, else -cpu/-gpu siblings).")
     p_exp.add_argument("--license", dest="license", choices=["Apache-2.0", "MIT"], default=None, help="SPDX license identifier for the exported artifact (Apache-2.0 or MIT); overrides pack metadata license.")
     p_exp.add_argument("--terms-ref", default=None, help="optional URL or path to the creator license terms.")
-    p_exp.add_argument("--signing-key", default=None, help="ed25519 private key file: 32 raw bytes or base64.")
+    p_exp.add_argument("--signing-key", default=None, help="ed25519 private key file: 32 raw bytes, base64, or unencrypted PEM.")
     p_exp.add_argument("--key-id", default=None, help="key id recorded in the signature; must match the pinned trust anchor.")
     p_exp.add_argument("--keyring", "--pubkey-file", dest="keyring", default=None, help="optional pinned trust keyring JSON used to verify the signed bundle during export.")
     p_exp.add_argument("--no-verify", action="store_true", help="skip automatic post-export verify, empty-input guard, and parity replay (not recommended).")

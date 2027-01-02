@@ -129,10 +129,15 @@ pip install "hybrid-classifier[gpu]"
 hc recipe run gpu-stack --train splits/train.jsonl --out out_gpu/ --json
 
 # gate (OOF-only calibrate + one-shot locked-test verify)
+# Score eval/test rows with the saved featurizer.json + bundle (no glue script; reads --input only)
+hc recipe score --run-dir out/ --input splits/eval.jsonl --out out/eval_probs.jsonl --json
+
 hc gate calibrate --oof out/oof_probs.json --gate-spec gate_spec.json --out out/ --json
 hc gate verify --selection out/selection.json --test splits/test.jsonl --train splits/train.jsonl \
   --candidate-probs out/test_probs.json --gate-spec gate_spec.json --sentinel out/test_once.started \
   --bundle out/bundle --allow-unsigned --out out/verdict.json --json
 ```
+
+`hc recipe run` saves the fitted featurizer as `<out>/featurizer.json` (JSON, no pickle) for CPU recipes. `--sign-key` accepts the same Ed25519 private key formats as `hc export --signing-key`: unencrypted PEM, base64 of 32 bytes, or 32 raw bytes. `blend_onnx` bundles always include `parity_fixtures.jsonl`, and `hc bundle verify` and `hc-runtime verify` accept `artifact_type = "blend_onnx"` by default.
 
 Multi-member ONNX ensembles use `artifact_type = "blend_onnx"` (`[blend]` + `[[members]]`, `combine = "logit_weighted_sum" | "softmax_avg"`); `hc-runtime` verifies every member's SHA-256 and runs all members directly through ONNX Runtime with no pickle or Python plugins. See [`docs/migration-recipes-gate.md`](docs/migration-recipes-gate.md) for 0.x alpha migration notes.

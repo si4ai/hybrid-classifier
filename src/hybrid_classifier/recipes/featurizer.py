@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+import json
 import math
 import re
+from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from hybrid_classifier.bundles.manifest import FeatureSpec
 from hybrid_classifier.gate.metrics import prob_to_logit, sigmoid
+
+FEATURIZER_SCHEMA_VERSION = "hc.recipe_featurizer.v1"
 
 _WORD_RE = re.compile(r"\b\w+\b", re.UNICODE)
 
@@ -178,6 +182,65 @@ class RecipeFeaturizer:
             sig_mean=sig_mean,
             sig_std=sig_std,
         )
+
+
+    def to_dict(self) -> dict[str, Any]:
+        """JSON-serializable fitted state (no pickle)."""
+
+        return {
+            "schema_version": FEATURIZER_SCHEMA_VERSION,
+            "views": [dict(v) for v in self.views],
+            "word_range": [int(self.word_range[0]), int(self.word_range[1])],
+            "word_max_features": int(self.word_max_features),
+            "word_min_df": int(self.word_min_df),
+            "char_range": [int(self.char_range[0]), int(self.char_range[1])],
+            "char_max_features": int(self.char_max_features),
+            "char_min_df": int(self.char_min_df),
+            "sublinear_tf": bool(self.sublinear_tf),
+            "signal_specs": [[name, stype] for name, stype in self.signal_specs],
+            "signal_weight": float(self.signal_weight),
+            "vocab": list(self.vocab),
+            "idf": [float(v) for v in self.idf],
+            "sig_mean": [float(v) for v in self.sig_mean],
+            "sig_std": [float(v) for v in self.sig_std],
+        }
+
+    def save_json(self, path: str | Path) -> Path:
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(self.to_dict(), sort_keys=True) + "\n", encoding="utf-8")
+        return dest
+
+    @classmethod
+    def from_dict(cls, payload: Mapping[str, Any]) -> "RecipeFeaturizer":
+        if not isinstance(payload, Mapping):
+            raise ValueError("featurizer JSON must be an object")
+        version = payload.get("schema_version")
+        if version != FEATURIZER_SCHEMA_VERSION:
+            raise ValueError(f"unsupported featurizer schema_version {version!r}")
+        try:
+            return cls(
+                views=tuple(dict(v) for v in payload["views"]),
+                word_range=(int(payload["word_range"][0]), int(payload["word_range"][1])),
+                word_max_features=int(payload["word_max_features"]),
+                word_min_df=int(payload["word_min_df"]),
+                char_range=(int(payload["char_range"][0]), int(payload["char_range"][1])),
+                char_max_features=int(payload["char_max_features"]),
+                char_min_df=int(payload["char_min_df"]),
+                sublinear_tf=bool(payload["sublinear_tf"]),
+                signal_specs=tuple((str(n), str(s)) for n, s in payload["signal_specs"]),
+                signal_weight=float(payload["signal_weight"]),
+                vocab=[str(v) for v in payload["vocab"]],
+                idf=[float(v) for v in payload["idf"]],
+                sig_mean=[float(v) for v in payload["sig_mean"]],
+                sig_std=[float(v) for v in payload["sig_std"]],
+            )
+        except (KeyError, TypeError, IndexError, ValueError) as exc:
+            raise ValueError(f"invalid featurizer JSON: {exc}") from exc
+
+    @classmethod
+    def load_json(cls, path: str | Path) -> "RecipeFeaturizer":
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
     def transform_row(self, row: Mapping[str, Any]) -> list[float]:
         idx_map = {t: i for i, t in enumerate(self.vocab)}
