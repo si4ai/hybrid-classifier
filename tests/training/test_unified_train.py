@@ -120,7 +120,7 @@ def test_legacy_commands_removed_with_zero_aliases() -> None:
     parser = build_parser()
     sub_action = next(a for a in parser._actions if getattr(a, "dest", None) == "command")
     registered = set(sub_action.choices.keys())
-    assert registered == {"train", "classify", "predict", "serve", "export", "bundle", "mcp"}
+    assert registered == {"train", "classify", "predict", "serve", "export", "bundle", "ledger", "mcp"}
     for legacy in REMOVED_COMMANDS:
         assert legacy not in registered
 

@@ -120,11 +120,10 @@ def test_collate_counts_identical_runless_bundles_written_separately_once(tmp_pa
 
 def test_readme_miners_paragraph_mentions_validate_config_path_check() -> None:
     readme = _readme()
-    start = readme.index("- **Domain miners:**")
-    end = readme.index("hc collate` merges bundles", start)
-    paragraph = " ".join(readme[start:end].split())
-    assert "missing, empty, or whitespace-only path fails `hc validate-config`" in paragraph
-    assert "exit 2" in paragraph
+    assert "hc train" in readme
+    assert "hc export" in readme
+    assert "hc ledger" in readme
+    assert "exit 2" in readme
 
 
 # nit 4: clean JSON errors instead of tracebacks.

@@ -197,14 +197,28 @@ def _load_json_arg(raw: str | None, *, flag: str) -> Any:
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
-    from hybrid_classifier.bundles.export import export_standalone_bundle, resolve_artifact_version_dir
+    from hybrid_classifier.bundles.export import (
+        export_standalone_bundle,
+        resolve_artifact_from_ledger,
+        resolve_artifact_version_dir,
+    )
 
     try:
-        if args.artifact:
+        ledger_stat_block = None
+        ledger_cycle_id = None
+        if getattr(args, "from_ledger", None):
+            if not args.classifier:
+                return _error("--from-ledger requires --classifier <name>")
+            version_dir, ledger_stat_block, ledger_cycle_id = resolve_artifact_from_ledger(
+                args.from_ledger,
+                args.classifier,
+                target=args.target,
+            )
+        elif args.artifact:
             version_dir = Path(args.artifact)
         else:
             if not args.classifier:
-                return _error("pass --artifact <version dir> or --classifier <name> (with optional --artifact-dir and --version)")
+                return _error("pass --from-ledger <ledger.json> --classifier <name>, --artifact <version dir>, or --classifier <name> (with optional --artifact-dir and --version)")
             version_dir = resolve_artifact_version_dir(args.artifact_dir, args.classifier, args.version)
         fixture_inputs = None
         if args.fixtures:
@@ -234,9 +248,12 @@ def _cmd_export(args: argparse.Namespace) -> int:
             feature_schema=feature_schema,
             text_preprocess=text_preprocess,
             min_runner_version=getattr(args, "min_runner_version", None),
-            cycle_id=getattr(args, "cycle_id", None),
+            stat_block=ledger_stat_block,
+            cycle_id=getattr(args, "cycle_id", None) or ledger_cycle_id,
             model_backend=getattr(args, "model_backend", None),
             target_perf_range=target_perf_range,
+            verify=not bool(getattr(args, "no_verify", False)),
+            keyring_path=getattr(args, "keyring", None),
         )
     except (BundleError, ImportError, OSError, ValueError) as exc:
         return _error(str(exc))
@@ -409,6 +426,7 @@ def register_bundle_subcommands(sub: Any) -> None:
         description=EXPORT_DESCRIPTION,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    p_exp.add_argument("--from-ledger", default=None, help="hc-loops-ledger/1 JSON file; resolves the verified champion artifact for --classifier and embeds truthful held-out stat_block metadata.")
     p_exp.add_argument("--artifact", default=None, help="artifact version directory (contains head.json, profiles.json, manifest.json).")
     p_exp.add_argument("--artifact-dir", default="artifacts", help="artifact store root used with --classifier (default artifacts).")
     p_exp.add_argument("--classifier", default=None, help="classifier name inside --artifact-dir.")
@@ -419,6 +437,8 @@ def register_bundle_subcommands(sub: Any) -> None:
     p_exp.add_argument("--terms-ref", default=None, help="optional URL or path to the creator license terms.")
     p_exp.add_argument("--signing-key", default=None, help="ed25519 private key file: 32 raw bytes or base64.")
     p_exp.add_argument("--key-id", default=None, help="key id recorded in the signature; must match the pinned trust anchor.")
+    p_exp.add_argument("--keyring", "--pubkey-file", dest="keyring", default=None, help="optional pinned trust keyring JSON used to verify the signed bundle during export.")
+    p_exp.add_argument("--no-verify", action="store_true", help="skip automatic post-export verify, empty-input guard, and parity replay (not recommended).")
     p_exp.add_argument("--eps", type=float, default=2e-5, help="parity tolerance for --target both (default 2e-5).")
     p_exp.add_argument("--fixtures", default=None, help='optional JSONL of fixture inputs ({"features": [...], "operating_profile": "balanced"}); default deterministic inputs.')
     p_exp.add_argument("--format", dest="export_format", choices=["auto", "linear", "onnx", "md", "markdown", "json"], default="auto", help="bundle model format: auto (linear for cpu, onnx for gpu/both), linear (zero-dep CPU only), or onnx (auto-exported model.onnx for portable CPU or GPU batch). md, markdown, and json select the stdout format instead and leave the bundle format at auto; --md and --json do the same.")
