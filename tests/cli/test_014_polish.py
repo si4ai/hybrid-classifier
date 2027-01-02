@@ -168,14 +168,3 @@ def test_ranker_loop_promotes_then_rejects_regressed_candidate_and_rolls_back(tm
         raise AssertionError("rollback to a gate-rejected candidate must be refused")
 
 
-def test_ranker_loop_cli_reports_gate_decision(tmp_path: Path, capsys) -> None:
-    cfg = ranker_t._config(tmp_path)
-    items, gold = ranker_t._rows(160, 1, ambiguous=8)
-    train = tmp_path / "train.jsonl"
-    ranker_t._write_jsonl(train, items, gold)
-    assert main(["loop", "run", "--config", str(cfg), "--classifier", "router", "--input", str(train), "--json"]) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["decision"] == "promote"
-    assert out["gate"]["metric"] == "top1_accuracy"
-    assert out["split"]["heldout_items"] > 0
-    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "router", "--json"]) in (0, 2)

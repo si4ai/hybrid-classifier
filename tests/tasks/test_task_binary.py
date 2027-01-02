@@ -315,7 +315,7 @@ def test_binary_cli_train_predict_eval_dispatch(tmp_path: Path, capsys: pytest.C
     from hybrid_classifier.cli.main import main
 
     cfg_path, train_path, eval_path = _write_cli_files(tmp_path)
-    assert main(["validate-config", "--config", str(cfg_path), "--json"]) == 0
+    assert main(["train", "--validate-only", "--config", str(cfg_path), "--json"]) == 0
     capsys.readouterr()
     assert (
         main(
@@ -358,10 +358,10 @@ def test_binary_cli_train_predict_eval_dispatch(tmp_path: Path, capsys: pytest.C
     assert set(pred_out[0]["by_profile"]) == {"recall", "precision"}
 
     assert (
-        main(["eval", "--config", str(cfg_path), "--classifier", "spam", "--input", str(eval_path), "--json"])
+        main(["train", "--eval-only", "--config", str(cfg_path), "--classifier", "spam", "--input", str(eval_path), "--json"])
         == 0
     )
-    eval_out = json.loads(capsys.readouterr().out)
+    eval_out = json.loads(capsys.readouterr().out)["test_eval"]["by_profile"]
     assert set(eval_out) == set(PROFILES)
 
 

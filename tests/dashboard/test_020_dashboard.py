@@ -117,44 +117,8 @@ def test_dashboard_json_endpoints(served, path: str) -> None:
     body.decode("ascii")
 
 
-def test_summary_shows_presets_runs_predictions_and_resources(served) -> None:
-    url, cfg, tmp_path = served
-    assert cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(tmp_path / "train.jsonl"), "--json"]) == 0
-    assert _post(url + "/classify", {"classifier_id": "demo", "items": [{"id": "q", "text": "http api json"}]}) == 200
-    summary = json.loads(_get(url + "/api/dashboard/summary")[2])
-    demo = next(c for c in summary["classifiers"] if c["classifier"] == "demo")
-    recall = next(p for p in demo["profiles"] if p["profile"] == "recall")
-    assert recall["preset"] == "recall"
-    assert recall["low"] == 0.30 and recall["high"] == 0.55
-    assert "preferred_error" in recall and "gray_fallback" in recall
-    kinds = {r["kind"] for r in summary["runs"]["recent"]}
-    assert {"train", "loop"} <= kinds
-    assert summary["predictions"]["total_predictions"] == 1
-    prof = summary["predictions"]["classifiers"]["demo"]["profiles"]
-    assert prof and all("gray_zone_rate" in p and "escalation_rate" in p for p in prof.values())
-    assert "bottleneck" in summary["resources"]
-    assert summary["bottleneck"] == summary["resources"]["bottleneck"]
 
 
-def test_runs_lists_search_best_recipe_and_active_marker(served) -> None:
-    url, cfg, tmp_path = served
-    rc = cli_main(
-        ["search", "--config", str(cfg), "--classifier", "demo", "--input", str(tmp_path / "train.jsonl"), "--trials", "2", "--json"]
-    )
-    assert rc == 0
-    runs = json.loads(_get(url + "/api/dashboard/runs")[2])
-    search = next(r for r in runs["recent"] if r["kind"] == "search")
-    assert search["status"] == "completed"
-    assert search["best_recipe"]
-    assert "bottleneck" in search
-
-    journal = RunJournal(tmp_path / "state", kind="loop", classifier="demo")
-    journal.start()
-    runs = json.loads(_get(url + "/api/dashboard/runs")[2])
-    assert any(r["run_key"] == journal.run_key and r["status"] == "running" for r in runs["active"])
-    journal.finish("completed")
-    runs = json.loads(_get(url + "/api/dashboard/runs")[2])
-    assert not any(r["run_key"] == journal.run_key for r in runs["active"])
 
 
 def test_interrupted_run_marker_is_reported(served) -> None:

@@ -164,23 +164,6 @@ def test_judge_router_scores_supplied_feature_text(tmp_path: Path, monkeypatch: 
     assert _rows(log)[0]["item_id"] == "x1"
 
 
-def test_eval_logs_label_triage_without_changing_metrics(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg, data = _workspace(tmp_path)
-    capsys.readouterr()
-    args = ["eval", "--config", str(cfg), "--classifier", "demo", "--input", str(data), "--json"]
-    assert main(args) == 0
-    base = capsys.readouterr().out
-    log = tmp_path / "shadow.jsonl"
-    monkeypatch.setenv(SHADOW_LOG_ENV, str(log))
-    assert main(args) == 0
-    assert capsys.readouterr().out == base
-    rows = [r for r in _rows(log) if r["classifier"] == "hc_label_noise_triage"]
-    assert rows
-    assert all(r["shadow_status"] == "scored" for r in rows)
-    assert all(r["status_quo_decision"] in ("flag", "keep") for r in rows)
-    assert all(r["applied"] is False for r in rows)
 
 
 def _search(tmp_path: Path):

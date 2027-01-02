@@ -123,7 +123,7 @@ def test_validate_config_rejects_miner_without_path(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], miner_lines: str
 ) -> None:
     cfg = _cfg(tmp_path, "triage", miner_lines)
-    rc = cli_main(["validate-config", "--config", str(cfg), "--json"])
+    rc = cli_main(["train", "--validate-only", "--config", str(cfg), "--json"])
     captured = capsys.readouterr()
     assert rc == 2
     err = json.loads(captured.err)
@@ -136,15 +136,7 @@ def test_validate_config_accepts_miner_with_path(tmp_path: Path, capsys: pytest.
     log = tmp_path / "escalations.jsonl"
     log.write_text("", encoding="utf-8")
     cfg = _cfg(tmp_path, "triage", f'type = "escalation_log"\npath = "{log.as_posix()}"')
-    assert cli_main(["validate-config", "--config", str(cfg), "--json"]) == 0
+    assert cli_main(["train", "--validate-only", "--config", str(cfg), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["valid"] is True
 
 
-def test_loop_run_still_rejects_miner_without_path(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cfg = _cfg(tmp_path, "triage", 'type = "escalation_log"\npath = ""')
-    train = tmp_path / "train.jsonl"
-    train.write_text(json.dumps({"id": "a", "text": "server outage", "labels": ["ops"]}) + "\n", encoding="utf-8")
-    rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "triage", "--input", str(train), "--json"])
-    captured = capsys.readouterr()
-    assert rc == 2
-    assert "requires a path" in captured.err

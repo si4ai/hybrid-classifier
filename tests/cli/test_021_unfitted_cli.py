@@ -50,7 +50,7 @@ def _assert_unfitted_error(code: int, err: str, command: str) -> None:
     assert payload["command"] == command
     assert "no promoted artifact" in payload["error"]
     assert "wake" in payload["error"]
-    assert "hc train" in payload["hint"] and "hc loop run" in payload["hint"]
+    assert "hc train" in payload["hint"]
 
 
 def test_predict_never_trained_returns_exit_2_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -61,31 +61,5 @@ def test_predict_never_trained_returns_exit_2_json(tmp_path: Path, capsys: pytes
     assert captured.out == ""
 
 
-def test_eval_never_trained_returns_exit_2_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cfg = _config(tmp_path)
-    data = _rows(tmp_path / "test.jsonl", 30, 0)
-    code = cli_main(["eval", "--config", str(cfg), "--classifier", "wake", "--input", str(data), "--json"])
-    captured = capsys.readouterr()
-    _assert_unfitted_error(code, captured.err, "hc eval")
 
 
-def test_eval_after_rejected_loop_run_returns_exit_2_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cfg = _config(tmp_path)
-    train = _rows(tmp_path / "train.jsonl", 120, 0)
-    heldout = _rows(tmp_path / "heldout.jsonl", 60, 1000)
-    # a precision gate with an unreachable recall floor rejects the first candidate.
-    with cfg.open("a", encoding="utf-8") as fh:
-        fh.write("\n[presets.precision]\nrecall_floor = 1.01\n")
-    code = cli_main([
-        "loop", "run", "--config", str(cfg), "--classifier", "wake",
-        "--input", str(train), "--heldout", str(heldout), "--json"])
-    out = capsys.readouterr()
-    assert code == 0, out.err
-    assert json.loads(out.out)["decision"] == "reject"
-    assert not (tmp_path / "artifacts" / "wake" / "current").exists()
-    code = cli_main(["eval", "--config", str(cfg), "--classifier", "wake", "--input", str(heldout), "--json"])
-    captured = capsys.readouterr()
-    _assert_unfitted_error(code, captured.err, "hc eval")
-    code = cli_main(["predict", "--config", str(cfg), "--classifier", "wake", "--text", "urgent wake alert", "--json"])
-    captured = capsys.readouterr()
-    _assert_unfitted_error(code, captured.err, "hc predict")

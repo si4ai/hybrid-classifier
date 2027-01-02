@@ -300,13 +300,6 @@ def test_missing_dependency_names_onnx_extra(tmp_path: Path, monkeypatch: pytest
         OnnxSentenceEncoder(str(d)).preload()
 
 
-def test_export_onnx_help(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as info:
-        main(["export-onnx", "--help"])
-    assert info.value.code == 0
-    out = capsys.readouterr().out
-    for needle in ("--quantize", "--allow-download", "eager", "cold", "hc serve", "int8", "fp32"):
-        assert needle in out
 
 
 @pytest.mark.parametrize(
@@ -324,14 +317,6 @@ def test_export_onnx_arg_validation(argv: list[str]) -> None:
     assert info.value.code == 2
 
 
-def test_export_onnx_missing_local_model_is_self_correcting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
-    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
-    rc = main(["export-onnx", "--model", "BAAI/not-cached-model", "--output", str(tmp_path / "out")])
-    assert rc == 2
-    assert "--allow-download" in capsys.readouterr().err
 
 
 def test_export_resolves_cached_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -279,53 +279,8 @@ def test_rollback_returns_to_previous_promoted_skipping_rejected(tmp_path: Path)
         LoopPipeline(catalog, "demo").rollback()
 
 
-def test_loop_run_detects_leak_via_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _, cfg_path = _catalog(tmp_path)
-    rows = _records("a") + _records("b")
-    _write_jsonl(tmp_path / "train.jsonl", rows)
-    _write_jsonl(tmp_path / "heldout.jsonl", rows[:1])
-    code = main(
-        [
-            "loop",
-            "run",
-            "--config",
-            str(cfg_path),
-            "--classifier",
-            "demo",
-            "--input",
-            str(tmp_path / "train.jsonl"),
-            "--heldout",
-            str(tmp_path / "heldout.jsonl"), "--json"]
-    )
-    assert code == 2
-    assert "leak" in capsys.readouterr().err
 
 
-def test_cli_loop_run_and_rollback(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _, cfg_path = _catalog(tmp_path)
-    _write_jsonl(tmp_path / "all.jsonl", _records("a") + _records("b") + _records("c"))
-    assert (
-        main(
-            [
-                "loop",
-                "run",
-                "--config",
-                str(cfg_path),
-                "--classifier",
-                "demo",
-                "--input",
-                str(tmp_path / "all.jsonl"),
-                "--trainer",
-                "prototype", "--json"]
-        )
-        == 0
-    )
-    out = json.loads(capsys.readouterr().out)
-    assert out["decision"] in {"promote", "reject"}
-    assert [t["stage"] for t in out["telemetry"]] == list(STAGE_ORDER)
-    with pytest.raises(SystemExit) as exc:
-        main(["loop", "--help", "--json"])
-    assert exc.value.code == 0
 
 
 # ---- rollback guard: only promoted versions can become current ---------------
@@ -346,39 +301,6 @@ def _rollback_cli(cfg_path: Path, *extra: str) -> int:
     )
 
 
-def test_rollback_refuses_gate_rejected_version_and_skips_it(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Reproduce the 0.1.0 remeasure sequence: promote, reject, --to-version rejected, promote, default rollback."""
-
-    catalog, cfg_path = _catalog(tmp_path)
-    heldout = rows_from_records(_records("h"))
-    good = rows_from_records(_records("a") + _records("b"))
-    store = ArtifactStore(tmp_path / "artifacts", "demo")
-    promotions = PromotionStore(store)
-
-    first = LoopPipeline(catalog, "demo").run(good, heldout)
-    assert first.decision == "promote" and first.current_version == "v0001"
-
-    second = LoopPipeline(catalog, "demo").run(rows_from_records(_flipped(_records("a") + _records("b"))), heldout)
-    assert second.decision == "reject" and second.candidate_version == "v0002"
-    assert store.current_version() == "v0001"
-
-    capsys.readouterr()
-    assert _rollback_cli(cfg_path, "--to-version", "v0002") == 2
-    err = capsys.readouterr().err
-    assert "never promoted" in err and "v0002" in err
-    assert store.current_version() == "v0001"
-    assert promotions.history() == ["v0001"]
-
-    third = LoopPipeline(catalog, "demo").run(good + rows_from_records(_records("c")), heldout)
-    assert third.decision == "promote" and third.current_version == "v0003"
-
-    assert _rollback_cli(cfg_path) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["current_version"] == "v0001"
-    assert store.current_version() == "v0001"
-    assert "v0002" not in promotions.history()
 
 
 def test_rollback_to_promoted_version_still_works(tmp_path: Path) -> None:

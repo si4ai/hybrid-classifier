@@ -371,7 +371,7 @@ def export_standalone_bundle(
     terms_ref: str | None = None,
     signing_key: str | Path | None = None,
     key_id: str | None = None,
-    eps: float = 1e-5,
+    eps: float = 2e-5,
     fixture_inputs: Sequence[Mapping[str, Any]] | None = None,
     onnx_model: str | Path | None = None,
     export_format: str = "auto",

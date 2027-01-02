@@ -17,7 +17,7 @@ paths = [
   "src/hybrid_classifier/judge/**", "src/hybrid_classifier/judges/**", "src/hybrid_classifier/loop/**",
   "src/hybrid_classifier/mcp/**", "src/hybrid_classifier/meta/**", "src/hybrid_classifier/miners/**",
   "src/hybrid_classifier/models/**", "src/hybrid_classifier/monitor/**", "src/hybrid_classifier/runtime/**",
-  "src/hybrid_classifier/search/**", "src/hybrid_classifier/tasks/**", "src/hybrid_classifier/telemetry/**",
+  "src/hybrid_classifier/search/**", "src/hybrid_classifier/tasks/**", "src/hybrid_classifier/telemetry/**", "src/hybrid_classifier/training/**",
   "src/hybrid_classifier/*.py", "src/**",
 ]
 jobs = ["pytest", "pytest_py311", "pytest_py313", "pack", "codeql_python"]
@@ -92,13 +92,13 @@ fallback_job = "pytest"
 ]
 "src/hybrid_classifier/cli/**" = [
   "tests/cli/test_014_polish.py", "tests/loop/test_014_remeasure_fixes.py", "tests/cli/test_015_remeasure_fixes.py",
-  "tests/cli/test_016_cli_errors.py", "tests/telemetry/test_016_nits.py", "tests/telemetry/test_016_remeasure_nits.py",
+  "tests/telemetry/test_016_nits.py", "tests/telemetry/test_016_remeasure_nits.py",
   "tests/cli/test_020_cli_self_describing.py", "tests/dashboard/test_020_dashboard.py",
   "tests/dashboard/test_020_dashboard_endpoints.py", "tests/calibration/test_020_dogfood_fixes.py",
   "tests/mcp/test_020_mcp_and_docker.py", "tests/runtime/test_020_omen_dogfood_fixes.py",
   "tests/cli/test_020_remeasure_error_nits.py", "tests/calibration/test_021_dogfood_fixes.py",
   "tests/cli/test_021_unfitted_cli.py", "tests/mcp/test_022_derivatives_mcp_webhooks.py",
-  "tests/search/test_022_search_persist_and_cal_fixes.py", "tests/cli/test_023_cli_unknown_objective_and_slice.py",
+  "tests/search/test_022_search_persist_and_cal_fixes.py",
   "tests/dashboard/test_023_dashboard_token_and_loop_api.py", "tests/calibration/test_023_slice_by_and_source_thresholds.py",
   "tests/loop/test_023_wave_verify_atomic_ledger.py", "tests/meta/test_024_meta_shadow.py",
   "tests/encoders/test_024_onnx_encoder.py", "tests/cli/test_cli.py", "tests/cli/test_cli_output_format.py",
@@ -206,7 +206,7 @@ fallback_job = "pytest"
 "src/hybrid_classifier/search/**" = [
   "tests/cli/test_015_remeasure_fixes.py", "tests/runtime/test_020_omen_dogfood_fixes.py",
   "tests/calibration/test_021_dogfood_fixes.py", "tests/search/test_022_search_persist_and_cal_fixes.py",
-  "tests/cli/test_023_cli_unknown_objective_and_slice.py", "tests/meta/test_024_meta_shadow.py",
+  "tests/meta/test_024_meta_shadow.py",
   "tests/encoders/test_encoder_finetune.py", "tests/loop/test_loop_3layer_concurrency.py",
   "tests/search/test_search_runner_and_collate.py", "tests/search/test_search_strategies.py",
   "tests/search/test_search_strategies_and_stats.py", "tests/calibration/test_val_calibration_complementarity.py",
@@ -216,6 +216,7 @@ fallback_job = "pytest"
   "tests/tasks/test_task_cascade.py", "tests/tasks/test_task_multiclass.py", "tests/tasks/test_task_pairwise.py",
   "tests/tasks/test_task_ranker.py", "tests/tasks/test_task_registry_and_gray.py",
 ]
+"src/hybrid_classifier/training/**" = ["tests/training/test_unified_train.py", "tests/cli/test_cli.py"]
 "src/hybrid_classifier/telemetry/**" = [
   "tests/cli/test_015_remeasure_fixes.py", "tests/telemetry/test_016_nits.py", "tests/telemetry/test_016_remeasure_nits.py",
   "tests/runtime/test_020_omen_dogfood_fixes.py", "tests/runtime/test_budget_ledger.py", "tests/bundles/test_bundles_and_collate.py",
