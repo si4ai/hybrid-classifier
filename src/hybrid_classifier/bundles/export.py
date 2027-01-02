@@ -112,6 +112,10 @@ def _valid_sha256_digest(raw: Any) -> str | None:
     return None
 
 
+def _is_finite_number(val: Any) -> bool:
+    return not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val))
+
+
 def _extract_metrics_from_best(best: Mapping[str, Any]) -> dict[str, float]:
     """Extract held-out metric fields from a legacy/summary 'best' dict without copying gray_rate."""
     key_map = (
@@ -134,9 +138,176 @@ def _extract_metrics_from_best(best: Mapping[str, Any]) -> dict[str, float]:
         if dst_key in out:
             continue
         val = best.get(src_key)
-        if not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val)):
+        if _is_finite_number(val):
             out[dst_key] = float(val)
+    if out:
+        return out
+
+    # Fallback: named track metric keys such as '<track>_micro_f1' (prefer gold/holdout/test tracks).
+    suffix_map = (
+        ("_micro_f1", "micro_f1"),
+        ("_macro_f1", "macro_f1"),
+        ("_roc_auc", "roc_auc"),
+        ("_precision", "precision"),
+        ("_recall", "recall"),
+        ("_f1", "f1"),
+    )
+    ranked: list[tuple[tuple[int, int, int, int, str], str, float]] = []
+    for k, v in best.items():
+        if not _is_finite_number(v):
+            continue
+        kl = str(k).lower()
+        for suffix, dst in suffix_map:
+            if kl.endswith(suffix):
+                is_legacy = 1 if ("legacy" in kl or "seed" in kl) else 0
+                has_gold = 0 if "gold" in kl else 1
+                has_holdout = 0 if ("holdout" in kl or "heldout" in kl) else 1
+                has_test = 0 if "test" in kl else 1
+                ranked.append(((is_legacy, has_gold, has_holdout, has_test, kl), dst, float(v)))
+                break
+    ranked.sort(key=lambda item: item[0])
+    for _, dst, val in ranked:
+        if dst not in out:
+            out[dst] = val
     return out
+
+
+def _select_eval_track(matched_cycle: Mapping[str, Any]) -> tuple[str | None, Mapping[str, Any]]:
+    """Select the primary held-out evaluation track from a multi-track cycle record."""
+    tracks = matched_cycle.get("eval_tracks")
+    if not isinstance(tracks, Mapping) or not tracks:
+        return None, {}
+    ranked: list[tuple[tuple[int, int, int, int, str], str, Mapping[str, Any]]] = []
+    for name, payload in tracks.items():
+        if not isinstance(payload, Mapping):
+            continue
+        nl = str(name).lower()
+        has_metrics = 0 if any(_is_finite_number(payload.get(k)) for k in ("micro_f1", "macro_f1", "f1", "precision", "recall", "roc_auc")) else 1
+        has_gold = 0 if "gold" in nl else 1
+        has_holdout = 0 if ("holdout" in nl or "heldout" in nl) else 1
+        has_test = 0 if "test" in nl else 1
+        ranked.append(((has_metrics, has_gold, has_holdout, has_test, nl), str(name), payload))
+    if not ranked:
+        return None, {}
+    ranked.sort(key=lambda item: item[0])
+    return ranked[0][1], ranked[0][2]
+
+
+def _select_cycle_split(
+    matched_cycle: Mapping[str, Any], preferred_track: str | None
+) -> Mapping[str, Any]:
+    """Select the matching held-out split metadata (n, sha256) from a cycle's splits map."""
+    splits = matched_cycle.get("splits")
+    if not isinstance(splits, Mapping) or not splits:
+        return {}
+    if preferred_track and isinstance(splits.get(preferred_track), Mapping):
+        return splits[preferred_track]
+    ranked: list[tuple[tuple[int, int, int, str], Mapping[str, Any]]] = []
+    for name, payload in splits.items():
+        if not isinstance(payload, Mapping):
+            continue
+        nl = str(name).lower()
+        if "train" in nl or "val" in nl:
+            continue
+        has_gold = 0 if "gold" in nl else 1
+        has_holdout = 0 if ("holdout" in nl or "heldout" in nl) else 1
+        has_test = 0 if "test" in nl else 1
+        ranked.append(((has_gold, has_holdout, has_test, nl), payload))
+    if not ranked:
+        return {}
+    ranked.sort(key=lambda item: item[0])
+    return ranked[0][1]
+
+
+def _n_from_confusion(conf: Any) -> int | None:
+    if not isinstance(conf, Mapping):
+        return None
+    vals = [conf.get(k) for k in ("tp", "fp", "tn", "fn")]
+    if all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in vals):
+        total = int(sum(vals))
+        return total if total > 0 else None
+    return None
+
+
+def _n_from_fraction_str(raw: Any) -> int | None:
+    if isinstance(raw, str) and "/" in raw:
+        parts = raw.strip().split("/", 1)
+        if len(parts) == 2 and parts[1].strip().isdigit():
+            denom = int(parts[1].strip())
+            if denom > 0:
+                return denom
+    return None
+
+
+def _extract_gray_rate(*sources: Mapping[str, Any]) -> float | None:
+    for src in sources:
+        if not isinstance(src, Mapping):
+            continue
+        for key in ("gray_rate", "gray_zone_rate", "gray_pct"):
+            val = src.get(key)
+            if _is_finite_number(val):
+                g = float(val)
+                if g > 1.0 and g <= 100.0:
+                    g = g / 100.0
+                if 0.0 <= g <= 1.0:
+                    return g
+        for key in ("zero_llm_rate", "zero_llm_pct"):
+            val = src.get(key)
+            if _is_finite_number(val):
+                z = float(val)
+                if z > 1.0 and z <= 100.0:
+                    z = z / 100.0
+                if 0.0 <= z <= 1.0:
+                    return max(0.0, min(1.0, 1.0 - z))
+    return None
+
+
+def _derive_heldout_routing_rates(
+    *,
+    sources: Sequence[Mapping[str, Any]],
+    n_test: int | None,
+) -> dict[str, float] | None:
+    """compute held-out routing_rates without falling back to synthetic parity fixtures."""
+    for src in sources:
+        if not isinstance(src, Mapping):
+            continue
+        routing = src.get("routing_rates")
+        if isinstance(routing, Mapping) and all(k in routing for k in ("accept", "gray", "reject")):
+            if all(_is_finite_number(routing[k]) for k in ("accept", "gray", "reject")):
+                return {k: round(float(routing[k]), 6) for k in ("accept", "gray", "reject")}
+
+    gray = _extract_gray_rate(*sources)
+    for src in sources:
+        if not isinstance(src, Mapping):
+            continue
+        conf = src.get("confusion")
+        n_conf = _n_from_confusion(conf)
+        if n_conf is not None and isinstance(conf, Mapping):
+            tp = int(conf["tp"])
+            fp = int(conf["fp"])
+            tn = int(conf["tn"])
+            fn = int(conf["fn"])
+            if n_test is not None and n_test > n_conf:
+                acc = (tp + fp) / float(n_test)
+                rej = (tn + fn) / float(n_test)
+                g = max(0.0, 1.0 - acc - rej)
+            else:
+                g = gray if gray is not None else 0.0
+                decided = max(0.0, 1.0 - g)
+                acc = decided * (tp + fp) / float(n_conf)
+                rej = max(0.0, 1.0 - g - acc)
+            acc_r = round(acc, 6)
+            g_r = round(g, 6)
+            rej_r = round(max(0.0, 1.0 - acc_r - g_r), 6)
+            return {"accept": acc_r, "gray": g_r, "reject": rej_r}
+
+    if gray is not None:
+        g_r = round(gray, 6)
+        acc_r = round(max(0.0, 1.0 - g_r), 6)
+        rej_r = round(max(0.0, 1.0 - g_r - acc_r), 6)
+        return {"accept": acc_r, "gray": g_r, "reject": rej_r}
+
+    return None
 
 
 def _extract_holdout_stat_overrides(
@@ -154,6 +325,7 @@ def _extract_holdout_stat_overrides(
     best = entry.get("best") if isinstance(entry.get("best"), Mapping) else {}
     sb = entry.get("stat_block") if isinstance(entry.get("stat_block"), Mapping) else {}
     heldout = entry.get("heldout_eval") if isinstance(entry.get("heldout_eval"), Mapping) else {}
+    cand_art = entry.get("candidate_artifact") if isinstance(entry.get("candidate_artifact"), Mapping) else {}
 
     cycle_id = (
         entry.get("champion_cycle")
@@ -176,6 +348,14 @@ def _extract_holdout_stat_overrides(
                 matched_cycle = cyc
                 break
 
+    track_name, eval_track = _select_eval_track(matched_cycle)
+    matched_split = _select_cycle_split(matched_cycle, track_name)
+    cycle_splits_sha = (
+        matched_cycle.get("splits_sha256")
+        if isinstance(matched_cycle.get("splits_sha256"), Mapping)
+        else {}
+    )
+
     raw_metrics = (
         heldout.get("metrics")
         or champion.get("metrics")
@@ -189,27 +369,44 @@ def _extract_holdout_stat_overrides(
         for k, v in raw_metrics.items():
             if str(k) == "gray_rate":
                 continue
-            if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v)):
+            if _is_finite_number(v):
                 metrics[str(k)] = float(v)
+    if not metrics and eval_track:
+        metrics = _extract_metrics_from_best(eval_track)
     if not metrics and best:
         metrics = _extract_metrics_from_best(best)
-    if not metrics and isinstance(sb.get("heldout_score"), (int, float)) and not isinstance(sb.get("heldout_score"), bool):
+    if not metrics and _is_finite_number(sb.get("heldout_score")):
         pm = str(sb.get("primary_metric") or "score")
         metrics[pm] = float(sb["heldout_score"])
 
-    n_test = (
-        heldout.get("n_samples")
-        or champion.get("n_test")
-        or dataset.get("n_test")
-        or ds_test.get("n")
-        or ds_test.get("n_rows")
-        or ds_test.get("count")
-        or sb.get("n_test")
-        or sb.get("n_samples")
-        or best.get("n_test")
-        or best.get("n_samples")
-        or matched_cycle.get("n_test")
+    n_candidates = (
+        heldout.get("n_samples"),
+        champion.get("n_test"),
+        dataset.get("n_test"),
+        ds_test.get("n"),
+        ds_test.get("n_rows"),
+        ds_test.get("count"),
+        sb.get("n_test"),
+        sb.get("n_samples"),
+        best.get("n_test"),
+        best.get("n_samples"),
+        matched_cycle.get("n_test"),
+        matched_cycle.get("n_samples"),
+        matched_cycle.get("n_items"),
+        raw_metrics.get("n_items") if isinstance(raw_metrics, Mapping) else None,
+        matched_split.get("n"),
+        matched_split.get("n_rows"),
+        _n_from_confusion(matched_cycle.get("confusion")),
+        _n_from_confusion(heldout.get("confusion")),
+        _n_from_fraction_str(eval_track.get("gray_items")),
+        cand_art.get("heldout_rows"),
     )
+    n_test: int | None = None
+    for cand in n_candidates:
+        if isinstance(cand, int) and not isinstance(cand, bool) and cand > 0:
+            n_test = int(cand)
+            break
+
     test_sha_raw = (
         heldout.get("eval_set_digest")
         or champion.get("test_sha256")
@@ -219,10 +416,12 @@ def _extract_holdout_stat_overrides(
         or best.get("test_sha256")
         or best.get("eval_set_digest")
         or matched_cycle.get("test_sha256")
+        or cycle_splits_sha.get("test")
+        or matched_split.get("sha256")
     )
     digest_str = _valid_sha256_digest(test_sha_raw)
 
-    has_n_test = isinstance(n_test, int) and not isinstance(n_test, bool) and n_test > 0
+    has_n_test = n_test is not None and n_test > 0
     # Emit truthful held-out stat_block whenever real held-out metrics exist, or when n_test + test_sha exist.
     if not (metrics or (has_n_test and digest_str is not None)):
         return None, cycle_str
@@ -242,9 +441,19 @@ def _extract_holdout_stat_overrides(
     }
     if digest_str is not None:
         overrides["eval_set_digest"] = digest_str
-    routing = heldout.get("routing_rates") or champion.get("routing_rates") or sb.get("routing_rates")
-    if isinstance(routing, Mapping) and all(k in routing for k in ("accept", "gray", "reject")):
-        overrides["routing_rates"] = {k: float(routing[k]) for k in ("accept", "gray", "reject")}
+    routing_sources: list[Mapping[str, Any]] = [
+        heldout,
+        champion,
+        sb,
+        matched_cycle,
+        eval_track,
+        best,
+    ]
+    if isinstance(raw_metrics, Mapping):
+        routing_sources.append(raw_metrics)
+    routing = _derive_heldout_routing_rates(sources=routing_sources, n_test=n_test)
+    if routing is not None:
+        overrides["routing_rates"] = routing
     return overrides, cycle_str
 
 

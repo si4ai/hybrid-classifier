@@ -46,19 +46,24 @@ def _parse_jsonl_line(path: str | Path, line_number: int, line: str) -> Any:
         ) from exc
 
 
-def _merge_row_metadata(row: Mapping[str, Any]) -> dict[str, Any]:
-    """Build item metadata, merging top-level 'signals' mapping without clobbering explicit metadata."""
+def _merge_row_metadata(
+    row: Mapping[str, Any], *, include_top_level_signals: bool = True
+) -> dict[str, Any]:
+    """Build item metadata, optionally merging top-level 'signals' without clobbering explicit metadata."""
     raw_meta = row.get("metadata")
     meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
-    signals = row.get("signals")
-    if isinstance(signals, Mapping):
-        for sk, sv in signals.items():
-            if sk not in meta:
-                meta[sk] = sv
+    if include_top_level_signals:
+        signals = row.get("signals")
+        if isinstance(signals, Mapping):
+            for sk, sv in signals.items():
+                if sk not in meta:
+                    meta[sk] = sv
     return meta
 
 
-def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
+def _load_jsonl_items(
+    path: str | Path, *, include_top_level_signals: bool = True
+) -> tuple[list[Item], list[list[str]]]:
     items: list[Item] = []
     labels: list[list[str]] = _GoldLabels()
     for idx, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
@@ -67,7 +72,7 @@ def _load_jsonl_items(path: str | Path) -> tuple[list[Item], list[list[str]]]:
             continue
         row = _parse_jsonl_line(path, idx, line)
         item_id = str(row.get("id", f"row-{idx}"))
-        meta = _merge_row_metadata(row)
+        meta = _merge_row_metadata(row, include_top_level_signals=include_top_level_signals)
         if "text" in row:
             text = str(row["text"])
         elif "left" in row and "right" in row:
@@ -296,7 +301,8 @@ def _cmd_predict(args: argparse.Namespace) -> int:
     elif args.text is not None:
         items = [Item(id="cli-1", text=args.text)]
     elif args.input is not None:
-        items, _ = _load_jsonl_items(args.input)
+        include_signals = catalog.artifact_includes_top_level_signals(args.classifier)
+        items, _ = _load_jsonl_items(args.input, include_top_level_signals=include_signals)
     else:
         emit_error({"error": "predict requires --text, --left/--right, or --input"}, cli_usage.CURRENT_ARGV)
         return 2
@@ -355,7 +361,8 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
     if args.threshold_low is not None or args.threshold_high is not None:
         emit_error({"error": "--threshold-low/--threshold-high are not supported with --daemon-url"}, cli_usage.CURRENT_ARGV)
         return 2
-    if _reject_pair_flags_for_other_tasks(args, load_config(args.config)):
+    cfg = load_config(args.config)
+    if _reject_pair_flags_for_other_tasks(args, cfg):
         return 2
     if getattr(args, "left", None) is not None and getattr(args, "right", None) is not None:
         items = [
@@ -368,7 +375,8 @@ def _predict_via_daemon(args: argparse.Namespace, daemon_url: str) -> int:
     elif args.text is not None:
         items = [Item(id="cli-1", text=args.text)]
     elif args.input is not None:
-        items, _ = _load_jsonl_items(args.input)
+        include_signals = ClassifierCatalog(cfg).artifact_includes_top_level_signals(args.classifier)
+        items, _ = _load_jsonl_items(args.input, include_top_level_signals=include_signals)
     else:
         emit_error({"error": "classify requires --text, --left/--right, or --input"}, cli_usage.CURRENT_ARGV)
         return 2

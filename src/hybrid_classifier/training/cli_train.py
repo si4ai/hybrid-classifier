@@ -37,10 +37,12 @@ from hybrid_classifier.training.preflight import (
 )
 
 
-def _load_jsonl_with_raw(path: str | Path) -> tuple[list[Item], list[list[str]], list[dict[str, Any]]]:
+def _load_jsonl_with_raw(
+    path: str | Path, *, include_top_level_signals: bool = True
+) -> tuple[list[Item], list[list[str]], list[dict[str, Any]]]:
     from hybrid_classifier.cli.main import _load_jsonl_items
 
-    items, gold = _load_jsonl_items(path)
+    items, gold = _load_jsonl_items(path, include_top_level_signals=include_top_level_signals)
     p = Path(path)
     raw_rows: list[dict[str, Any]] = []
     for raw_line in p.read_text(encoding="utf-8").splitlines():
@@ -276,15 +278,20 @@ def _run_eval_only(args: argparse.Namespace) -> int:
             ledger_path=args.ledger,
             classifier=args.classifier,
         )
-    test_items, test_gold_raw, test_raw = _load_jsonl_with_raw(eval_path)
+    catalog = ClassifierCatalog(cfg)
+    include_signals = catalog.artifact_includes_top_level_signals(args.classifier)
+    test_items, test_gold_raw, test_raw = _load_jsonl_with_raw(
+        eval_path, include_top_level_signals=include_signals
+    )
     test_gold = _normalize_gold(cfg, args.classifier, test_gold_raw)
 
     train_groups: set[str] | None = None
     if args.group_by and args.input and args.test:
-        tr_items, _, tr_raw = _load_jsonl_with_raw(args.input)
+        tr_items, _, tr_raw = _load_jsonl_with_raw(
+            args.input, include_top_level_signals=include_signals
+        )
         train_groups = set(extract_groups(tr_items, tr_raw, args.group_by))
 
-    catalog = ClassifierCatalog(cfg)
     handle = catalog.load(args.classifier)
     version = handle.artifacts.read_current_target() or handle.artifact_version
     if version == "unfitted":
@@ -678,6 +685,7 @@ def _cmd_train_inner(args: argparse.Namespace, journal: Any) -> int:
                     "encoder_revision": cls_cfg.encoder.revision,
                     "train_items": len(train_items),
                     "test_used_for_selection": False,
+                    "include_top_level_signals": True,
                 }
                 if oof_report is not None:
                     manifest_extra["oof_calibration"] = oof_report.to_dict()

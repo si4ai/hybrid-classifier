@@ -11,7 +11,10 @@ import sys
 from typing import Any, Callable, Mapping, Sequence
 import urllib.request
 
-from hybrid_classifier.bundles.export import export_standalone_bundle
+from hybrid_classifier.bundles.export import (
+    export_standalone_bundle,
+    resolve_artifact_from_ledger,
+)
 from hybrid_classifier.ledger.store import (
     LedgerError,
     file_lock,
@@ -385,7 +388,12 @@ def _default_wave_executor(
         "heldout_score": float(score) if isinstance(score, (int, float)) and not isinstance(score, bool) else None,
         "delta_vs_baseline": delta,
         "n_test": parsed.get("n_test") or overall.get("n_samples") or metrics.get("n_samples"),
-        "latency_ms_p50": parsed.get("latency_ms_p50") or overall.get("latency_ms_p50") or metrics.get("p50_ms"),
+        "latency_ms_p50": (
+            parsed.get("latency_ms_p50")
+            or overall.get("latency_ms_p50")
+            or metrics.get("median_latency_ms")
+            or metrics.get("p50_ms")
+        ),
         "artifact_bytes": parsed.get("artifact_bytes"),
         "hardware_target": str(run_cfg.get("hardware_target") or "cpu-fp32"),
         "test_sha256": parsed.get("test_sha256") or preflight.get("test_sha256"),
@@ -488,16 +496,20 @@ def run_ledger_waves(
 
             export_info: dict[str, Any] | None = None
             if auto_export and rec["promoted"] and wave_data.get("artifact_dir"):
-                art_dir = Path(str(wave_data["artifact_dir"]))
-                if not art_dir.is_absolute():
-                    art_dir = (lpath.parent / art_dir).resolve()
+                version_dir, ledger_stat_block, ledger_cycle_id = resolve_artifact_from_ledger(
+                    lpath,
+                    name,
+                    target="cpu",
+                )
                 exp_root = Path(export_dir) if export_dir is not None else (lpath.parent / "bundles")
                 out_dir = exp_root / name
                 exp_res = export_standalone_bundle(
-                    art_dir,
+                    version_dir,
                     out_dir,
                     target="cpu",
                     export_format=export_format,
+                    stat_block=ledger_stat_block,
+                    cycle_id=ledger_cycle_id,
                     verify=True,
                 )
                 export_info = exp_res.to_dict()

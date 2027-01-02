@@ -439,6 +439,17 @@ class ClassifierCatalog:
                 )
             return out
 
+    def artifact_includes_top_level_signals(
+        self, name: str, *, version: str | None = None
+    ) -> bool:
+        """return True only if the loaded artifact explicitly opts into top-level signals merging."""
+
+        with self._lock:
+            if name not in self._specs:
+                return False
+            store = ArtifactStore(self.config.runtime.artifact_dir, name)
+            return store.includes_top_level_signals(version)
+
     def load(self, name: str) -> ClassifierHandle:
         with self._lock:
             if name in self._loaded:
@@ -686,6 +697,7 @@ class ClassifierCatalog:
                 "encoder_id": handle.config.encoder.encoder_id,
                 "encoder_revision": handle.config.encoder.revision,
                 "train_items": len(items),
+                "include_top_level_signals": True,
             }
             if promote:
                 version = prom.train_publish(

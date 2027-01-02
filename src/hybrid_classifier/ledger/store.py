@@ -179,6 +179,88 @@ def resolve_champion_cycle_id(entry: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _extract_existing_champion_scores(
+    entry: Mapping[str, Any],
+) -> tuple[float | None, float | None]:
+    """Return (overall_champion_score, cpu_fallback_score) across canonical and legacy ledger fields."""
+
+    champ = entry.get("champion") if isinstance(entry.get("champion"), Mapping) else {}
+    best = entry.get("best") if isinstance(entry.get("best"), Mapping) else {}
+    sb = entry.get("stat_block") if isinstance(entry.get("stat_block"), Mapping) else {}
+    cpu_fb = entry.get("cpu_fallback") if isinstance(entry.get("cpu_fallback"), Mapping) else {}
+
+    def _first_score(mapping: Mapping[str, Any], keys: Sequence[str]) -> float | None:
+        for k in keys:
+            val = _finite_float(mapping.get(k))
+            if val is not None:
+                return val
+        return None
+
+    overall_candidates: list[float] = []
+    for src, keys in (
+        (champ, ("heldout_score", "test_micro_f1", "micro_f1", "f1")),
+        (sb, ("heldout_score",)),
+        (best, ("heldout_score", "test_micro_f1", "test_f1", "micro_f1", "f1")),
+        (
+            entry,
+            (
+                "champion_test_micro_f1",
+                "champion_score",
+                "test_micro_f1",
+                "cpu_fallback_test_micro_f1",
+                "cpu_fallback_test_f1",
+                "cpu_fallback_score",
+            ),
+        ),
+    ):
+        s = _first_score(src, keys)
+        if s is not None:
+            overall_candidates.append(s)
+
+    cpu_candidates: list[float] = []
+    for src, keys in (
+        (cpu_fb, ("heldout_score", "test_micro_f1", "micro_f1", "f1")),
+        (
+            entry,
+            (
+                "cpu_fallback_test_micro_f1",
+                "cpu_fallback_test_f1",
+                "cpu_fallback_score",
+            ),
+        ),
+    ):
+        s = _first_score(src, keys)
+        if s is not None:
+            cpu_candidates.append(s)
+
+    cycles = entry.get("cycles")
+    champ_cycle = resolve_champion_cycle_id(entry)
+    if isinstance(cycles, list):
+        for cyc in reversed(cycles):
+            if not isinstance(cyc, Mapping):
+                continue
+            cid = str(cyc.get("cycle_id") or cyc.get("wave_id") or cyc.get("cycle") or "")
+            status = str(cyc.get("status") or "")
+            s = _first_score(cyc, ("heldout_score", "test_micro_f1", "micro_f1", "f1"))
+            if s is None:
+                continue
+            if (champ_cycle and cid == champ_cycle) or status == "promoted":
+                overall_candidates.append(s)
+            if status == "promoted_cpu_fallback" or cyc.get("promoted_cpu_fallback"):
+                cpu_candidates.append(s)
+                overall_candidates.append(s)
+
+    # Also treat a CPU overall champion score as a floor for CPU fallback replacement.
+    champ_hw = str(champ.get("hardware_target") or "").lower()
+    champ_score = _first_score(champ, ("heldout_score", "test_micro_f1", "micro_f1", "f1"))
+    if champ_score is not None and champ_hw.startswith("cpu"):
+        cpu_candidates.append(champ_score)
+
+    overall_score = max(overall_candidates) if overall_candidates else None
+    cpu_score = max(cpu_candidates) if cpu_candidates else None
+    return overall_score, cpu_score
+
+
 def build_six_field_stat_block(entry: Mapping[str, Any]) -> dict[str, Any]:
     """Extract the 6-field operational stat block from a classifier ledger entry."""
 
@@ -188,29 +270,29 @@ def build_six_field_stat_block(entry: Mapping[str, Any]) -> dict[str, Any]:
     ds = entry.get("dataset") if isinstance(entry.get("dataset"), Mapping) else {}
 
     primary_metric = str(
-        sb.get("primary_metric")
-        or champ.get("primary_metric")
+        champ.get("primary_metric")
+        or sb.get("primary_metric")
         or entry.get("primary_metric")
         or ("micro_f1" if best.get("test_micro_f1") is not None else "f1")
     )
-    raw_score = sb.get("heldout_score")
+    raw_score = champ.get("heldout_score")
     if raw_score is None:
-        raw_score = champ.get("heldout_score")
+        raw_score = sb.get("heldout_score")
     if raw_score is None:
         raw_score = best.get("heldout_score") if best.get("heldout_score") is not None else best.get("test_micro_f1")
     heldout_score = _finite_float(raw_score)
     delta_vs_baseline = _finite_float(
-        sb.get("delta_vs_baseline")
-        if sb.get("delta_vs_baseline") is not None
-        else champ.get("delta_vs_baseline")
+        champ.get("delta_vs_baseline")
+        if champ.get("delta_vs_baseline") is not None
+        else sb.get("delta_vs_baseline")
     )
-    n_test = sb.get("n_test") or champ.get("n_test") or ds.get("n_test") or best.get("n_test")
+    n_test = champ.get("n_test") or sb.get("n_test") or ds.get("n_test") or best.get("n_test")
     latency_ms_p50 = _finite_float(
-        sb.get("latency_ms_p50")
-        if sb.get("latency_ms_p50") is not None
-        else champ.get("latency_ms_p50")
+        champ.get("latency_ms_p50")
+        if champ.get("latency_ms_p50") is not None
+        else sb.get("latency_ms_p50")
     )
-    artifact_bytes = sb.get("artifact_bytes") or champ.get("artifact_bytes")
+    artifact_bytes = champ.get("artifact_bytes") or sb.get("artifact_bytes")
     return {
         "primary_metric": primary_metric,
         "heldout_score": heldout_score,
@@ -479,21 +561,7 @@ def record_wave(
                 "metrics": dict(best.get("metrics", {})) if isinstance(best.get("metrics"), Mapping) else {},
                 "recorded_at_utc": utc_now_iso(),
             }
-            existing_champ = entry.get("champion") if isinstance(entry.get("champion"), Mapping) else {}
-            existing_best = entry.get("best") if isinstance(entry.get("best"), Mapping) else {}
-            existing_sb = entry.get("stat_block") if isinstance(entry.get("stat_block"), Mapping) else {}
-            existing_overall_score = _finite_float(existing_champ.get("heldout_score"))
-            if existing_overall_score is None and (existing_champ or existing_sb):
-                existing_overall_score = _finite_float(existing_sb.get("heldout_score"))
-            if existing_overall_score is None and existing_best:
-                existing_overall_score = _finite_float(
-                    existing_best.get("heldout_score")
-                    if existing_best.get("heldout_score") is not None
-                    else existing_best.get("test_micro_f1")
-                )
-
-            existing_cpu_fb = entry.get("cpu_fallback") if isinstance(entry.get("cpu_fallback"), Mapping) else {}
-            existing_cpu_score = _finite_float(existing_cpu_fb.get("heldout_score"))
+            existing_overall_score, existing_cpu_score = _extract_existing_champion_scores(entry)
 
             is_cpu = str(champ_record["hardware_target"]).lower().startswith("cpu")
             fallback_only = bool(best.get("fallback_only") or best.get("role") == "cpu_fallback")
