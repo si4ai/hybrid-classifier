@@ -600,8 +600,8 @@ def test_redogfood_1_legacy_artifact_skips_top_level_signals_while_new_artifact_
     cfg_path.write_text(
         f"""
 [runtime]
-artifact_dir = "{art_dir}"
-state_dir = "{state_dir}"
+artifact_dir = "{art_dir.as_posix()}"
+state_dir = "{state_dir.as_posix()}"
 
 [classifiers.sig_compat]
 task = "binary"
@@ -723,11 +723,11 @@ max_regression = 0.0
 
 [[packs]]
 name = "legacy_pack"
-cwd = "{tmp_path}"
+cwd = "{tmp_path.as_posix()}"
 config = "hc.toml"
 classifier = "sig_compat"
 profile = "balanced"
-input = "{eval_p}"
+input = "{eval_p.as_posix()}"
 [packs.baseline_metrics]
 micro_f1 = 0.0
 """.strip()
