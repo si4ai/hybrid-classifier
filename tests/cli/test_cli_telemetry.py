@@ -193,7 +193,7 @@ def test_agent_selection_and_utf8(tmp_path, env, agent, desk, expected):
     (["monitor", "--json"], "hc monitor", 0),
     (["--format", "json", "monitor"], "hc monitor", 0),
     (["--format=json", "monitor"], "hc monitor", 0),
-    (["--json", "--", "monitor"], "hc monitor", 0),
+    (["--md", "monitor"], "hc monitor", 0),
     (["train", "--help"], "hc train", 0),
     (["--help"], "hc", 0),
     ([], "hc", 2),
@@ -345,6 +345,32 @@ def test_text_binary_and_writelines_counts(tmp_path, env, monkeypatch):
     assert row["shown_bytes"] == len(raw.getvalue()) == 8
     assert row["duration_ms"] == 12.35
     assert row["exit_code"] == 4
+
+
+def test_windows_newline_translation_and_reconfigure(tmp_path, env, monkeypatch):
+    proxy = SimpleNamespace(**{name: getattr(os, name) for name in dir(os) if not name.startswith("__")})
+    proxy.name = "nt"
+    proxy.linesep = "\r\n"
+    monkeypatch.setattr(telemetry, "os", proxy)
+
+    class Stream(io.TextIOWrapper):
+        def write(self, value):
+            # emulate the bytes a Windows text stream writes when running on POSIX.
+            encoded = value
+            if getattr(self, "translate", True):
+                encoded = value.replace("\n", "\r\n")
+            self.buffer.write(encoded.encode(self.encoding))
+            return len(value)
+
+    raw = io.BytesIO()
+    stream = Stream(raw, encoding="utf-8", newline="")
+
+    counter = telemetry._Counter(stream)
+    counter.write("one\ntwo\n")
+    counter.reconfigure(newline="\n")
+    stream.translate = False
+    counter.write("three\n")
+    assert counter.shown == len(raw.getvalue()) == 16
 
 
 def test_stringio_without_binary_buffer(tmp_path, env):

@@ -58,23 +58,44 @@ class _Counter:
     def __init__(self, stream: Any) -> None:
         self.stream = stream
         self.shown = 0
+        self._newline: str | None = None
+        self._text = isinstance(stream, io.TextIOWrapper)
+        if isinstance(stream, _Counter):
+            self._text = stream._text
+            self._newline = stream._newline
 
     @property
     def buffer(self) -> _BinaryCounter:
         _ = self.stream.buffer
         return _BinaryCounter(self)
 
+    def reconfigure(self, *args: Any, **kwargs: Any) -> Any:
+        result = self.stream.reconfigure(*args, **kwargs)
+        try:
+            if "newline" in kwargs:
+                self._newline = kwargs["newline"]
+        except Exception:
+            pass
+        return result
+
     def write(self, value: str) -> Any:
+        before = self.stream.shown if isinstance(self.stream, _Counter) else 0
         written = self.stream.write(value)
         try:
+            if isinstance(self.stream, _Counter):
+                self.shown += self.stream.shown - before
+                return written
             part = value if written is None else value[:written]
             encoding = "utf-8"
             errors = "backslashreplace"
-            if isinstance(self.stream, io.TextIOWrapper):
+            if self._text:
                 encoding = self.stream.encoding or "utf-8"
                 errors = self.stream.errors or "strict"
-                if getattr(self.stream, "_writetranslate", False):
-                    part = part.replace("\n", os.linesep)
+                if self._newline is None:
+                    if os.name == "nt":
+                        part = part.replace("\n", os.linesep)
+                elif self._newline not in ("", "\n"):
+                    part = part.replace("\n", self._newline)
             self.shown += len(part.encode(encoding, errors))
         except Exception:
             pass
