@@ -830,7 +830,7 @@ def export_standalone_bundle(
         else:
             p_res = ParityResult(True, verify_runtime, len(fixtures), [], eps)
         if not p_res.ok:
-            raise ExportError("post-export parity check failed: " + "; ".join(p_res.errors))
+            raise ExportError("post-export parity check failed: " + "; ".join(p_res.failures))
         if fixture_inputs is None and p_res.fixtures < 18:
             raise ExportError(f"post-export parity checked only {p_res.fixtures} fixtures (minimum 18)")
 
