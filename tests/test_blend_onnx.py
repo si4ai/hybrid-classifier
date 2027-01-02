@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -21,7 +22,10 @@ from hybrid_classifier.bundles.transposition import (
 )
 from hybrid_classifier.bundles.verify import verify_bundle
 
-onnxruntime = pytest.importorskip("onnxruntime")
+# skip (not module-level importorskip) so selected test ids still collect when onnxruntime is absent
+pytestmark = pytest.mark.skipif(
+    importlib.util.find_spec("onnxruntime") is None, reason="onnxruntime not installed"
+)
 
 
 def _write_linear_onnx(path: Path, weights: list[float], bias: float, label: str = "pos") -> Path:

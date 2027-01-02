@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 from pathlib import Path
 import pytest
@@ -19,7 +20,10 @@ from hybrid_classifier.recipes import (
     run_recipe,
 )
 
-onnxruntime = pytest.importorskip("onnxruntime")
+# skip (not module-level importorskip) so selected test ids still collect when onnxruntime is absent
+pytestmark = pytest.mark.skipif(
+    importlib.util.find_spec("onnxruntime") is None, reason="onnxruntime not installed"
+)
 
 
 def _make_train_jsonl(path: Path, n_groups: int = 5, per_group: int = 8) -> Path:
