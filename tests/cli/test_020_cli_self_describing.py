@@ -24,6 +24,7 @@ COMMANDS = [
     ["bundle", "gate"],
     ["bundle", "serve"],
     ["bundle", "service-template"],
+    ["ledger"],
     ["mcp"],
 ]
 

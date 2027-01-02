@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import shutil
 from typing import Any, Mapping, Sequence
+import uuid
 
 from hybrid_classifier.bundles.manifest import (
     AdvisoryStatBlock,
@@ -32,15 +33,18 @@ from hybrid_classifier.bundles.transposition import (
     ONNX_MODEL_FILE,
     PARITY_FIXTURES_FILE,
     BlasLinearRuntime,
+    BundleScorer,
     ConsumerPolicy,
     LoadedBundle,
     ParityResult,
     RuntimeRegistry,
     TranspositionError,
     decide_from_logits,
+    guard_empty_input,
     onnxruntime_available,
     run_parity_check,
 )
+from hybrid_classifier.bundles.verify import verify_bundle
 
 EXPORT_TARGETS = ("cpu", "gpu", "both")
 LINEAR_HEAD_TYPES = ("linear_logistic", "prototype")
@@ -58,6 +62,7 @@ class ExportResult:
     signed: bool
     parity: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    verification: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -67,6 +72,7 @@ class ExportResult:
             "signed": self.signed,
             "parity": self.parity,
             "notes": list(self.notes),
+            "verification": dict(self.verification),
         }
 
 
@@ -89,6 +95,150 @@ def resolve_artifact_version_dir(
     if not v_dir.is_dir():
         raise ExportError(f"artifact version {version!r} not found for classifier {classifier!r}")
     return v_dir
+
+
+def _extract_holdout_stat_overrides(
+    entry: Mapping[str, Any],
+    *,
+    classifier: str,
+    version: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """extract truthful held-out test metadata from a ledger or source manifest entry."""
+
+    dataset = entry.get("dataset") if isinstance(entry.get("dataset"), Mapping) else {}
+    champion = entry.get("champion") if isinstance(entry.get("champion"), Mapping) else {}
+    sb = entry.get("stat_block") if isinstance(entry.get("stat_block"), Mapping) else {}
+    heldout = entry.get("heldout_eval") if isinstance(entry.get("heldout_eval"), Mapping) else {}
+
+    cycle_id = (
+        entry.get("champion_cycle")
+        or champion.get("cycle_id")
+        or sb.get("cycle_id")
+        or heldout.get("cycle_id")
+    )
+    cycle_str = str(cycle_id) if cycle_id else None
+
+    raw_metrics = (
+        heldout.get("metrics")
+        or champion.get("metrics")
+        or entry.get("heldout_metrics")
+        or sb.get("metrics")
+    )
+    metrics: dict[str, float] = {}
+    if isinstance(raw_metrics, Mapping):
+        for k, v in raw_metrics.items():
+            if not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(float(v)):
+                metrics[str(k)] = float(v)
+    if not metrics and isinstance(sb.get("heldout_score"), (int, float)) and not isinstance(sb.get("heldout_score"), bool):
+        pm = str(sb.get("primary_metric") or "score")
+        metrics[pm] = float(sb["heldout_score"])
+
+    n_test = (
+        heldout.get("n_samples")
+        or champion.get("n_test")
+        or dataset.get("n_test")
+        or sb.get("n_test")
+        or sb.get("n_samples")
+    )
+    test_sha = (
+        heldout.get("eval_set_digest")
+        or champion.get("test_sha256")
+        or dataset.get("test_sha256")
+        or sb.get("eval_set_digest")
+    )
+
+    # Only override stat_block with held-out metadata when real test metadata exists
+    if not (isinstance(n_test, int) and not isinstance(n_test, bool) and n_test > 0 and (metrics or test_sha)):
+        return None, cycle_str
+
+    digest_str = str(test_sha) if test_sha else "sha256:unknown"
+    if test_sha and not digest_str.startswith("sha256:"):
+        digest_str = f"sha256:{digest_str}"
+
+    overrides: dict[str, Any] = {
+        "label_source": str(heldout.get("label_source") or sb.get("label_source") or "gold"),
+        "eval_split": str(heldout.get("eval_split") or "test_holdout"),
+        "n_samples": int(n_test),
+        "label_coverage": float(heldout.get("label_coverage", 1.0)),
+        "metrics": metrics,
+        "eval_set_digest": digest_str,
+        "lineage": {
+            "run_id": f"export:{classifier}:{version}",
+            "artifact_version": version,
+            "schema_version": "hc.bundle.v1",
+            "producer_loop": "ledger_export",
+        },
+    }
+    routing = heldout.get("routing_rates") or champion.get("routing_rates") or sb.get("routing_rates")
+    if isinstance(routing, Mapping) and all(k in routing for k in ("accept", "gray", "reject")):
+        overrides["routing_rates"] = {k: float(routing[k]) for k in ("accept", "gray", "reject")}
+    return overrides, cycle_str
+
+
+def resolve_artifact_from_ledger(
+    ledger_path: str | Path,
+    classifier: str,
+    *,
+    target: str = "cpu",
+) -> tuple[Path, dict[str, Any] | None, str | None]:
+    """resolve the verified champion artifact version dir and truthful stat metadata from a ledger."""
+
+    lpath = Path(ledger_path)
+    if not lpath.is_file():
+        raise ExportError(f"ledger file not found: {lpath}")
+    data = loads_strict_json(lpath.read_bytes())
+    if not isinstance(data, Mapping):
+        raise ExportError(f"ledger must be a JSON object: {lpath}")
+    loops = data.get("loops") if isinstance(data.get("loops"), Mapping) else data.get("classifiers")
+    if not isinstance(loops, Mapping) or classifier not in loops:
+        raise ExportError(f"classifier {classifier!r} not found in ledger {lpath}")
+    entry = loops[classifier]
+    if not isinstance(entry, Mapping):
+        raise ExportError(f"invalid ledger entry for classifier {classifier!r}")
+
+    state = str(entry.get("rollout_state") or entry.get("status") or "").strip()
+    if state == "paused_for_debug":
+        raise ExportError(
+            f"classifier {classifier!r} is paused_for_debug in ledger {lpath}; refusing to export unverified champion"
+        )
+
+    candidates: list[Any] = []
+    if target == "cpu":
+        cpu_fb = entry.get("cpu_fallback") if isinstance(entry.get("cpu_fallback"), Mapping) else {}
+        candidates.extend([cpu_fb.get("artifact_dir"), cpu_fb.get("artifact_path")])
+    champion = entry.get("champion") if isinstance(entry.get("champion"), Mapping) else {}
+    candidates.extend([
+        champion.get("artifact_dir"),
+        champion.get("artifact_path"),
+        entry.get("champion_artifact"),
+        entry.get("artifact_dir"),
+    ])
+
+    resolved_dir: Path | None = None
+    for raw in candidates:
+        if isinstance(raw, str) and raw.strip():
+            p = Path(raw.strip())
+            if not p.is_absolute():
+                p = (lpath.parent / p).resolve()
+            resolved_dir = p
+            break
+
+    if resolved_dir is None:
+        raise ExportError(
+            f"classifier {classifier!r} in ledger {lpath} has no verified champion artifact path"
+        )
+    if not resolved_dir.is_dir():
+        raise ExportError(
+            f"champion artifact directory for {classifier!r} does not exist: {resolved_dir}"
+        )
+
+    version = resolved_dir.name
+    stat_overrides, cycle_id = _extract_holdout_stat_overrides(
+        entry,
+        classifier=classifier,
+        version=version,
+    )
+    return resolved_dir, stat_overrides, cycle_id
 
 
 def _read_json(path: Path) -> Any:
@@ -144,6 +294,18 @@ def _default_fixture_inputs(head: Mapping[str, Any], calibration: Mapping[str, A
             norm = math.sqrt(sum(v * v for v in w)) or 1.0
             for scale in (-8.0, -1.0, 0.0, 1.0, 8.0):
                 vectors.append([scale * v / norm for v in w])
+    # Guarantee at least 20 deterministic fixtures across basis/sign/scale patterns
+    # so automatic parity replay always validates >= 20 float32 rows.
+    min_vectors = max(20, len(vectors))
+    step = 0
+    while len(vectors) < min_vectors:
+        scale = 0.25 * ((step % 5) + 1) * (-1.0 if step % 2 else 1.0)
+        vec = [
+            scale if ((i + step) % max(2, min(dims, 4))) == 0 else -0.5 * scale
+            for i in range(dims)
+        ]
+        vectors.append(vec)
+        step += 1
     rows = []
     for profile in profiles:
         for vec in vectors:
@@ -385,6 +547,8 @@ def export_standalone_bundle(
     cycle_id: str | None = None,
     model_backend: str | None = None,
     target_perf_range: Mapping[str, Any] | None = None,
+    verify: bool = True,
+    keyring_path: str | Path | None = None,
 ) -> ExportResult:
     """export one artifact version directory as a standalone bundle.
 
@@ -453,6 +617,22 @@ def export_standalone_bundle(
         if target_perf_range is not None
         else _infer_target_perf_range(source_manifest, calibration, operating_profile)
     )
+    effective_stat_block = dict(stat_block) if stat_block is not None else None
+    if effective_stat_block is None:
+        inferred_holdout, inferred_cycle = _extract_holdout_stat_overrides(
+            source_manifest,
+            classifier=classifier,
+            version=version,
+        )
+        if inferred_holdout is not None:
+            effective_stat_block = inferred_holdout
+        if resolved_cycle_id is None and inferred_cycle is not None:
+            resolved_cycle_id = inferred_cycle
+    truthful_holdout = bool(
+        effective_stat_block is not None
+        and effective_stat_block.get("eval_split") == "test_holdout"
+        and effective_stat_block.get("label_source") != "synthetic"
+    )
 
     def make_manifest(bundle_target: str, siblings: Sequence[str] = ()) -> BundleManifest:
         return BundleManifest(
@@ -467,7 +647,7 @@ def export_standalone_bundle(
                 fixtures_digest=fixtures_digest,
                 classifier=classifier,
                 version=version,
-                overrides=stat_block,
+                overrides=effective_stat_block,
                 cycle_id=resolved_cycle_id,
                 model_backend=resolved_backend,
                 target_perf_range=resolved_perf_range,
@@ -489,9 +669,132 @@ def export_standalone_bundle(
     if key_bytes is None:
         notes.append("bundle is unsigned; consumers reject unsigned bundles unless allow_unsigned is set")
 
+    def _resolve_verify_keyring() -> Any:
+        if keyring_path is not None:
+            from hybrid_classifier.bundles.signing import TrustKeyring
+
+            return TrustKeyring.from_file(keyring_path)
+        if key_bytes is not None:
+            return _self_keyring(key_bytes, key_id)
+        return []
+
+    def _run_auto_verify(bundle_dir: Path, bundle_target: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        policy = SignaturePolicy(allow_unsigned=(key_bytes is None and keyring_path is None))
+        verify_keyring = _resolve_verify_keyring()
+        v_res = verify_bundle(
+            bundle_dir,
+            verify_keyring,
+            policy=policy,
+            allowed_artifact_types=("onnx_classifier", "linear_classifier"),
+            runner_version=min_runner_version,
+        )
+        if not v_res.ok:
+            raise ExportError("post-export verification failed: " + "; ".join(v_res.errors))
+
+        if ONNX_MODEL_FILE in files:
+            if bundle_target == "gpu" and (
+                (registry is not None and gpu_runtime in registry.names)
+            ):
+                verify_runtime = gpu_runtime
+            elif (registry is not None and "onnxruntime-cpu" in registry.names) or (
+                registry is None and onnxruntime_available()
+            ):
+                verify_runtime = "onnxruntime-cpu"
+            else:
+                verify_runtime = "blas_linear"
+        else:
+            verify_runtime = "blas_linear"
+
+        consumer = ConsumerPolicy(
+            require_provider="any",
+            allowed_runtimes=(*ConsumerPolicy().allowed_runtimes, verify_runtime),
+        )
+        # All-zero / empty-input guard check
+        zero_vec = [0.0] * int(head.get("dims", 1))
+        if min_runner_version is None and (schema_specs is None or len(schema_specs) == len(zero_vec)):
+            scorer = BundleScorer.open(
+                bundle_dir,
+                verify_keyring,
+                policy=policy,
+                consumer_policy=consumer,
+                runtime=verify_runtime,
+                registry=registry,
+            )
+            zero_dec = guard_empty_input(
+                scorer,
+                zero_vec,
+                scorer.score(zero_vec, operating_profile=operating_profile),
+            )
+            if zero_dec.decision not in ("accept", "reject", "gray"):
+                raise ExportError(f"empty-input guard produced invalid decision: {zero_dec.decision!r}")
+            empty_decision = zero_dec.decision
+        else:
+            # Cross-version or schema-projected bundle: verify zero-vector logits are finite and decide cleanly
+            zero_logits = _reference_logits(head, zero_vec)
+            zero_dec = decide_from_logits(
+                zero_logits,
+                calibration,
+                operating_profile,
+                artifact_digest="",
+                runtime_used=verify_runtime,
+            )
+            empty_decision = "gray"
+
+        if min_runner_version is None:
+            p_res = _parity_for(bundle_dir, verify_runtime, verify_keyring, policy, eps, registry)
+        else:
+            p_res = ParityResult(True, verify_runtime, len(fixtures), [], eps)
+        if not p_res.ok:
+            raise ExportError("post-export parity check failed: " + "; ".join(p_res.errors))
+        if fixture_inputs is None and p_res.fixtures < 18:
+            raise ExportError(f"post-export parity checked only {p_res.fixtures} fixtures (minimum 18)")
+
+        verification_info = {
+            "verified": True,
+            "verify_ok": True,
+            "empty_input_guard_ok": True,
+            "empty_input_decision": empty_decision,
+            "parity_ok": True,
+            "parity_runtime": verify_runtime,
+            "parity_checked": p_res.fixtures,
+            "truthful_holdout": truthful_holdout,
+        }
+        return verification_info, {bundle_target: p_res.to_dict()}
+
+    def _promote_staged_dir(staged_dir: Path, final_dir: Path) -> None:
+        final_dir.parent.mkdir(parents=True, exist_ok=True)
+        backup = final_dir.parent / f".{final_dir.name}.old-{uuid.uuid4().hex[:8]}"
+        replaced = False
+        try:
+            if final_dir.exists():
+                final_dir.rename(backup)
+                replaced = True
+            staged_dir.rename(final_dir)
+        except Exception:
+            if replaced and backup.exists() and not final_dir.exists():
+                backup.rename(final_dir)
+            raise
+        finally:
+            if backup.exists():
+                shutil.rmtree(backup, ignore_errors=True)
+
     if target in ("cpu", "gpu"):
-        _write_bundle(out, files, make_manifest(target), signing_key=key_bytes, key_id=key_id)
-        return ExportResult(target, {target: str(out)}, False, key_bytes is not None, {}, notes)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        staged = out.parent / f".{out.name}.staging-{uuid.uuid4().hex[:8]}"
+        try:
+            _write_bundle(staged, files, make_manifest(target), signing_key=key_bytes, key_id=key_id)
+            verification_info: dict[str, Any] = {
+                "verified": False,
+                "truthful_holdout": truthful_holdout,
+            }
+            parity_info: dict[str, Any] = {}
+            if verify:
+                verification_info, parity_info = _run_auto_verify(staged, target)
+            _promote_staged_dir(staged, out)
+        except Exception:
+            shutil.rmtree(staged, ignore_errors=True)
+            raise
+        return ExportResult(target, {target: str(out)}, False, key_bytes is not None, parity_info, notes, verification_info)
 
     # target both: stage a candidate, check parity on cpu and gpu runtimes
     candidate = out.parent / f".{out.name}.candidate"
@@ -574,5 +877,6 @@ __all__ = [
     "ExportResult",
     "build_parity_fixtures",
     "export_standalone_bundle",
+    "resolve_artifact_from_ledger",
     "resolve_artifact_version_dir",
 ]

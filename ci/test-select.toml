@@ -14,7 +14,7 @@ paths = [
   "src/hybrid_classifier/encoders/**", "src/hybrid_classifier/estimators/**",
   "src/hybrid_classifier/features/**", "src/hybrid_classifier/governor/**", "src/hybrid_classifier/heads/**",
   "src/hybrid_classifier/precheck/**",
-  "src/hybrid_classifier/judge/**", "src/hybrid_classifier/judges/**", "src/hybrid_classifier/loop/**",
+  "src/hybrid_classifier/judge/**", "src/hybrid_classifier/judges/**", "src/hybrid_classifier/ledger/**", "src/hybrid_classifier/loop/**",
   "src/hybrid_classifier/mcp/**", "src/hybrid_classifier/meta/**", "src/hybrid_classifier/miners/**",
   "src/hybrid_classifier/models/**", "src/hybrid_classifier/monitor/**", "src/hybrid_classifier/runtime/**",
   "src/hybrid_classifier/search/**", "src/hybrid_classifier/tasks/**", "src/hybrid_classifier/telemetry/**", "src/hybrid_classifier/training/**",
@@ -179,6 +179,7 @@ fallback_job = "pytest"
   "tests/mcp/test_020_mcp_and_docker.py", "tests/mcp/test_022_derivatives_mcp_webhooks.py",
   "tests/cli/test_cli_output_format.py",
 ]
+"src/hybrid_classifier/ledger/**" = ["tests/test_unified_ledger_040.py"]
 "src/hybrid_classifier/meta/**" = ["tests/meta/test_024_meta_shadow.py", "tests/runtime/test_artifacts.py"]
 "src/hybrid_classifier/miners/**" = ["tests/calibration/test_020_dogfood_fixes.py", "tests/miners/test_miners.py"]
 "src/hybrid_classifier/models/**" = [
