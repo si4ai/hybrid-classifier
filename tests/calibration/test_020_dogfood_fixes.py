@@ -175,34 +175,8 @@ def test_train_records_learning_curve_served_by_dashboard(tmp_path: Path, capsys
     assert payload["points"]
 
 
-def test_loop_records_learning_curve_point(tmp_path: Path, capsys) -> None:
-    cfg = _write_cfg(tmp_path)
-    train = _rows(tmp_path / "train.jsonl", TRAIN)
-    held = _rows(tmp_path / "held.jsonl", [
-        {"id": "h1", "text": "json api endpoint", "labels": ["layer.api"]},
-        {"id": "h2", "text": "css widget view", "labels": ["layer.ui"]},
-        {"id": "h3", "text": "rest route handler", "labels": ["layer.api"]},
-        {"id": "h4", "text": "button dom modal", "labels": ["layer.ui"]},
-    ])
-    rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--heldout", str(held), "--json"])
-    capsys.readouterr()
-    assert rc == 0
-    rec = read_learning_curves(tmp_path / "state")["demo"]
-    loop_points = [p for p in rec["points"] if p.get("source") == "loop"]
-    assert loop_points
-    assert loop_points[-1]["val_f1"] is not None
 
 
-def test_search_records_learning_curve_points(tmp_path: Path, capsys) -> None:
-    cfg = _write_cfg(tmp_path)
-    train = _rows(tmp_path / "train.jsonl", TRAIN)
-    rc = cli_main(["search", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--trials", "2", "--json"])
-    capsys.readouterr()
-    assert rc == 0
-    rec = read_learning_curves(tmp_path / "state")["demo"]
-    search_points = [p for p in rec["points"] if p.get("source") == "search"]
-    assert search_points
-    assert all(p.get("trial") for p in search_points)
 
 
 def test_relative_miner_path_falls_back_to_cwd(tmp_path: Path, monkeypatch) -> None:
@@ -230,18 +204,6 @@ def test_relative_miner_path_prefers_config_directory(tmp_path: Path, monkeypatc
     assert Path(loaded.classifiers["demo"].miners[0].path) == conf / "mined" / "escalations.jsonl"
 
 
-def test_missing_configured_miner_mines_zero_rows(tmp_path: Path, capsys) -> None:
-    cfg = _write_cfg(tmp_path, extra='\n[[classifiers.demo.miners]]\ntype = "escalation_log"\npath = "mined/none.jsonl"\n')
-    train = _rows(tmp_path / "train.jsonl", TRAIN)
-    held = _rows(tmp_path / "held.jsonl", [
-        {"id": "h1", "text": "json api endpoint", "labels": ["layer.api"]},
-        {"id": "h2", "text": "css widget view", "labels": ["layer.ui"]},
-    ])
-    with pytest.warns(UserWarning, match="mining 0 rows"):
-        rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(train), "--heldout", str(held), "--json"])
-    out = json.loads(capsys.readouterr().out)
-    assert rc == 0
-    assert out["split"]["mined_items"] == 0
 
 
 def test_predict_writes_escalation_log_miners_can_read(tmp_path: Path, capsys) -> None:

@@ -360,9 +360,9 @@ def test_cli_train_predict_eval_dispatch(tmp_path: Path) -> None:
         for dec in row["by_profile"].values():
             assert len(dec["accepted_labels"]) <= 1
 
-    res = _hc("eval", "--config", str(cfg_path), "--classifier", "triage", "--input", str(held))
+    res = _hc("train", "--eval-only", "--config", str(cfg_path), "--classifier", "triage", "--input", str(held))
     assert res.returncode == 0, res.stderr
-    assert set(json.loads(res.stdout)) == set(PROFILES)
+    assert set(json.loads(res.stdout)["test_eval"]["by_profile"]) == set(PROFILES)
 
 
 def test_daemon_dispatch_matches_in_process(tmp_path: Path) -> None:

@@ -437,63 +437,6 @@ def test_halving_promotion_delta_matches_reported_best_trial(tmp_path: Path) -> 
     assert report.promotion.preferred_error == "false_positive"
 
 
-def test_search_cli_resource_snapshot_probes_gpu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from hybrid_classifier.monitor import system_monitor
-    from hybrid_classifier.search import runner as runner_mod
-
-    probes: list[bool] = []
-
-    def fake_probe() -> tuple[float, float, float]:
-        probes.append(True)
-        return 42.0, 1024.0, 8192.0
-
-    monkeypatch.setitem(runner_mod.SystemResourceMonitor._collect.__globals__, "_probe_gpu", fake_probe)
-    captured: dict = {}
-    real_eval = runner_mod.ClassifierTrialEvaluator.__init__
-    real_runner = runner_mod.ParallelSearchRunner.__init__
-
-    def eval_init(self: object, **kw: object) -> None:
-        captured["eval_probe"] = kw.get("probe_gpu")
-        real_eval(self, **kw)  # type: ignore[arg-type]
-
-    def runner_init(self: object, **kw: object) -> None:
-        captured["runner_probe"] = kw.get("probe_gpu")
-        real_runner(self, **kw)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(runner_mod.ClassifierTrialEvaluator, "__init__", eval_init)
-    monkeypatch.setattr(runner_mod.ParallelSearchRunner, "__init__", runner_init)
-
-    cfg_path = tmp_path / "hc.toml"
-    cfg_path.write_text(
-        "[runtime]\n"
-        f'artifact_dir = "{(tmp_path / "a").as_posix()}"\n'
-        f'state_dir = "{(tmp_path / "s").as_posix()}"\n\n'
-        "[classifiers.demo]\n"
-        'labels = ["layer.api", "layer.ui"]\n',
-        encoding="utf-8",
-    )
-    data = tmp_path / "rows.jsonl"
-    rows = []
-    for i in range(24):
-        label = "layer.api" if i % 2 == 0 else "layer.ui"
-        text = "rest http endpoint handler" if i % 2 == 0 else "button modal css render"
-        rows.append({"id": f"i{i}", "text": f"{text} {i}", "labels": [label], "group": f"g{i}"})
-    data.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-
-    from hybrid_classifier.cli.main import main
-
-    import contextlib
-    import io
-
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        code = main(["search", "--config", str(cfg_path), "--classifier", "demo", "--input", str(data), "--trials", "2", "--json"])
-    assert code == 0
-    assert captured == {"eval_probe": True, "runner_probe": True}
-    snap = json.loads(buf.getvalue())["resource_snapshot"]
-    assert snap["gpu_util_percent"] == 42.0
-    assert snap["ram_total_mb"] > 0
-    assert probes
 
 
 # ---------------------------------------------------------------- 4. judge

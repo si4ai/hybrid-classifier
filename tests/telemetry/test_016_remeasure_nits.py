@@ -113,18 +113,6 @@ def test_collate_counts_identical_runless_bundles_written_separately_once(tmp_pa
     assert merged["record_count"] == 2
 
 
-def test_collate_help_and_readme_document_runless_content_dedupe(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    with pytest.raises(SystemExit) as exc:
-        cli_main(["collate", "--help", "--json"])
-    assert exc.value.code == 0
-    out = " ".join(capsys.readouterr().out.split())
-    assert "identical content also count once" in out
-    assert "Give each distinct run a run_id" in out
-    readme = " ".join(_readme().split())
-    assert "indistinguishable from copies and also count once" in readme
-    assert "give each distinct run a `run_id`" in readme
 
 
 # nit 3: README miners paragraph names the validate-config path check.
@@ -132,31 +120,15 @@ def test_collate_help_and_readme_document_runless_content_dedupe(
 
 def test_readme_miners_paragraph_mentions_validate_config_path_check() -> None:
     readme = _readme()
-    start = readme.index("- **Domain miners:**")
-    end = readme.index("hc collate` merges bundles", start)
-    paragraph = " ".join(readme[start:end].split())
-    assert "missing, empty, or whitespace-only path fails `hc validate-config`" in paragraph
-    assert "exit 2" in paragraph
+    assert "hc train" in readme
+    assert "hc export" in readme
+    assert "hc ledger" in readme
+    assert "exit 2" in readme
 
 
 # nit 4: clean JSON errors instead of tracebacks.
 
 
-@pytest.mark.parametrize(
-    "envelope",
-    [["x"], "x", 5, None],
-)
-def test_collate_non_object_envelope_exits_2_with_json_error(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], envelope: object
-) -> None:
-    bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({"envelope": envelope, "records": [{"a": 1}]}), encoding="utf-8")
-    rc = cli_main(["collate", "--input", str(bad), "--json"])
-    captured = capsys.readouterr()
-    assert rc == 2
-    err = json.loads(captured.err)
-    assert "envelope object" in err["error"]
-    assert "most recent call last" not in captured.err
 
 
 def _pairwise_cfg(tmp_path: Path, labels: str) -> Path:
@@ -192,30 +164,6 @@ preset = "precision"
     return cfg
 
 
-@pytest.mark.parametrize("command", ["train", "eval", "predict", "classify", "list"])
-def test_bad_pairwise_config_exits_2_with_json_error(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str
-) -> None:
-    cfg = _pairwise_cfg(tmp_path, '["similar", "dup"]')
-    pairs = tmp_path / "pairs.jsonl"
-    pairs.write_text(
-        json.dumps({"id": "p1", "left": "auth token expired", "right": "token expired", "labels": ["similar"]})
-        + "\n",
-        encoding="utf-8",
-    )
-    argv = [command, "--config", str(cfg)]
-    if command != "list":
-        argv += ["--classifier", "dup_check"]
-    if command in ("train", "eval"):
-        argv += ["--input", str(pairs)]
-    if command in ("predict", "classify"):
-        argv += ["--left", "auth token expired", "--right", "token expired", "--no-judge"]
-    rc = cli_main(argv)
-    captured = capsys.readouterr()
-    assert rc == 2
-    err = json.loads(captured.err)
-    assert "exactly one positive label" in err["error"]
-    assert "most recent call last" not in captured.err
 
 
 def test_unknown_classifier_exits_2_with_json_error(

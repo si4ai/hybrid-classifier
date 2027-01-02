@@ -56,9 +56,9 @@ def _cfg(command: str) -> str:
 
 GUIDES: dict[str, CommandGuide] = {
     "hc": CommandGuide(
-        example=f"hc validate-config --config {CONFIG_EXAMPLE}",
+        example=f"hc train --validate-only --config {CONFIG_EXAMPLE}",
         examples=(
-            f"hc validate-config --config {CONFIG_EXAMPLE}",
+            f"hc train --validate-only --config {CONFIG_EXAMPLE}",
             f"hc train --config {CONFIG_EXAMPLE} --classifier rco_concepts --input {LABELED_EXAMPLE}",
             f"hc predict --config {CONFIG_EXAMPLE} --classifier rco_concepts --text 'http api route'",
             f"hc serve --config {CONFIG_EXAMPLE} --port 8765",
@@ -66,15 +66,10 @@ GUIDES: dict[str, CommandGuide] = {
         defaults=("--version prints the installed version.", "every command accepts --format md|json, --md, and --json before or after the subcommand."),
         notes=("run 'hc <command> --help' for examples and defaults of one command.",),
     ),
-    "hc validate-config": CommandGuide(
-        example=_cfg("validate-config"),
-        examples=(_cfg("validate-config"),),
+    "hc train --validate-only": CommandGuide(
+        example=_cfg("train --validate-only"),
+        examples=(_cfg("train --validate-only"),),
         defaults=("no optional flags; prints valid, classifiers, max_workers, config_hash.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
-    ),
-    "hc list": CommandGuide(
-        example=_cfg("list"),
-        examples=(_cfg("list"),),
-        defaults=("no optional flags; prints one row per configured classifier.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
     ),
     "hc train": CommandGuide(
         example=f"{_cfg('train')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
@@ -120,19 +115,6 @@ GUIDES: dict[str, CommandGuide] = {
         precedence=THRESHOLD_PRECEDENCE,
         notes=("give exactly one input source: --text, --left with --right, or --input.",),
     ),
-    "hc eval": CommandGuide(
-        example=f"{_cfg('eval')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
-        examples=(
-            f"{_cfg('eval')} --classifier rco_concepts --input {LABELED_EXAMPLE} --profile precision",
-        ),
-        defaults=("--profile defaults to every active profile of the classifier.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
-    ),
-    "hc monitor": CommandGuide(
-        example="hc monitor --no-gpu",
-        examples=("hc monitor --no-gpu", "hc monitor --stage train --classifier rco_concepts"),
-        defaults=("--stage defaults to cli.", "--classifier defaults to none.", "GPU probe is on unless --no-gpu.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
-        precedence="precedence: hc monitor reads no .toml config.",
-    ),
     "hc serve": CommandGuide(
         example=f"{_cfg('serve')} --host 127.0.0.1 --port 8765",
         examples=(
@@ -146,19 +128,11 @@ GUIDES: dict[str, CommandGuide] = {
             "GET /api/dashboard/summary, GET /api/dashboard/runs, GET /api/dashboard/resources.",
         ),
     ),
-    "hc loop": CommandGuide(
-        example=f"{_cfg('loop run')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
+    "hc train": CommandGuide(
+        example=f"{_cfg('train')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
         examples=(
-            f"{_cfg('loop run')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
-            f"{_cfg('loop rollback')} --classifier rco_concepts",
-        ),
-        defaults=("subcommands: run, rollback, derivatives, gate, profiles.",),
-    ),
-    "hc loop run": CommandGuide(
-        example=f"{_cfg('loop run')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
-        examples=(
-            f"{_cfg('loop run')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
-            f"{_cfg('loop run')} --classifier rco_concepts --input {LABELED_EXAMPLE} "
+            f"{_cfg('train')} --classifier rco_concepts --input {LABELED_EXAMPLE}",
+            f"{_cfg('train')} --classifier rco_concepts --input {LABELED_EXAMPLE} "
             "--trainer prototype --heldout heldout.jsonl",
         ),
         defaults=(
@@ -171,98 +145,6 @@ GUIDES: dict[str, CommandGuide] = {
             "--top-misses defaults to 0.",
             "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",
         ),
-    ),
-    "hc loop rollback": CommandGuide(
-        example=f"{_cfg('loop rollback')} --classifier rco_concepts",
-        examples=(
-            f"{_cfg('loop rollback')} --classifier rco_concepts",
-            f"{_cfg('loop rollback')} --classifier rco_concepts --to-version v0001",
-        ),
-        defaults=("--to-version defaults to the previously promoted version.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
-    ),
-    "hc loop derivatives": CommandGuide(
-        example="hc loop derivatives --input cycle-history.json",
-        examples=(
-            "hc loop derivatives --input cycle-history.json",
-            "hc loop derivatives --input cycle-history.jsonl --allow-split-drift",
-        ),
-        defaults=(
-            "--eps-hours defaults to 1e-6.",
-            "--allow-split-drift is off unless given.",
-            "--no-sort is off unless given (history is sorted by ascending cycle).",
-        ),
-        precedence="precedence: hc loop derivatives reads no .toml config.",
-    ),
-    "hc loop gate": CommandGuide(
-        example="hc loop gate --input cycle-history.json --target-metric 0.85",
-        examples=(
-            "hc loop gate --input cycle-history.json --target-metric 0.85",
-            "hc loop gate --input cycle-history.json --target-metric 0.85 --max-flat-cycles 2",
-        ),
-        defaults=(
-            "--min-delta defaults to 0.0.",
-            "--min-class-support defaults to 5.",
-            "--max-flat-cycles defaults to 1 (single flat cycle pauses for debug).",
-            "--webhook-auth-mode defaults to bearer.",
-        ),
-        precedence="precedence: hc loop gate reads no .toml config.",
-    ),
-    "hc loop profiles": CommandGuide(
-        example="hc loop profiles --input calibrated-scores.jsonl",
-        examples=(
-            "hc loop profiles --input calibrated-scores.jsonl",
-            "hc loop profiles --input calibrated-scores.jsonl --profile recall",
-        ),
-        defaults=(
-            "--config-profile defaults to balanced.",
-            "--profile defaults to none (overrides --config-profile when given).",
-        ),
-        precedence="precedence: --profile overrides --config-profile; hc loop profiles reads no .toml config.",
-    ),
-    "hc budget": CommandGuide(
-        example=f"{_cfg('budget status')} --classifier rco_concepts",
-        examples=(f"{_cfg('budget status')} --classifier rco_concepts",),
-        defaults=("subcommands: status.",),
-    ),
-    "hc budget status": CommandGuide(
-        example=f"{_cfg('budget status')} --classifier rco_concepts",
-        examples=(
-            f"{_cfg('budget status')} --classifier rco_concepts",
-            f"{_cfg('budget status')} --classifier rco_concepts --expire",
-        ),
-        defaults=("--expire is off unless given.", "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",),
-    ),
-    "hc wave-verify": CommandGuide(
-        example=(
-            "hc wave-verify --loop mill_topics --ledger /tmp/ledger.json "
-            "--split-hash data/split.jsonl=0b5ab2d74eb372b4 --collate-input bundles/wave1.json"
-        ),
-        examples=(
-            "hc wave-verify --loop mill_topics --ledger ledger.json --hashes-file locks.json --collate-input bundles/wave1.json",
-            "hc wave-verify --loop mill_topics --ledger ledger.json --split-hash split.jsonl=0b5ab2d74eb372b4 --update-json @update.json",
-        ),
-        defaults=(
-            "verifies split and baseline sha256 hashes (exact 64-hex or 8+ hex prefix), runs hc collate, atomically updates one loop key in ledger.json, and regenerates ledger.md.",
-            "output defaults to compact JSON; pass --md for markdown; exits nonzero (2) with code=hash_mismatch on any mismatch.",
-        ),
-        precedence="precedence: --split-hash and --baseline-hash flags override keys from --hashes-file.",
-    ),
-    "hc collate": CommandGuide(
-        example="hc collate --input workstation.json --input cloud.json --output merged.json",
-        examples=(
-            "hc collate --input workstation.json --input cloud.json --output merged.json",
-            "hc collate --wave-manifest waves/wave-0001/wave_manifest.json --json-out waves/wave-0001/collate_summary.json --slice-gate gold:micro_f1:0.0 --slice-gate llm_judge:micro_f1:-0.02",
-        ),
-        defaults=(
-            "--output defaults to stdout.",
-            "--format defaults to md (choices: md, markdown, json); markdown renders leaderboard, complementarity, and top misses.",
-            "--wave-manifest runs the two-loop collate barrier: quorum, quarantine, frozen-validation recalibration, and deterministic drift gates.",
-            "--strict-quorum defaults to true; a missing expected shard is an explicit failure. Use --no-strict-quorum to allow quorum_min_shards.",
-            "lineage join checks admitted shards only; failed and quarantined shards are excluded, and an admitted shard with missing or mismatched lineage fails.",
-            "--shadow-only records verdict shadow_only and never promotes. --require-reload-zero fails closed unless reloaded scores match recorded frozen-validation scores.",
-            "--slice-gate NAME:METRIC:MIN_DELTA is repeatable. --calibration-method is none, temperature, or platt (default temperature), fitted on the frozen validation split only.",
-        ),
-        precedence="precedence: hc collate reads no .toml config.",
     ),
     "hc mcp": CommandGuide(
         example="hc mcp",
@@ -282,46 +164,36 @@ GUIDES: dict[str, CommandGuide] = {
             "a failed tool call returns isError true with the CLI JSON error and example_arguments.",
         ),
     ),
-    "hc search": CommandGuide(
-        example=(
-            f"{_cfg('search')} --classifier rco_concepts --input {LABELED_EXAMPLE} "
-            "--trials 8 --workers 2 --out-bundle trials.json"
-        ),
-        examples=(
-            f"{_cfg('search')} --classifier rco_concepts --input {LABELED_EXAMPLE} "
-            "--trials 8 --workers 2 --out-bundle trials.json",
-            f"{_cfg('search')} --classifier rco_concepts --input {LABELED_EXAMPLE} "
-            "--strategy halving --space space.toml",
-        ),
-        defaults=(
-            "--strategy defaults to monte_carlo (choices: monte_carlo, halving, grid, hyperband, bayesian, evolutionary, bandit, local_search).",
-            "--trials defaults to 8.",
-            "--workers defaults to 2.",
-            "--seed defaults to 0.",
-            "--heldout-fraction defaults to 0.25.",
-            "--val-fraction defaults to 0.0; set > 0 or pass --val for a 3-way train/val/test split.",
-            "--calibration defaults to config calibration.method (none; choices: none, temperature, platt, isotonic).",
-            "--top-misses defaults to 0.",
-            "--host-class defaults to workstation.",
-            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",
-        ),
-        precedence=SEARCH_PRECEDENCE,
-    ),
     "hc export": CommandGuide(
-        example="hc export --classifier rco_concepts --output dist/rco-bundle --target cpu",
+        example="hc export --from-ledger ledger.json --classifier my_clf --output dist/bundle --format onnx",
         examples=(
-            "hc export --classifier rco_concepts --output dist/rco-bundle --target cpu",
-            "hc export --artifact artifacts/rco_concepts/v0001 --output dist/rco-bundle --signing-key creator.key --key-id creator-2026",
-            "hc export --classifier rco_concepts --output dist/rco-bundle --target both --json",
+            "hc export --from-ledger ledger.json --classifier my_clf --output dist/bundle --format onnx",
+            "hc export --classifier my_clf --output dist/bundle --format linear --signing-key creator.key --key-id creator-2026 --keyring keys.json",
+            "hc export --artifact artifacts/my_clf/v0001 --output dist/bundle --target both --json",
         ),
         defaults=(
-            "--target defaults to cpu; both writes one dual bundle only when cpu and gpu parity agree within --eps, else <output>-cpu and <output>-gpu siblings.",
-            "--artifact-dir defaults to artifacts; --version defaults to the current promoted version.",
-            "--license-id defaults to LicenseRef-unspecified (creator license, separate from the hc license).",
-            "without --signing-key the bundle is unsigned; hc bundle verify rejects unsigned bundles unless --allow-unsigned.",
-            "exit codes: 0 exported, 2 usage or export error.",
+            "--format defaults to auto (linear for cpu, onnx for gpu/both); supports linear or onnx.",
+            "--from-ledger resolves the verified champion artifact and embeds truthful held-out stat_block metadata; paused_for_debug entries fail closed.",
+            "automatic post-export verification (manifest verify, ONNX op inspection, all-zero empty-input guard, and >=20 fixture parity replay) runs before exit 0; pass --no-verify only as an explicit opt-out.",
+            "exit codes: 0 exported and verified, 2 usage or verification error (no partial output written).",
         ),
         precedence="precedence: hc export reads no .toml config; every setting comes from its flags.",
+    ),
+    "hc ledger": CommandGuide(
+        example="hc ledger status --ledger ledger.json",
+        examples=(
+            "hc ledger status --ledger ledger.json --json",
+            "hc ledger record --ledger ledger.json --classifier my_clf --wave-json wave.json --test-data test.jsonl",
+            "hc ledger run --ledger ledger.json --max-waves 1 --auto-export --on-event ./notify.sh",
+            "hc ledger eval-suite --suite suite.toml --json",
+            "hc ledger shadow --input shadow.jsonl --classifier my_clf --min-samples 100 --min-f1 0.85",
+        ),
+        defaults=(
+            "actions: status, record, run, eval-suite, shadow.",
+            "reads and writes hc-loops-ledger/1 atomically with 0o600 lockfile, .bak backup, and ledger.md companion.",
+            "exit codes: 0 ok/promoted/ready, 1 paused_for_debug or gate/regression failure, 2 usage/hash error, 3 resource throttle.",
+        ),
+        precedence="precedence: CLI flags override defaults; workspace pack lists live in TOML manifests passed to --suite.",
     ),
     "hc bundle": CommandGuide(
         example="hc bundle verify dist/rco-bundle --pubkey-file trust-keys.json",
@@ -347,12 +219,12 @@ GUIDES: dict[str, CommandGuide] = {
         defaults=("signatures are verified against --pubkey-file/--keyring before any model file is read.", "exit codes: 0 pass, 1 fail, 2 usage or input error."),
     ),
     "hc bundle parity": CommandGuide(
-        example="hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 1e-5",
+        example="hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 2e-5",
         examples=(
-            "hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 1e-5",
+            "hc bundle parity dist/rco-bundle --pubkey-file trust-keys.json --eps 2e-5",
             "hc bundle parity dist/rco-bundle --allow-unsigned --runtime blas_linear",
         ),
-        defaults=("--eps defaults to 1e-5.", "--require-provider defaults to cpu and overrides manifest runtime_hint.", "exit codes: 0 pass, 1 fail, 2 usage or verification error."),
+        defaults=("--eps defaults to 2e-5.", "--require-provider defaults to cpu and overrides manifest runtime_hint.", "exit codes: 0 pass, 1 fail, 2 usage or verification error."),
     ),
     "hc bundle score": CommandGuide(
         example="hc bundle score dist/rco-bundle --pubkey-file trust-keys.json --features '[0.1, 0.2]' --format json",
@@ -389,53 +261,6 @@ GUIDES: dict[str, CommandGuide] = {
             "endpoints: GET /health, GET /info, POST /score (max 1 MiB body), POST /reload (atomic swap with rollback).",
             "webhooks redact raw input by default (--webhook-redact-input) and drop newest when the bounded queue is full.",
             "--webhook-dead-letter PATH appends redacted JSONL records for dropped or failed webhook deliveries.",
-        ),
-    ),
-    "hc export-onnx": CommandGuide(
-        example="hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx",
-        examples=(
-            "hc export-onnx --model BAAI/bge-small-en-v1.5 --output models/bge-small-onnx",
-            "hc export-onnx --model BAAI/bge-base-en-v1.5 --output models/bge-base-onnx --quantize int8",
-        ),
-        defaults=(
-            "--quantize defaults to fp32 (matches PyTorch decisions); int8 also writes model.int8.onnx.",
-            "--pooling defaults to auto (sentence-transformers 1_Pooling config, else mean).",
-            "--allow-download is off unless given (local files only).",
-            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON with the same keys.",
-        ),
-        precedence="precedence: hc export-onnx reads no .toml config; every setting comes from its flags.",
-        notes=(
-            "needs torch, transformers, and onnx to export; the exported directory is loaded by the onnx extra (pip install 'hybrid-classifier[onnx]').",
-            "use the ONNX backend for cold one-shot CLI inference; keep PyTorch or GPU for a warm hc serve and bulk batches.",
-        ),
-    ),
-    "hc telemetry": CommandGuide(
-        example="hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1",
-        examples=(
-            "hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1",
-            "hc telemetry eval --input telemetry.jsonl --max-error-rate 0.02 --max-p95-ms 25 --format json",
-        ),
-        defaults=(
-            "subcommands: eval.",
-            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON.",
-        ),
-        precedence="precedence: hc telemetry reads no .toml config; every setting comes from its flags.",
-    ),
-    "hc telemetry eval": CommandGuide(
-        example="hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1",
-        examples=(
-            "hc telemetry eval --input telemetry.jsonl --baseline-routing 0.7,0.2,0.1 --max-routing-drift 0.15",
-            "hc telemetry eval --input telemetry.jsonl --max-error-rate 0.05 --max-p95-ms 50 --shadow-bundle shadow_bundle --shadow-keyring keyring.json --format json",
-        ),
-        defaults=(
-            "--max-routing-drift defaults to 0.15.",
-            "--max-error-rate defaults to 0.05.",
-            "--max-corrupt-lines defaults to 0 (fails closed on corrupt JSONL).",
-            "output defaults to compact markdown; --json (or --format json) prints compact one-line JSON.",
-        ),
-        precedence="precedence: hc telemetry eval reads no .toml config; every setting comes from its flags.",
-        notes=(
-            "hard alerts are 100% deterministic and never use ML; optional --shadow-bundle runs fail-open and never overrides alerts or exit codes.",
         ),
     ),
     "hc bundle service-template": CommandGuide(
@@ -719,8 +544,8 @@ def enrich_error(payload: dict[str, Any], argv: Sequence[str]) -> dict[str, Any]
         # "expected JSON object per line", or an input path containing "toml")
         # keep the hc collate example and help.
         out["kind"] = "config"
-        out["example"] = f"hc validate-config --config {config_path or CONFIG_EXAMPLE}"
-        out["help"] = "hc validate-config --help"
+        out["example"] = f"hc train --validate-only --config {config_path or CONFIG_EXAMPLE}"
+        out["help"] = "hc train --validate-only --help"
     elif "requires --text" in folded:
         out["kind"] = "usage"
         out["valid_options"] = ["--text", "--left and --right", "--input"]

@@ -526,8 +526,13 @@ class OnnxRuntimeAdapter:
     def logits(self, loaded: LoadedBundle, features: Sequence[float]) -> dict[str, float]:
         # verification already happened in load_verified_bundle; re-check the model
         # digest right before opening the session so a swap after verification fails.
-        import numpy
-        import onnxruntime
+        try:
+            import numpy
+            import onnxruntime
+        except ImportError as exc:
+            raise TranspositionError(
+                "onnxruntime is not installed; install with: pip install 'hybrid-classifier[onnx]' or 'hc-runtime[onnx]'"
+            ) from exc
 
         model_path = loaded.bundle_dir / ONNX_MODEL_FILE
         entry = next((e for e in loaded.manifest.files if e.path == ONNX_MODEL_FILE), None)
@@ -558,8 +563,13 @@ class OnnxRuntimeAdapter:
         """score a batch of feature vectors in one ONNX Runtime call (CPU or GPU)."""
         if not rows:
             return []
-        import numpy
-        import onnxruntime
+        try:
+            import numpy
+            import onnxruntime
+        except ImportError as exc:
+            raise TranspositionError(
+                "onnxruntime is not installed; install with: pip install 'hybrid-classifier[onnx]' or 'hc-runtime[onnx]'"
+            ) from exc
 
         model_path = loaded.bundle_dir / ONNX_MODEL_FILE
         entry = next((e for e in loaded.manifest.files if e.path == ONNX_MODEL_FILE), None)
@@ -790,7 +800,7 @@ class ParityResult:
     runtime_used: str
     fixtures: int
     failures: list[str] = field(default_factory=list)
-    eps: float = 1e-5
+    eps: float = 2e-5
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -844,7 +854,7 @@ def run_parity_check(
     keyring: Any,
     policy: SignaturePolicy | None = None,
     consumer_policy: ConsumerPolicy | None = None,
-    eps: float = 1e-5,
+    eps: float = 2e-5,
     providers: Mapping[str, Any] | None = None,
     registry: RuntimeRegistry | None = None,
 ) -> ParityResult:

@@ -134,74 +134,6 @@ def test_gate_defaults_to_single_flat_cycle_pause_and_configurable() -> None:
     assert any("gray_zone_rate" in r for r in d_gray.reasons)
 
 
-def test_derivatives_gate_and_profiles_cli_and_mcp(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    hist_path = tmp_path / "history.json"
-    hist_path.write_text(
-        json.dumps(
-            [
-                {
-                    "cycle": 1,
-                    "metric_name": "micro_f1",
-                    "metric_value": 0.70,
-                    "compute_hours": 0.5,
-                    "dataset_version": 1,
-                    "eval_hash": "eh1",
-                    "gray_zone_rate": 0.22,
-                    "min_class_support": 15,
-                },
-                {
-                    "cycle": 2,
-                    "metric_name": "micro_f1",
-                    "metric_value": 0.70,
-                    "compute_hours": 0.5,
-                    "dataset_version": 1,
-                    "eval_hash": "eh1",
-                    "gray_zone_rate": 0.18,
-                    "min_class_support": 15,
-                },
-            ]
-        ),
-        encoding="utf-8",
-    )
-
-    assert cli_main(["loop", "derivatives", "--input", str(hist_path), "--json"]) == 0
-    deriv_out = json.loads(capsys.readouterr().out)
-    assert deriv_out["count"] == 2
-    assert deriv_out["latest"]["delta_gray_zone_rate"] == pytest.approx(-0.04)
-
-    assert cli_main(["loop", "gate", "--input", str(hist_path), "--target-metric", "0.85", "--json"]) == 0
-    gate_out = json.loads(capsys.readouterr().out)
-    assert gate_out["action"] == "paused_for_debug"
-
-    scores_path = tmp_path / "scores.jsonl"
-    scores_path.write_text(
-        "\n".join(
-            json.dumps({"score": s, "gold": g})
-            for s, g in [(0.92, 1), (0.72, 1), (0.50, 1), (0.35, 0), (0.15, 0)]
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    assert cli_main(["loop", "profiles", "--input", str(scores_path), "--profile", "recall", "--json"]) == 0
-    prof_out = json.loads(capsys.readouterr().out)
-    assert prof_out["active_profile"] == "recall"
-    assert set(prof_out["profiles"]) == {"recall", "balanced", "precision"}
-
-    # MCP round-trips through ToolRegistry.
-    reg = ToolRegistry()
-    r_deriv = reg.call("hc_loop_derivatives", {"input": str(hist_path)})
-    assert not r_deriv["isError"]
-    assert r_deriv["structuredContent"]["count"] == 2
-
-    r_gate = reg.call("hc_loop_gate", {"input": str(hist_path), "target_metric": 0.85})
-    assert not r_gate["isError"]
-    assert r_gate["structuredContent"]["action"] == "paused_for_debug"
-
-    r_prof = reg.call("hc_loop_profiles", {"input": str(scores_path), "profile": "precision"})
-    assert not r_prof["isError"]
-    assert r_prof["structuredContent"]["active_profile"] == "precision"
 
 
 # --- card 1669: MCP flag parity ---------------------------------------------
@@ -270,28 +202,6 @@ def test_mcp_tool_flag_parity_argv_builders() -> None:
     assert collate_argv[collate_argv.index("--format") + 1] == "markdown"
 
 
-def test_mcp_collate_markdown_format_end_to_end(tmp_path: Path) -> None:
-    bundle = tmp_path / "bundle.json"
-    bundle.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "envelope": {
-                    "env_id": "test-host",
-                    "run_id": "r1",
-                    "config_hash": "cfg-1",
-                    "host_class": "workstation",
-                },
-                "records": [],
-                "trials": [],
-            }
-        ),
-        encoding="utf-8",
-    )
-    reg = ToolRegistry()
-    resp = reg.call("hc_collate", {"inputs": [str(bundle)], "format": "markdown"})
-    assert not resp["isError"]
-    assert isinstance(resp["structuredContent"]["result"], str)
 
 
 # --- card 1671: webhook lifecycle, batch triggers, auth, and CLI wiring -----
@@ -399,73 +309,3 @@ def test_gray_zone_batch_gate_fires_once_on_count_or_rate(tmp_path: Path) -> Non
     assert dispatched[1].gray_zone_rate == pytest.approx(0.60)
 
 
-def test_cli_search_and_loop_webhook_wiring_end_to_end(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    shutil.copytree(ROOT / "examples", tmp_path / "examples")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("HC_CLI_WEBHOOK_TOKEN", "cli-bearer-secret")
-
-    with _CaptureServer() as srv:
-        code_search = cli_main(
-            [
-                "search",
-                "--config",
-                "examples/hybrid-classifier.toml",
-                "--classifier",
-                "rco_concepts",
-                "--input",
-                "examples/rco_concepts.labeled.jsonl",
-                "--trials",
-                "2",
-                "--workers",
-                "1",
-                "--webhook-url",
-                srv.url,
-                "--webhook-secret-env",
-                "HC_CLI_WEBHOOK_TOKEN",
-                "--webhook-auth-mode",
-                "bearer",
-                "--json",
-            ]
-        )
-        assert code_search == 0
-        search_out = json.loads(capsys.readouterr().out)
-        assert search_out["webhook_receipt"]["dispatched"] is True
-
-        code_loop = cli_main(
-            [
-                "loop",
-                "run",
-                "--config",
-                "examples/hybrid-classifier.toml",
-                "--classifier",
-                "rco_concepts",
-                "--input",
-                "examples/rco_concepts.labeled.jsonl",
-                "--webhook-url",
-                srv.url,
-                "--webhook-secret-env",
-                "HC_CLI_WEBHOOK_TOKEN",
-                "--webhook-auth-mode",
-                "stripe_v1",
-                "--json",
-            ]
-        )
-        assert code_loop == 0
-        loop_out = json.loads(capsys.readouterr().out)
-        assert loop_out["webhook_receipt"]["dispatched"] is True
-
-        assert len(srv.requests) == 2
-        headers_0, body_0 = srv.requests[0]
-        assert headers_0["authorization"] == "Bearer cli-bearer-secret"
-        assert json.loads(body_0.decode("utf-8"))["event_kind"] == "loop_lifecycle"
-
-        headers_1, body_1 = srv.requests[1]
-        assert verify_stripe_signature(
-            body_1,
-            "cli-bearer-secret",
-            headers_1["x-hc-signature-256"],
-            tolerance_s=60,
-        )
-        assert json.loads(body_1.decode("utf-8"))["event_kind"] == "loop_lifecycle"

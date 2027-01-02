@@ -12,36 +12,19 @@ from hybrid_classifier.cli.usage import GUIDES
 
 COMMANDS = [
     [],
-    ["validate-config"],
-    ["list"],
     ["train"],
     ["classify"],
     ["predict"],
-    ["eval"],
-    ["monitor"],
     ["serve"],
-    ["loop"],
-    ["loop", "run"],
-    ["loop", "rollback"],
-    ["loop", "derivatives"],
-    ["loop", "gate"],
-    ["loop", "profiles"],
-    ["budget"],
-    ["budget", "status"],
-    ["collate"],
-    ["wave-verify"],
-    ["search"],
-    ["augment"],
-    ["export-onnx"],
     ["export"],
+    ["bundle"],
     ["bundle", "verify"],
     ["bundle", "parity"],
     ["bundle", "score"],
     ["bundle", "gate"],
     ["bundle", "serve"],
     ["bundle", "service-template"],
-    ["telemetry"],
-    ["telemetry", "eval"],
+    ["ledger"],
     ["mcp"],
 ]
 
@@ -89,12 +72,12 @@ def _err(capsys: pytest.CaptureFixture[str]) -> dict[str, object]:
 
 def test_missing_required_arguments_list_them(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
-        cli_main(["train", "--config", "examples/hybrid-classifier.toml", "--json"])
+        cli_main(["predict", "--config", "examples/hybrid-classifier.toml", "--json"])
     assert exc.value.code == 2
     err = _err(capsys)
-    assert err["missing"] == ["--classifier", "--input"]
-    assert str(err["example"]).startswith("hc train --config")
-    assert err["help"] == "hc train --help"
+    assert err["missing"] == ["--classifier"]
+    assert str(err["example"]).startswith("hc predict --config")
+    assert err["help"] == "hc predict --help"
 
 
 def test_unknown_command_lists_commands(capsys: pytest.CaptureFixture[str]) -> None:
@@ -102,26 +85,16 @@ def test_unknown_command_lists_commands(capsys: pytest.CaptureFixture[str]) -> N
         cli_main(["bogus"])
     assert exc.value.code == 2
     err = _err(capsys)
-    assert "search" in err["valid_options"]
+    assert "train" in err["valid_options"]
     assert "serve" in err["valid_options"]
 
 
 def test_invalid_choice_lists_choices(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
-        cli_main(["search", "--strategy", "nope", "--json"])
+        cli_main(["export", "--artifact", "a", "--output", "b", "--target", "nope", "--json"])
     assert exc.value.code == 2
     err = _err(capsys)
-    assert err["valid_options"] == [
-        "monte_carlo",
-        "halving",
-        "grid",
-        "hyperband",
-        "bayesian",
-        "evolutionary",
-        "bandit",
-        "local_search",
-    ]
-    assert err["argument"] == "--strategy"
+    assert err["valid_options"] == ["cpu", "gpu", "both"]
 
 
 def test_unrecognized_subcommand_option_suggests_flag(capsys: pytest.CaptureFixture[str]) -> None:
@@ -147,9 +120,10 @@ def test_unrecognized_subcommand_option_suggests_flag(capsys: pytest.CaptureFixt
 
 def test_missing_loop_subcommand_lists_subcommands(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
-        cli_main(["loop", "--json"])
+        cli_main(["bundle"])
     assert exc.value.code == 2
-    assert _err(capsys)["valid_options"] == ["run", "rollback", "derivatives", "gate", "profiles"]
+    err = _err(capsys)
+    assert err["kind"] == "usage" and "bundle" in str(err["command"])
 
 
 def test_unknown_classifier_lists_configured_names(capsys: pytest.CaptureFixture[str]) -> None:
@@ -200,11 +174,11 @@ def test_missing_config_file_names_example(capsys: pytest.CaptureFixture[str]) -
 def test_bad_toml_points_at_validate_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     bad = tmp_path / "bad.toml"
     bad.write_text("x = [\n", encoding="utf-8")
-    rc = cli_main(["list", "--config", str(bad), "--json"])
+    rc = cli_main(["train", "--validate-only", "--config", str(bad), "--json"])
     assert rc == 2
     err = _err(capsys)
     assert err["kind"] == "config"
-    assert str(err["example"]).startswith("hc validate-config --config")
+    assert str(err["example"]).startswith("hc train --validate-only --config")
 
 
 def test_serve_port_out_of_range_is_json(capsys: pytest.CaptureFixture[str]) -> None:
@@ -218,13 +192,15 @@ def test_serve_port_out_of_range_is_json(capsys: pytest.CaptureFixture[str]) -> 
 def test_search_unknown_classifier_is_enriched(capsys: pytest.CaptureFixture[str]) -> None:
     rc = cli_main(
         [
-            "search",
+            "train",
             "--config",
             "examples/hybrid-classifier.toml",
             "--classifier",
             "nope",
             "--input",
-            "examples/rco_concepts.labeled.jsonl", "--json"]
+            "examples/rco_concepts.labeled.jsonl",
+            "--json",
+        ]
     )
     assert rc == 2
     err = _err(capsys)

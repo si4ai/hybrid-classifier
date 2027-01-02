@@ -155,39 +155,10 @@ def test_cli_train_include_text_false_empty_text(tmp_path: Path, capsys: pytest.
     assert json.loads(out.out)["train_items"] == 16
 
 
-def test_cli_search_include_text_false_empty_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cfg, train, held = _cli_dataset(tmp_path)
-    rc = main(
-        ["search", "--config", str(cfg), "--classifier", "demo", "--input", str(train),
-         "--heldout", str(held), "--trials", "2", "--json"]
-    )
-    out = capsys.readouterr()
-    assert rc == 0, out.err
-    assert "leak" not in out.err and "empty" not in out.err
 
 
-def test_cli_loop_run_include_text_false_empty_text(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cfg, train, held = _cli_dataset(tmp_path)
-    rc = main(
-        ["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(train),
-         "--heldout", str(held), "--json"]
-    )
-    out = capsys.readouterr()
-    assert rc == 0, out.err
-    assert "leak" not in out.err and "empty" not in out.err
 
 
-def test_cli_loop_run_empty_text_real_leak_still_rejected(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cfg, train, held = _cli_dataset(tmp_path)
-    leaked = _signal_records("h", 8)
-    leaked[0] = dict(_signal_records("t", 16)[5])
-    _write_jsonl(held, leaked)
-    rc = main(
-        ["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", str(train),
-         "--heldout", str(held), "--json"]
-    )
-    assert rc == 2
-    assert "leak" in capsys.readouterr().err
 
 
 WINDOWS_ILLEGAL = '<>:"/\\|?*'

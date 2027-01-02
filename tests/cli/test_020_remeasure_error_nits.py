@@ -64,13 +64,13 @@ def test_profiles_list_validate_config_cli_json(
 ) -> None:
     cfg = tmp_path / "bad_profiles_list.toml"
     cfg.write_text(PROFILES_LIST_CONFIG, encoding="utf-8")
-    rc = cli_main(["validate-config", "--config", str(cfg), "--json"])
+    rc = cli_main(["train", "--validate-only", "--config", str(cfg), "--json"])
     assert rc == 2
     err = _err(capsys)
     assert err["valid"] is False
     assert "classifiers.demo.profiles" in err["error"]
     assert "[classifiers.demo.profiles.<profile>]" in err["error"]
-    assert str(err["example"]).startswith("hc validate-config --config")
+    assert str(err["example"]).startswith("hc train --validate-only --config")
 
 
 def test_profiles_table_still_loads(tmp_path: Path) -> None:
@@ -130,51 +130,13 @@ def test_train_corrupt_jsonl_cli_json(tmp_path: Path, capsys: pytest.CaptureFixt
     assert str(err["example"]).startswith("hc train ")
 
 
-def test_eval_corrupt_jsonl_cli_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    bad = tmp_path / "bad_jsonl.jsonl"
-    bad.write_text('\n' + BAD_JSONL, encoding="utf-8")
-    rc = cli_main(
-        [
-            "eval",
-            "--config",
-            str(EXAMPLE_CONFIG),
-            "--classifier",
-            "rco_concepts",
-            "--input",
-            str(bad), "--json"]
-    )
-    assert rc == 2
-    err = _err(capsys)
-    assert str(bad) in err["error"]
-    assert "line 3" in err["error"]
 
 
 # nit 3: hc collate corrupt-line errors keep an hc collate example.
 
 
-def test_collate_non_object_line_example_is_collate(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    bad = tmp_path / "audit.jsonl"
-    bad.write_text('{"a":1}\n[1,2]\n', encoding="utf-8")
-    rc = cli_main(["collate", "--input", str(bad), "--json"])
-    assert rc == 2
-    err = _err(capsys)
-    assert "expected JSON object per line" in err["error"]
-    assert str(err["example"]).startswith("hc collate ")
-    assert err["help"] == "hc collate --help"
 
 
-def test_collate_corrupt_line_path_with_toml_keeps_collate_example(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    bad = tmp_path / "bad.toml.jsonl"
-    bad.write_text("not-json\n", encoding="utf-8")
-    rc = cli_main(["collate", "--input", str(bad), "--json"])
-    assert rc == 2
-    err = _err(capsys)
-    assert str(err["example"]).startswith("hc collate ")
-    assert err["help"] == "hc collate --help"
 
 
 def test_bad_toml_still_points_at_validate_config(
@@ -182,7 +144,7 @@ def test_bad_toml_still_points_at_validate_config(
 ) -> None:
     bad = tmp_path / "bad.toml"
     bad.write_text("x = [\n", encoding="utf-8")
-    rc = cli_main(["list", "--config", str(bad), "--json"])
+    rc = cli_main(["train", "--validate-only", "--config", str(bad), "--json"])
     assert rc == 2
     err = _err(capsys)
-    assert str(err["example"]).startswith("hc validate-config --config")
+    assert str(err["example"]).startswith("hc train --validate-only --config")

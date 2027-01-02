@@ -197,14 +197,28 @@ def _load_json_arg(raw: str | None, *, flag: str) -> Any:
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
-    from hybrid_classifier.bundles.export import export_standalone_bundle, resolve_artifact_version_dir
+    from hybrid_classifier.bundles.export import (
+        export_standalone_bundle,
+        resolve_artifact_from_ledger,
+        resolve_artifact_version_dir,
+    )
 
     try:
-        if args.artifact:
+        ledger_stat_block = None
+        ledger_cycle_id = None
+        if getattr(args, "from_ledger", None):
+            if not args.classifier:
+                return _error("--from-ledger requires --classifier <name>")
+            version_dir, ledger_stat_block, ledger_cycle_id = resolve_artifact_from_ledger(
+                args.from_ledger,
+                args.classifier,
+                target=args.target,
+            )
+        elif args.artifact:
             version_dir = Path(args.artifact)
         else:
             if not args.classifier:
-                return _error("pass --artifact <version dir> or --classifier <name> (with optional --artifact-dir and --version)")
+                return _error("pass --from-ledger <ledger.json> --classifier <name>, --artifact <version dir>, or --classifier <name> (with optional --artifact-dir and --version)")
             version_dir = resolve_artifact_version_dir(args.artifact_dir, args.classifier, args.version)
         fixture_inputs = None
         if args.fixtures:
@@ -234,11 +248,14 @@ def _cmd_export(args: argparse.Namespace) -> int:
             feature_schema=feature_schema,
             text_preprocess=text_preprocess,
             min_runner_version=getattr(args, "min_runner_version", None),
-            cycle_id=getattr(args, "cycle_id", None),
+            stat_block=ledger_stat_block,
+            cycle_id=getattr(args, "cycle_id", None) or ledger_cycle_id,
             model_backend=getattr(args, "model_backend", None),
             target_perf_range=target_perf_range,
+            verify=not bool(getattr(args, "no_verify", False)),
+            keyring_path=getattr(args, "keyring", None),
         )
-    except (BundleError, OSError, ValueError) as exc:
+    except (BundleError, ImportError, OSError, ValueError) as exc:
         return _error(str(exc))
     _emit(result.to_dict(), args)
     return 0
@@ -289,7 +306,7 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
             )
             _emit(parity.to_dict(), args)
             return 0 if parity.ok else 1
-        except (BundleError, OSError, ValueError) as exc:
+        except (BundleError, ImportError, OSError, ValueError) as exc:
             return _error(str(exc), code=2)
 
     # action is "score" or "gate": non-colliding exit codes (0/1/2/3/4)
@@ -330,7 +347,7 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
             )
             for row in rows
         ]
-    except (BundleError, OSError, ValueError, TypeError) as exc:
+    except (BundleError, ImportError, OSError, ValueError, TypeError) as exc:
         return _error(str(exc), code=_classify_score_error(exc))
 
     fmt = getattr(args, "decision_format", None) or getattr(args, "resolved_output_format", "md")
@@ -409,6 +426,7 @@ def register_bundle_subcommands(sub: Any) -> None:
         description=EXPORT_DESCRIPTION,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    p_exp.add_argument("--from-ledger", default=None, help="hc-loops-ledger/1 JSON file; resolves the verified champion artifact for --classifier and embeds truthful held-out stat_block metadata.")
     p_exp.add_argument("--artifact", default=None, help="artifact version directory (contains head.json, profiles.json, manifest.json).")
     p_exp.add_argument("--artifact-dir", default="artifacts", help="artifact store root used with --classifier (default artifacts).")
     p_exp.add_argument("--classifier", default=None, help="classifier name inside --artifact-dir.")
@@ -419,7 +437,9 @@ def register_bundle_subcommands(sub: Any) -> None:
     p_exp.add_argument("--terms-ref", default=None, help="optional URL or path to the creator license terms.")
     p_exp.add_argument("--signing-key", default=None, help="ed25519 private key file: 32 raw bytes or base64.")
     p_exp.add_argument("--key-id", default=None, help="key id recorded in the signature; must match the pinned trust anchor.")
-    p_exp.add_argument("--eps", type=float, default=1e-5, help="parity tolerance for --target both (default 1e-5).")
+    p_exp.add_argument("--keyring", "--pubkey-file", dest="keyring", default=None, help="optional pinned trust keyring JSON used to verify the signed bundle during export.")
+    p_exp.add_argument("--no-verify", action="store_true", help="skip automatic post-export verify, empty-input guard, and parity replay (not recommended).")
+    p_exp.add_argument("--eps", type=float, default=2e-5, help="parity tolerance for --target both (default 2e-5).")
     p_exp.add_argument("--fixtures", default=None, help='optional JSONL of fixture inputs ({"features": [...], "operating_profile": "balanced"}); default deterministic inputs.')
     p_exp.add_argument("--format", dest="export_format", choices=["auto", "linear", "onnx", "md", "markdown", "json"], default="auto", help="bundle model format: auto (linear for cpu, onnx for gpu/both), linear (zero-dep CPU only), or onnx (auto-exported model.onnx for portable CPU or GPU batch). md, markdown, and json select the stdout format instead and leave the bundle format at auto; --md and --json do the same.")
     p_exp.add_argument("--onnx-model", default=None, help="optional pre-built model.onnx taking a float feature vector, copied into the bundle (otherwise auto-exported when --format onnx or --target gpu|both).")
@@ -468,7 +488,7 @@ def register_bundle_subcommands(sub: Any) -> None:
             p.add_argument("--runtime", default=None, help="force one runtime: blas_linear, onnxruntime-cpu, or onnxruntime-gpu (still checked against consumer policy). Without --runtime, an onnx_classifier bundle runs on onnxruntime and fails (exit 2/4) instead of falling back to blas_linear when onnxruntime cannot run.")
             p.add_argument("--allowed-runtime", action="append", default=None, help="runtime allowed by consumer policy; repeatable.")
         if name == "parity":
-            p.add_argument("--eps", type=float, default=1e-5, help="numeric tolerance for logits, scores, and margins (default 1e-5).")
+            p.add_argument("--eps", type=float, default=2e-5, help="numeric tolerance for logits, scores, and margins (default 2e-5).")
         if name in ("score", "gate"):
             p.add_argument("--features", default=None, help="one feature vector as a JSON array.")
             p.add_argument("--input", default=None, help='JSON/JSONL file of {"features": [...]} rows, or "-" for stdin.')

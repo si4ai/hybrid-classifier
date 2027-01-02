@@ -368,43 +368,6 @@ def _cli(*args: str) -> subprocess.CompletedProcess:
     )
 
 
-def test_cli_collate_wave_manifest_json_out_and_slice_gate(tmp_path: Path) -> None:
-    root = tmp_path / "w"
-    path = _wave(root, slices=("gold", "llm_judge"))
-    out = tmp_path / "summary.json"
-    baseline = tmp_path / "baseline.json"
-    baseline.write_text(
-        json.dumps({"gold": {"micro_f1": 0.0}, "llm_judge": {"micro_f1": 0.0}}), encoding="utf-8"
-    )
-    proc = _cli(
-        "collate",
-        "--wave-manifest", str(path),
-        "--json-out", str(out),
-        "--slice-gate", "gold:micro_f1:0.0",
-        "--slice-gate", "llm_judge:micro_f1:-0.02",
-        "--baseline-slices", str(baseline),
-        "--strict-quorum",
-        "--format", "json",
-    )
-    assert proc.returncode == 0, proc.stderr + proc.stdout
-    summary = json.loads(out.read_text(encoding="utf-8"))
-    assert summary["wave_id"] == "wave-c1"
-    assert summary["quorum_passed"] is True
-    assert summary["verdict"] == "promote"
-    names = {c["name"] for c in summary["drift_gate_report"]["checks"]}
-    assert {"slice_gate:gold", "slice_gate:llm_judge"} <= names
-
-    shadow = _cli("collate", "--wave-manifest", str(path), "--shadow-only", "--format", "json")
-    assert shadow.returncode == 0, shadow.stderr
-    assert json.loads(shadow.stdout)["verdict"] == "shadow_only"
-
-    help_proc = _cli("collate", "--help")
-    assert help_proc.returncode == 0
-    for flag in ("--wave-manifest", "--shadow-only", "--strict-quorum", "--no-strict-quorum", "--require-reload-zero", "--json-out", "--slice-gate"):
-        assert flag in help_proc.stdout
-
-    legacy = _cli("collate")
-    assert legacy.returncode == 2
 
 
 @pytest.mark.parametrize("excluded", ["failed", "quarantined", "corrupt"])

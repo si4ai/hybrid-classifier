@@ -61,119 +61,14 @@ def _shifted(rows: list[dict[str, object]], tag: str, *, swap: bool = False) -> 
 # --- card 1667 -------------------------------------------------------------
 
 
-def test_search_persists_champion_artifact_recorded_in_bundle(tmp_path: Path) -> None:
-    data = _write_jsonl(tmp_path / "data.jsonl", _make_dataset(60))
-    cfg = _demo(tmp_path)
-    bundle = tmp_path / "bundle.json"
-    code, rep = _search(
-        ["--config", str(cfg), "--classifier", "demo", "--input", str(data), "--trials", "3",
-         "--workers", "1", "--out-bundle", str(bundle)]
-    )
-    assert code == 0
-    champ = rep["champion_artifact"]
-    v_dir = Path(champ["path"])
-    assert v_dir.is_dir()
-    assert champ["status"] == CHAMPION_STATUS
-    assert champ["current_unchanged"] is True
-    summary = json.loads(bundle.read_text(encoding="utf-8"))["summary"]
-    assert summary["champion_artifact"] == champ
-
-    store = ArtifactStore(tmp_path / "artifacts", "demo")
-    manifest = store.verify_version(champ["version"])
-    assert manifest["status"] == CHAMPION_STATUS
-    assert manifest["trial_id"] == champ["trial_id"]
-    # search never changes what serving loads.
-    assert store.read_current_target() is None
-    # the saved head and profiles reload and score.
-    version, head, profiles = store.load_version_verified(champ["version"])
-    assert version == champ["version"]
-    assert profiles
-    assert head.labels
-    reloaded = ArtifactStore(tmp_path / "artifacts", "demo")
-    _, head_again, profiles_again = reloaded.load_version_verified(champ["version"])
-    assert head_again.labels == head.labels
-    assert sorted(profiles_again) == sorted(profiles)
-    recipe = json.loads((v_dir / "recipe.json").read_text(encoding="utf-8"))
-    assert recipe["trial_id"] == champ["trial_id"]
 
 
-def test_search_persists_finetuned_encoder_checkpoint_with_champion(tmp_path: Path) -> None:
-    data = _write_jsonl(tmp_path / "data.jsonl", _make_dataset(60))
-    cfg = _demo(tmp_path)
-    text = cfg.read_text(encoding="utf-8")
-    text = text.replace(
-        'type = "hash_projection"\ndims = 64',
-        'type = "projection_finetune"\nstrategy = "projection_finetune"\n'
-        'base_encoder = "hash_projection"\ninput_dims = 64\ndims = 32\nepochs = 3',
-    )
-    cfg.write_text(text, encoding="utf-8")
-    code, rep = _search(
-        ["--config", str(cfg), "--classifier", "demo", "--input", str(data), "--trials", "2", "--workers", "1"]
-    )
-    assert code == 0
-    champ = rep["champion_artifact"]
-    ckpt = Path(champ["encoder_checkpoint"])
-    assert (ckpt / "projection_finetune.json").is_file()
-    manifest = ArtifactStore(tmp_path / "artifacts", "demo").verify_version(champ["version"])
-    assert "encoder_checkpoint/projection_finetune.json" in manifest["files"]
 
 
-def test_search_champion_does_not_replace_existing_current(tmp_path: Path) -> None:
-    data = _write_jsonl(tmp_path / "data.jsonl", _make_dataset(60))
-    cfg = _demo(tmp_path)
-    loaded = load_config(cfg)
-    items, gold = [], []
-    for row in _make_dataset(40):
-        from hybrid_classifier.models import Item
-
-        items.append(Item(id=str(row["id"]), text=str(row["text"])))
-        gold.append(list(row["labels"]))  # type: ignore[arg-type]
-    trained = ClassifierCatalog(loaded).train("demo", items, gold)
-    store = ArtifactStore(tmp_path / "artifacts", "demo")
-    assert store.read_current_target() == trained
-    code, rep = _search(
-        ["--config", str(cfg), "--classifier", "demo", "--input", str(data), "--trials", "2", "--workers", "1"]
-    )
-    assert code == 0
-    assert rep["champion_artifact"]["version"] != trained
-    assert store.read_current_target() == trained
 
 
-def test_search_promotion_gates_on_heldout_test_when_val_split_exists(tmp_path: Path) -> None:
-    train = _write_jsonl(tmp_path / "train.jsonl", _make_dataset(60))
-    val = _write_jsonl(tmp_path / "val.jsonl", _shifted(_make_dataset(20), "val"))
-    held = _write_jsonl(tmp_path / "held.jsonl", _shifted(_make_dataset(20), "held", swap=True))
-    cfg = _demo(tmp_path, extra=(
-        "\n[search]\npromotion_margin = 0.5\n"
-        'encoders = [{ type = "hash_projection", dims = 64 }]\n'
-        'heads = [{ type = "linear_logistic" }]\n'
-        'profiles = ["balanced"]\n'
-    ))
-    code, rep = _search(
-        ["--config", str(cfg), "--classifier", "demo", "--input", str(train), "--val", str(val),
-         "--heldout", str(held), "--trials", "3", "--workers", "1"]
-    )
-    assert code == 0
-    assert rep["split_mode"] == "train_val_test"
-    winner = next(t for t in rep["trials"] if t["trial_id"] == rep["promotion"]["challenger_id"])
-    val_f1 = winner["metrics"]["micro_f1"]
-    test_f1 = rep["test_evaluation"]["metrics"]["micro_f1"]
-    assert val_f1 > 0.5 > test_f1
-    assert rep["promotion_split"] == "test"
-    assert rep["promotion"]["delta_estimate"] == round(test_f1, 6)
-    assert rep["promotion"]["promote"] is False
-    assert "held-out test" in rep["promotion"]["reason"]
 
 
-def test_search_promotion_without_val_split_reports_heldout_gate(tmp_path: Path) -> None:
-    data = _write_jsonl(tmp_path / "data.jsonl", _make_dataset(60))
-    cfg = _demo(tmp_path)
-    code, rep = _search(
-        ["--config", str(cfg), "--classifier", "demo", "--input", str(data), "--trials", "2", "--workers", "1"]
-    )
-    assert code == 0
-    assert rep["split_mode"] == "train_heldout"
-    assert rep["promotion_split"] == "heldout"
 
 
 # --- card 1670 -------------------------------------------------------------
@@ -227,52 +122,8 @@ def test_search_band_tuning_honors_toml_preset_floor_overrides() -> None:
     assert over["balanced"].default_band == base["balanced"].default_band
 
 
-def test_search_cli_band_tuning_uses_config_presets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import hybrid_classifier.search.runner as runner_mod
-
-    seen: list[float | None] = []
-    original = runner_mod._tune_calibrated_profiles
-
-    def spy(*args, **kwargs):
-        presets = kwargs.get("presets")
-        seen.append(presets["precision"].recall_floor if presets is not None else None)
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(runner_mod, "_tune_calibrated_profiles", spy)
-    data = _write_jsonl(tmp_path / "data.jsonl", _make_dataset(60))
-    cfg = _demo(tmp_path, calibration_method="temperature", extra="\n[presets.precision]\nrecall_floor = 0.99\n")
-    code, _ = _search(
-        ["--config", str(cfg), "--classifier", "demo", "--input", str(data), "--val-fraction", "0.25",
-         "--trials", "2", "--workers", "1"]
-    )
-    assert code == 0
-    assert seen
-    assert all(v == 0.99 for v in seen)
 
 
-def test_search_calibration_none_still_tunes_bands(tmp_path: Path) -> None:
-    data = _write_jsonl(tmp_path / "data.jsonl", _make_dataset(60))
-    cfg = _demo(tmp_path, calibration_method="none")
-    code, rep = _search(
-        ["--config", str(cfg), "--classifier", "demo", "--input", str(data), "--val-fraction", "0.25",
-         "--calibration", "none", "--trials", "2", "--workers", "1"]
-    )
-    assert code == 0
-    for trial in rep["trials"]:
-        assert trial["calibration"]["method"] == "none"
-        tuned = trial["calibration"]["tuned_thresholds"]
-        assert tuned
-        assert all(str(v["source"]).startswith("calibrated:val") for v in tuned.values())
-
-    code2, rep2 = _search(
-        ["--config", str(cfg), "--classifier", "demo", "--input", str(data),
-         "--calibration", "none", "--trials", "2", "--workers", "1"]
-    )
-    assert code2 == 0
-    for trial in rep2["trials"]:
-        tuned = trial["calibration"]["tuned_thresholds"]
-        assert tuned
-        assert all(str(v["source"]).startswith("calibrated:train") for v in tuned.values())
 
 
 def test_loop_pipeline_calibration_comment_matches_fit_split() -> None:

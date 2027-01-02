@@ -22,10 +22,12 @@ from hybrid_classifier.config.schema import (
     FeatureAdapterConfig,
     CalibrationConfig,
     HeadConfig,
+    HygieneConfig,
     JudgeConfig,
     MinerConfig,
     PrecheckConfig,
     PrecheckRuleConfig,
+    PromotionGatesConfig,
     RuntimeConfig,
     build_profile,
 )
@@ -37,11 +39,81 @@ from hybrid_classifier.estimators.policy import (
 from hybrid_classifier.models import PresetKind, ThresholdBand
 
 
+_TOP_LEVEL_KEYS = frozenset({"runtime", "encoder_cache", "presets", "classifiers"})
+_RUNTIME_KEYS = frozenset({"artifact_dir", "state_dir", "max_workers", "env_id"})
+_ENCODER_CACHE_KEYS = frozenset({"max_batch_size", "max_wait_ms", "embedding_cache"})
+_PRESET_KEYS = frozenset({
+    "objective", "low", "high", "gray_fallback", "preferred_error",
+    "precision_floor", "recall_floor", "rationale",
+})
+_CLASSIFIER_KEYS = frozenset({
+    "labels", "default_profile", "active_profiles", "profiles", "encoder",
+    "features", "head", "calibration", "judge", "preload", "task", "mode",
+    "target", "estimator", "buckets", "cascade_delimiter", "cascade_top2_fallback",
+    "miners", "precheck", "gates", "hygiene",
+})
+_ENCODER_KEYS = frozenset({
+    "type", "encoder_id", "revision", "device", "dtype", "dims", "model_name",
+    "strategy", "base_encoder", "input_dims", "epochs", "learning_rate", "l2",
+    "margin", "pairs_per_example", "lora_r", "lora_alpha", "lora_dropout",
+    "lora_target_modules", "batch_size", "seed", "checkpoint_dir", "backend",
+    "model_path", "onnx_path", "quantization", "quantize", "pooling",
+    "intra_op_num_threads",
+})
+_FEATURES_KEYS = frozenset({"type", "metadata_fields", "signal_keys", "include_text", "signal_prefix"})
+_HEAD_KEYS = frozenset({"type", "learning_rate", "epochs", "l2"})
+_CALIBRATION_KEYS = frozenset({"method", "bins"})
+_JUDGE_KEYS = frozenset({
+    "adapter", "mode", "max_calls_per_run", "max_concurrency", "queue_dir",
+    "command", "endpoint", "model", "api_key_env", "max_tokens_per_window",
+    "max_tokens", "lease_ttl_s", "timeout_s", "budget_window", "max_retries",
+    "pricing_table_version", "candidate_scope", "include_local_scores",
+    "local_scores_top_k", "poll_timeout_s",
+})
+_ESTIMATOR_KEYS = frozenset({"type", "l2", "members", "seed"})
+_BUCKETS_KEYS = frozenset({"edges", "labels"})
+_ESTIMATOR_PROFILE_KEYS = frozenset({"preset", "max_relative_width", "interval_z", "rationale"})
+_CLASSIFIER_PROFILE_KEYS = frozenset({
+    "preset", "low", "high", "classes", "gray_fallback", "preferred_error",
+    "rationale", "min_support_for_band", "max_gray_rate", "source_field",
+    "sources", "source_oof_fallback_min_positives", "source_oof_percentile",
+    "tail_block_max_score",
+})
+_MINER_KEYS = frozenset({
+    "type", "path", "limit", "only_escalated", "require_verdict",
+    "high_confidence_fp_threshold", "high_confidence_fn_threshold",
+    "boundary_center", "boundary_margin", "include_near_boundary",
+})
+_PRECHECK_KEYS = frozenset({"enabled", "preset", "labels", "rules"})
+_PRECHECK_RULE_KEYS = frozenset({"id", "kind", "label", "pattern", "field", "value", "limit", "ignore_case"})
+_GATES_KEYS = frozenset({
+    "min_f1_delta", "min_auc_delta", "min_f1", "min_auc",
+    "unseen_f1_floor", "unseen_floor", "recall_stance_floor",
+    "precision_stance_floor", "min_zero_llm_rate", "min_zero_llm_pct",
+    "max_latency_ms", "max_artifact_bytes",
+})
+_HYGIENE_KEYS = frozenset({
+    "forbidden_patterns", "hook_command", "check_label_leakage", "max_label_leakage_rate",
+})
+
+
+def _reject_unknown_keys(table: dict[str, Any], allowed: frozenset[str], section: str) -> None:
+    if not isinstance(table, dict):
+        raise ValueError(f"{section} must be a TOML table")
+    unknown = sorted(k for k in table if k not in allowed)
+    if unknown:
+        valid = ", ".join(sorted(allowed))
+        raise ValueError(
+            f"unknown key(s) in {section}: {', '.join(unknown)}; allowed keys: {valid}"
+        )
+
+
 def _parse_presets(raw_presets: dict[str, Any]) -> dict[PresetKind, PresetDefinition]:
     merged: dict[PresetKind, PresetDefinition] = dict(BUILTIN_PRESETS)
     for key, table in raw_presets.items():
         if key not in ("recall", "balanced", "precision"):
             raise ValueError(f"Unsupported preset name {key!r}; expected recall, balanced, or precision")
+        _reject_unknown_keys(table, _PRESET_KEYS, f"presets.{key}")
         preset_key: PresetKind = key
         base = merged[preset_key]
         low = float(table.get("low", base.default_band.low))
@@ -93,6 +165,7 @@ def _parse_estimator_profiles(
                 raise ValueError(f"estimator {name!r} references undefined profile {needed!r}")
     profiles: dict[str, EstimatorProfile] = {}
     for p_name, p_table in raw_profiles.items():
+        _reject_unknown_keys(p_table, _ESTIMATOR_PROFILE_KEYS, f"classifiers.{name}.profiles.{p_name}")
         preset_name = str(p_table.get("preset", p_name if p_name in BUILTIN_ESTIMATOR_PRESETS else "balanced"))
         if preset_name not in BUILTIN_ESTIMATOR_PRESETS:
             raise ValueError(f"unknown estimator preset {preset_name!r} for profile {p_name!r}")
@@ -115,6 +188,7 @@ def _parse_classifier(
     table: dict[str, Any],
     presets: dict[PresetKind, PresetDefinition],
 ) -> ClassifierConfig:
+    _reject_unknown_keys(table, _CLASSIFIER_KEYS, f"classifiers.{name}")
     labels = tuple(str(x) for x in table.get("labels", ()))
     raw_profiles = _profiles_table(name, table)
     task = str(table.get("task", table.get("mode", "classifier")))
@@ -133,6 +207,7 @@ def _parse_classifier(
     numeric_target = registry.has(task) and registry.get(task).uses_numeric_target()
     if not numeric_target:
         for p_name, p_table in raw_profiles.items():
+            _reject_unknown_keys(p_table, _CLASSIFIER_PROFILE_KEYS, f"classifiers.{name}.profiles.{p_name}")
             profiles[p_name] = build_profile(p_name, p_table, presets)
         for needed in (default_profile, *active_profiles):
             if needed not in profiles:
@@ -144,6 +219,7 @@ def _parse_classifier(
                     )
 
     enc_raw = table.get("encoder", {})
+    _reject_unknown_keys(enc_raw, _ENCODER_KEYS, f"classifiers.{name}.encoder")
     lora_targets_raw = enc_raw.get("lora_target_modules", ("query", "value"))
     encoder = EncoderConfig(
         type=str(enc_raw.get("type", "hash_projection")),
@@ -177,6 +253,7 @@ def _parse_classifier(
     )
 
     feat_raw = table.get("features", {})
+    _reject_unknown_keys(feat_raw, _FEATURES_KEYS, f"classifiers.{name}.features")
     features = FeatureAdapterConfig(
         type=str(feat_raw.get("type", "text")),
         metadata_fields=tuple(str(x) for x in feat_raw.get("metadata_fields", ())),
@@ -186,6 +263,7 @@ def _parse_classifier(
     )
 
     head_raw = table.get("head", {})
+    _reject_unknown_keys(head_raw, _HEAD_KEYS, f"classifiers.{name}.head")
     head = HeadConfig(
         type=str(head_raw.get("type", "linear_logistic")),
         learning_rate=float(head_raw.get("learning_rate", 0.2)),
@@ -197,6 +275,7 @@ def _parse_classifier(
     if isinstance(cal_raw, str):
         calibration = CalibrationConfig(method=cal_raw)
     elif isinstance(cal_raw, dict):
+        _reject_unknown_keys(cal_raw, _CALIBRATION_KEYS, f"classifiers.{name}.calibration")
         calibration = CalibrationConfig(
             method=str(cal_raw.get("method", "none")),
             bins=int(cal_raw.get("bins", 10)),
@@ -205,6 +284,7 @@ def _parse_classifier(
         calibration = CalibrationConfig()
 
     judge_raw = table.get("judge", {})
+    _reject_unknown_keys(judge_raw, _JUDGE_KEYS, f"classifiers.{name}.judge")
     max_tok_win = judge_raw.get("max_tokens_per_window")
     max_tok = judge_raw.get("max_tokens")
     judge = JudgeConfig(
@@ -237,6 +317,7 @@ def _parse_classifier(
     estimator_profiles: dict[str, EstimatorProfile] = {}
     buckets: BucketSpec | None = None
     est_raw = table.get("estimator", {})
+    _reject_unknown_keys(est_raw, _ESTIMATOR_KEYS, f"classifiers.{name}.estimator")
     estimator = EstimatorModelConfig(
         type=str(est_raw.get("type", "ridge_ensemble")),
         l2=float(est_raw.get("l2", 1.0)),
@@ -250,6 +331,7 @@ def _parse_classifier(
         profiles = {}
         buckets_raw = table.get("buckets")
         if buckets_raw:
+            _reject_unknown_keys(buckets_raw, _BUCKETS_KEYS, f"classifiers.{name}.buckets")
             buckets = BucketSpec(
                 edges=tuple(float(x) for x in buckets_raw.get("edges", ())),
                 labels=tuple(str(x) for x in buckets_raw.get("labels", ())),
@@ -258,9 +340,10 @@ def _parse_classifier(
     miners_raw = table.get("miners", ())
     miners: list[MinerConfig] = []
     if isinstance(miners_raw, (list, tuple)):
-        for m_tbl in miners_raw:
+        for idx, m_tbl in enumerate(miners_raw):
             if not isinstance(m_tbl, dict):
                 continue
+            _reject_unknown_keys(m_tbl, _MINER_KEYS, f"classifiers.{name}.miners[{idx}]")
             miners.append(
                 MinerConfig(
                     type=str(m_tbl.get("type", "escalation_log")),
@@ -307,6 +390,8 @@ def _parse_classifier(
         ),
         miners=tuple(miners),
         precheck=_parse_precheck(name, table),
+        gates=_parse_gates(name, table),
+        hygiene=_parse_hygiene(name, table),
     )
 
 
@@ -320,6 +405,7 @@ def _parse_precheck(name: str, table: dict[str, Any]) -> PrecheckConfig:
             f"classifier {name!r} precheck must be a table, for example "
             "[classifiers.<name>.precheck] with preset = 'ci_triage'"
         )
+    _reject_unknown_keys(raw, _PRECHECK_KEYS, f"classifiers.{name}.precheck")
     labels_raw = raw.get("labels", {})
     if labels_raw and not isinstance(labels_raw, dict):
         raise ValueError(
@@ -331,6 +417,7 @@ def _parse_precheck(name: str, table: dict[str, Any]) -> PrecheckConfig:
         for idx, rule in enumerate(rules_raw):
             if not isinstance(rule, dict):
                 raise ValueError(f"classifier {name!r} precheck.rules[{idx}] must be a table")
+            _reject_unknown_keys(rule, _PRECHECK_RULE_KEYS, f"classifiers.{name}.precheck.rules[{idx}]")
             label = rule.get("label")
             rules.append(
                 PrecheckRuleConfig(
@@ -356,6 +443,55 @@ def _parse_precheck(name: str, table: dict[str, Any]) -> PrecheckConfig:
     )
 
 
+def _opt_float(raw: dict[str, Any], key: str) -> float | None:
+    return None if raw.get(key) is None else float(raw[key])
+
+
+def _parse_gates(name: str, table: dict[str, Any]) -> PromotionGatesConfig:
+    raw = table.get("gates")
+    if raw is None:
+        return PromotionGatesConfig()
+    _reject_unknown_keys(raw, _GATES_KEYS, f"classifiers.{name}.gates")
+    unseen = raw.get("unseen_f1_floor")
+    if unseen is None:
+        unseen = raw.get("unseen_floor")
+    zero_llm = raw.get("min_zero_llm_rate")
+    if zero_llm is None and raw.get("min_zero_llm_pct") is not None:
+        pct = float(raw["min_zero_llm_pct"])
+        zero_llm = pct / 100.0 if pct > 1.0 else pct
+    return PromotionGatesConfig(
+        min_f1_delta=_opt_float(raw, "min_f1_delta"),
+        min_auc_delta=_opt_float(raw, "min_auc_delta"),
+        min_f1=_opt_float(raw, "min_f1"),
+        min_auc=_opt_float(raw, "min_auc"),
+        unseen_f1_floor=None if unseen is None else float(unseen),
+        recall_stance_floor=_opt_float(raw, "recall_stance_floor"),
+        precision_stance_floor=_opt_float(raw, "precision_stance_floor"),
+        min_zero_llm_rate=None if zero_llm is None else float(zero_llm),
+        max_latency_ms=_opt_float(raw, "max_latency_ms"),
+        max_artifact_bytes=None if raw.get("max_artifact_bytes") is None else int(raw["max_artifact_bytes"]),
+    )
+
+
+def _parse_hygiene(name: str, table: dict[str, Any]) -> HygieneConfig:
+    raw = table.get("hygiene")
+    if raw is None:
+        return HygieneConfig()
+    _reject_unknown_keys(raw, _HYGIENE_KEYS, f"classifiers.{name}.hygiene")
+    pats = raw.get("forbidden_patterns", ())
+    if isinstance(pats, str):
+        pats = (pats,)
+    hook = raw.get("hook_command", ())
+    if isinstance(hook, str):
+        hook = (hook,)
+    return HygieneConfig(
+        forbidden_patterns=tuple(str(p) for p in pats),
+        hook_command=tuple(str(c) for c in hook),
+        check_label_leakage=bool(raw.get("check_label_leakage", False)),
+        max_label_leakage_rate=float(raw.get("max_label_leakage_rate", 0.0)),
+    )
+
+
 def load_config_dict(
     data: dict[str, Any],
     *,
@@ -363,7 +499,9 @@ def load_config_dict(
 ) -> CatalogConfig:
     """build and validate a CatalogConfig from a parsed TOML dict plus CLI overrides."""
 
+    _reject_unknown_keys(data, _TOP_LEVEL_KEYS, "top-level config")
     rt_raw = data.get("runtime", {})
+    _reject_unknown_keys(rt_raw, _RUNTIME_KEYS, "runtime")
     runtime = RuntimeConfig(
         artifact_dir=str(rt_raw.get("artifact_dir", "artifacts")),
         state_dir=str(rt_raw.get("state_dir", "state")),
@@ -372,6 +510,7 @@ def load_config_dict(
     )
 
     ec_raw = data.get("encoder_cache", {})
+    _reject_unknown_keys(ec_raw, _ENCODER_CACHE_KEYS, "encoder_cache")
     encoder_cache = EncoderCacheConfig(
         max_batch_size=int(ec_raw.get("max_batch_size", 64)),
         max_wait_ms=int(ec_raw.get("max_wait_ms", 5)),
