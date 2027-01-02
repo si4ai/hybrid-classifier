@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.1 - 2027-01-02
+
+### changed
+
+- hc: use POSIX paths in TOML fixture for Windows compatibility
+
+### fixed
+
+- hc: preserve legacy signal behavior, truthful from-ledger/auto-export stats, and champion floor
+- export: report parity failures without masking the export error
+- tests: use os.pathsep for PYTHONPATH in hc-runtime CLI test
+- hc: resolve 13 workflow and runtime issues for 0.4.1
+
+### security & provenance
+
+- **rco security scan:** version `0.4.8`; outcome `not recorded` (findings: not recorded)
+- **scan classifiers:** none
+- **hc / hc-runtime:** version `hc 0.2.4`; verification `not recorded`
+- **shipped classifier bundles:** `hc_judge_router` (id=`v0001`, manifest_sha256=`e9e9de0a5fb210eb6b745ef8710db0db820559cf81986a547af25c15ca2def5b`, mode=`not recorded`); `hc_label_noise_triage` (id=`v0001`, manifest_sha256=`0911956da2c07497f4ca986b8fc45e85c1d09a2a42df519339faf6b1bb48ae7f`, mode=`not recorded`); `hc_warm_start_selector` (id=`v0001`, manifest_sha256=`af2cb184f01f21d237e0a2ec2a47b8bf9859a042d4d271b26699bce1221c5400`, mode=`not recorded`)
+
 ## 0.4.0 - 2027-01-01
 
 ### added
