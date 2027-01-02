@@ -30,6 +30,8 @@ Gate exit codes (`hc bundle score`, `hc bundle gate`, `tools/hc_gate.sh`): `0` a
 
 Self-hosted meta shadow log: `hc_judge_router`, `hc_label_noise_triage`, and `hc_warm_start_selector` log by default to `.hc/shadow/meta_shadow.jsonl`. `HC_META_SHADOW_LOG=<path>` redirects the JSONL file. `HC_META_SHADOW_LOG=off`, `0`, or `false` disables logging. Logging is fail-open and never changes stdout, routing, labels, search order, or the exit code.
 
+Local CLI telemetry (default ON): each CLI invocation appends one local JSONL event to `${XDG_STATE_HOME:-~/.local/state}/aed/telemetry.jsonl` (Windows: `%LOCALAPPDATA%/aed/telemetry.jsonl`, else `~/.local/state/aed/telemetry.jsonl`). No network transmission. Set `AED_TELEMETRY_PATH=off` (also `0`, `false`, `none`) to disable, or set it to a file path to write elsewhere (first non-empty entry when separated by the OS path separator). Write failures are silent. Event fields: `ts`, `tool`, `tool_version`, `cmd`, `exit_code`, `duration_ms`, `shown_bytes`, `raw_bytes`, `agent`, `host`. The command field records only the command name, never its arguments; `agent` is `AED_AGENT`, else `MILL_DESK`, else empty.
+
 Guides: [docs/build-your-own-classifier.md](docs/build-your-own-classifier.md), [docs/building-a-classifier.md](docs/building-a-classifier.md), [docs/standalone-bundles.md](docs/standalone-bundles.md), [docs/standalone-runtime-packaging.md](docs/standalone-runtime-packaging.md), [docs/telemetry-and-services.md](docs/telemetry-and-services.md), [docs/two-loop-manifests.md](docs/two-loop-manifests.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Classifiers across the si4ai ecosystem

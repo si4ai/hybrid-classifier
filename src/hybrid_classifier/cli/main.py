@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence
 
 from hybrid_classifier import __version__
 from hybrid_classifier.cli import output as cli_output
+from hybrid_classifier.cli import telemetry as cli_telemetry
 from hybrid_classifier.cli import usage as cli_usage
 from hybrid_classifier.cli.usage import SelfDescribingParser, apply_guides, emit_error
 from hybrid_classifier.config.loader import load_config
@@ -1477,9 +1478,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@cli_telemetry.recorded
 def main(argv: Sequence[str] | None = None) -> int:
     cli_usage.CURRENT_ARGV[:] = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
+    cli_telemetry.identify(parser, cli_usage.CURRENT_ARGV)
     args = parser.parse_args(argv)
     try:
         args.resolved_output_format = cli_output.resolve_output_format(args, cli_usage.CURRENT_ARGV)
