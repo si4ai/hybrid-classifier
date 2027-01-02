@@ -14,6 +14,11 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     import tomli as tomllib  # type: ignore[no-redef]
 
+from contextlib import contextmanager
+import os
+from typing import Iterator
+
+from hybrid_classifier.cli.main import _load_jsonl_items, _normalize_label_key_gold
 from hybrid_classifier.config.loader import load_config
 from hybrid_classifier.models import Item
 from hybrid_classifier.runtime.catalog import ClassifierCatalog
@@ -24,25 +29,26 @@ class EvalSuiteError(ValueError):
     """error for invalid eval-suite manifests."""
 
 
-def _load_jsonl(path: Path) -> tuple[list[Item], list[list[str]]]:
-    items: list[Item] = []
-    labels: list[list[str]] = []
-    for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        row = json.loads(stripped)
-        item_id = str(row.get("id", f"row-{idx}"))
-        text = str(row.get("text", ""))
-        meta = dict(row.get("metadata", {})) if isinstance(row.get("metadata"), Mapping) else {}
-        items.append(Item(id=item_id, text=text, metadata=meta))
-        if "labels" in row and isinstance(row["labels"], list):
-            labels.append([str(v) for v in row["labels"]])
-        elif "label" in row and row["label"] is not None:
-            labels.append([str(row["label"])])
-        else:
-            labels.append([])
-    return items, labels
+@contextmanager
+def _working_directory(path: Path) -> Iterator[None]:
+    prev = Path.cwd()
+    os.chdir(str(path))
+    try:
+        yield
+    finally:
+        os.chdir(str(prev))
+
+
+def _load_jsonl(
+    path: Path,
+    *,
+    cfg: Any | None = None,
+    classifier: str | None = None,
+) -> tuple[list[Item], list[list[str]]]:
+    items, gold = _load_jsonl_items(path)
+    if cfg is not None and classifier is not None:
+        gold = _normalize_label_key_gold(cfg, classifier, gold)
+    return items, gold
 
 
 def _eval_pack_inprocess(
@@ -59,16 +65,17 @@ def _eval_pack_inprocess(
     if not input_path.is_absolute():
         input_path = (cwd / input_path).resolve()
 
-    cfg = load_config(cfg_path)
-    catalog = ClassifierCatalog(cfg)
     classifier = str(pack["classifier"])
     profile = str(pack.get("profile", "balanced"))
-    items, gold = _load_jsonl(input_path)
-    spec = cfg.classifiers[classifier]
+    with _working_directory(cwd):
+        cfg = load_config(cfg_path)
+        catalog = ClassifierCatalog(cfg)
+        items, gold = _load_jsonl(input_path, cfg=cfg, classifier=classifier)
+        spec = cfg.classifiers[classifier]
 
-    t0 = time.perf_counter()
-    preds = catalog.predict(classifier, items, profiles=(profile,), allow_judge=False)
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        t0 = time.perf_counter()
+        preds = catalog.predict(classifier, items, profiles=(profile,), allow_judge=False)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
     per_item_ms = [elapsed_ms / max(1, len(items))] * len(items)
     metrics = compute_eval_metrics(
         preds,
@@ -123,7 +130,9 @@ def _eval_pack_subprocess(
             f"candidate binary exited {proc.returncode} on pack {pack.get('name')}: {proc.stderr.strip()}"
         )
     rows = json.loads(proc.stdout)
-    _, gold = _load_jsonl(input_path)
+    with _working_directory(cwd):
+        cfg = load_config(cfg_path)
+    _, gold = _load_jsonl(input_path, cfg=cfg, classifier=classifier)
     tp = fp = fn = 0
     for row, g in zip(rows, gold):
         gset = set(g)

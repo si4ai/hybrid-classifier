@@ -198,6 +198,34 @@ def _select_queue(ledger: Mapping[str, Any], *, classifier: str | None = None) -
     return queue
 
 
+def _resolve_run_path(raw: Any, ledger_dir: Path) -> str:
+    p = Path(str(raw))
+    if not p.is_absolute():
+        p = (ledger_dir / p).resolve()
+    return str(p)
+
+
+def _extract_cli_error_summary(stderr: str, stdout: str) -> str:
+    """Return the actionable error line from a failed hc train subprocess, skipping runpy warnings."""
+    for stream in (stderr, stdout):
+        lines = [
+            ln.strip()
+            for ln in stream.splitlines()
+            if ln.strip() and "RuntimeWarning:" not in ln and "<frozen runpy>" not in ln
+        ]
+        if not lines:
+            continue
+        joined = "\n".join(lines)
+        try:
+            obj = json.loads(joined)
+            if isinstance(obj, Mapping) and obj.get("error"):
+                return str(obj["error"])[:200]
+        except json.JSONDecodeError:
+            pass
+        return lines[-1][:200]
+    return (stderr or stdout).strip()[:200]
+
+
 def _default_wave_executor(
     classifier: str,
     entry: Mapping[str, Any],
@@ -209,38 +237,72 @@ def _default_wave_executor(
     cfg_raw = run_cfg.get("config") or entry.get("config")
     if not cfg_raw:
         raise LedgerError(f"queue entry {classifier!r} has no config path")
-    cfg_path = Path(str(cfg_raw))
-    if not cfg_path.is_absolute():
-        cfg_path = (ledger_dir / cfg_path).resolve()
+    cfg_path = _resolve_run_path(cfg_raw, ledger_dir)
+
+    extra_raw = run_cfg.get("extra_args")
+    extra_argv: list[str] = []
+    if isinstance(extra_raw, (list, tuple)):
+        extra_argv = [str(a) for a in extra_raw]
+    elif isinstance(extra_raw, str):
+        extra_argv = parse_command(extra_raw)
+    extra_flags = {tok.split("=", 1)[0] for tok in extra_argv if tok.startswith("--")}
 
     cmd = [
         sys.executable,
         "-m",
-        "hybrid_classifier.cli.main",
+        "hybrid_classifier",
         "train",
         "--config",
-        str(cfg_path),
+        cfg_path,
         "--classifier",
         classifier,
         "--json",
     ]
+
+    path_flag_mappings: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("--input", ("input", "train_data", "data")),
+        ("--val", ("val", "val_data")),
+        ("--test", ("test", "test_data")),
+        ("--distill-from", ("distill_from",)),
+        ("--baseline", ("baseline",)),
+        ("--hashes-file", ("hashes_file",)),
+        ("--test-once-marker", ("test_once_marker",)),
+    )
+    for flag, keys in path_flag_mappings:
+        if flag in extra_flags:
+            continue
+        for key in keys:
+            val = run_cfg.get(key)
+            if val is not None and str(val).strip():
+                cmd.extend([flag, _resolve_run_path(val, ledger_dir)])
+                break
+
+    scalar_flag_mappings: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("--group-by", ("group_by",)),
+        ("--seed", ("seed",)),
+        ("--folds", ("folds",)),
+        ("--test-sha256", ("test_sha256",)),
+        ("--search-budget", ("search_budget", "budget")),
+    )
+    for flag, keys in scalar_flag_mappings:
+        if flag in extra_flags:
+            continue
+        for key in keys:
+            val = run_cfg.get(key)
+            if val is not None:
+                cmd.extend([flag, str(val)])
+                break
+
     for flag, key in (
-        ("--data", "data"),
-        ("--train-data", "train_data"),
-        ("--val-data", "val_data"),
-        ("--test-data", "test_data"),
-        ("--group-by", "group_by"),
-        ("--seed", "seed"),
-        ("--budget", "budget"),
+        ("--calibrate-bands", "calibrate_bands"),
+        ("--check-label-leakage", "check_label_leakage"),
+        ("--search", "search"),
+        ("--augment", "augment"),
     ):
-        val = run_cfg.get(key)
-        if val is not None:
-            cmd.extend([flag, str(val)])
-    extra = run_cfg.get("extra_args")
-    if isinstance(extra, (list, tuple)):
-        cmd.extend(str(a) for a in extra)
-    elif isinstance(extra, str):
-        cmd.extend(parse_command(extra))
+        if flag not in extra_flags and bool(run_cfg.get(key)):
+            cmd.append(flag)
+
+    cmd.extend(extra_argv)
 
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     parsed: dict[str, Any] = {}
@@ -253,55 +315,80 @@ def _default_wave_executor(
             parsed = {}
 
     if proc.returncode != 0 and not parsed:
+        detail = _extract_cli_error_summary(proc.stderr, proc.stdout)
         return {
             "cycle_id": f"auto_{utc_now_iso()}",
             "gates_passed": False,
-            "gate_failures": [f"train_exit_{proc.returncode}:{proc.stderr.strip()[:200]}"],
+            "gate_failures": [f"train_exit_{proc.returncode}:{detail}"],
             "delta_vs_baseline": 0.0,
         }
 
     # Normalize unified hc train output into wave schema
+    test_eval = parsed.get("test_eval") if isinstance(parsed.get("test_eval"), Mapping) else {}
+    overall = test_eval.get("overall") if isinstance(test_eval.get("overall"), Mapping) else {}
+    deltas_block = test_eval.get("deltas") if isinstance(test_eval.get("deltas"), Mapping) else {}
+    gates_block = test_eval.get("gates") if isinstance(test_eval.get("gates"), Mapping) else {}
     gate_res = parsed.get("gate_result") if isinstance(parsed.get("gate_result"), Mapping) else {}
-    gates_passed = bool(
-        parsed.get("promoted", proc.returncode == 0)
-        and gate_res.get("passed", proc.returncode == 0)
-    )
+    preflight = parsed.get("preflight") if isinstance(parsed.get("preflight"), Mapping) else {}
+
+    if "gates_passed" in parsed:
+        gates_passed = bool(parsed["gates_passed"]) and (proc.returncode == 0)
+    else:
+        gates_passed = bool(
+            parsed.get("promoted", proc.returncode == 0)
+            and gate_res.get("passed", proc.returncode == 0)
+        )
     failures: list[str] = []
+    if isinstance(parsed.get("gate_failures"), list):
+        failures.extend(str(x) for x in parsed["gate_failures"])
     if isinstance(gate_res.get("failures"), list):
         failures.extend(str(x) for x in gate_res["failures"])
+    if not failures and isinstance(gates_block.get("checks"), list):
+        for chk in gates_block["checks"]:
+            if isinstance(chk, Mapping) and chk.get("passed") is False:
+                cname = str(chk.get("name") or "gate")
+                cdetail = str(chk.get("detail") or "").strip()
+                failures.append(f"{cname}: {cdetail}" if cdetail else cname)
     if proc.returncode != 0 and not failures:
         failures.append(f"train_exit_{proc.returncode}")
 
-    metrics = parsed.get("test_metrics") or parsed.get("metrics") or {}
+    metrics = parsed.get("test_metrics") or parsed.get("metrics") or overall or {}
     if not isinstance(metrics, Mapping):
         metrics = {}
-    primary_metric = str(run_cfg.get("primary_metric") or entry.get("primary_metric") or "micro_f1")
-    score = metrics.get(primary_metric)
-    if not isinstance(score, (int, float)):
-        score = metrics.get("micro_f1") or metrics.get("f1") or parsed.get("heldout_score")
+    primary_metric = str(run_cfg.get("primary_metric") or entry.get("primary_metric") or parsed.get("primary_metric") or "micro_f1")
+    score = parsed.get("heldout_score")
+    if not isinstance(score, (int, float)) or isinstance(score, bool):
+        score = metrics.get(primary_metric)
+    if not isinstance(score, (int, float)) or isinstance(score, bool):
+        score = metrics.get("micro_f1") or metrics.get("f1")
 
     prev_sb = entry.get("stat_block") if isinstance(entry.get("stat_block"), Mapping) else {}
     prev_score = prev_sb.get("heldout_score")
-    if parsed.get("delta_vs_baseline") is not None:
-        delta = float(parsed["delta_vs_baseline"])
-    elif isinstance(score, (int, float)) and isinstance(prev_score, (int, float)):
-        delta = float(score) - float(prev_score)
-    elif isinstance(score, (int, float)):
-        delta = float(score)
+    raw_delta = parsed.get("delta_vs_baseline")
+    if raw_delta is None and isinstance(deltas_block.get("overall_f1_delta"), (int, float)):
+        raw_delta = deltas_block["overall_f1_delta"]
+
+    delta: float | None
+    if isinstance(raw_delta, (int, float)) and not isinstance(raw_delta, bool):
+        delta = round(float(raw_delta), 6)
+    elif isinstance(score, (int, float)) and not isinstance(score, bool) and isinstance(prev_score, (int, float)) and not isinstance(prev_score, bool):
+        delta = round(float(score) - float(prev_score), 6)
+    elif isinstance(score, (int, float)) and not isinstance(score, bool):
+        delta = round(float(score), 6)
     else:
-        delta = 0.0 if not gates_passed else 0.001
+        delta = 0.0 if not gates_passed else None
 
     return {
         "cycle_id": str(parsed.get("version") or parsed.get("cycle_id") or f"wave_{utc_now_iso()}"),
         "artifact_dir": parsed.get("artifact_dir") or parsed.get("version_dir"),
         "primary_metric": primary_metric,
-        "heldout_score": float(score) if isinstance(score, (int, float)) else None,
-        "delta_vs_baseline": round(delta, 6),
-        "n_test": parsed.get("n_test") or metrics.get("n_samples"),
-        "latency_ms_p50": metrics.get("p50_ms") or parsed.get("latency_ms_p50"),
+        "heldout_score": float(score) if isinstance(score, (int, float)) and not isinstance(score, bool) else None,
+        "delta_vs_baseline": delta,
+        "n_test": parsed.get("n_test") or overall.get("n_samples") or metrics.get("n_samples"),
+        "latency_ms_p50": parsed.get("latency_ms_p50") or overall.get("latency_ms_p50") or metrics.get("p50_ms"),
         "artifact_bytes": parsed.get("artifact_bytes"),
         "hardware_target": str(run_cfg.get("hardware_target") or "cpu-fp32"),
-        "test_sha256": parsed.get("test_sha256"),
+        "test_sha256": parsed.get("test_sha256") or preflight.get("test_sha256"),
         "metrics": dict(metrics),
         "gates_passed": gates_passed,
         "gate_failures": failures,

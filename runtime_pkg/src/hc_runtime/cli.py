@@ -17,11 +17,38 @@ def _load_modules():
         return daemon, service_wrappers, signing, transposition, verify
 
 
+def _format_check_md(action: str, payload: dict[str, object]) -> str:
+    lines = [f"# hc-runtime {action}", ""]
+    for key in sorted(payload.keys()):
+        val = payload[key]
+        if isinstance(val, (dict, list)):
+            lines.append(f"- {key}: `{json.dumps(val, sort_keys=True)}`")
+        else:
+            lines.append(f"- {key}: {val}")
+    return "\n".join(lines)
+
+
+def _runtime_version() -> str:
+    try:
+        from hc_runtime import __version__ as rt_ver
+
+        return str(rt_ver)
+    except ImportError:
+        from hybrid_classifier import __version__ as hc_ver
+
+        return str(hc_ver)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     daemon, service_wrappers, signing, transposition, verify = _load_modules()
     parser = argparse.ArgumentParser(
         prog="hc-runtime",
         description="standalone verified bundle runner (verify, parity, score, gate, serve).",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"hc-runtime {_runtime_version()}",
     )
     sub = parser.add_subparsers(dest="action", required=True)
 
@@ -38,6 +65,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if name in ("parity", "score", "gate"):
             p.add_argument("--require-provider", choices=["cpu", "gpu", "any"], default="cpu")
             p.add_argument("--runtime", default=None)
+        if name in ("verify", "parity"):
+            p.add_argument("--format", dest="output_format", choices=["json", "md"], default="json")
+            p.add_argument("--json", dest="as_json", action="store_true", help="emit JSON output.")
         if name == "parity":
             p.add_argument("--eps", type=float, default=2e-5, help="numeric tolerance for logits, scores, and margins (default 2e-5).")
         if name in ("score", "gate"):
@@ -46,6 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             p.add_argument("--profile", default="balanced")
             p.add_argument("--label", default=None)
             p.add_argument("--format", dest="decision_format", choices=["json", "md", "jsonl"], default="json")
+            p.add_argument("--json", dest="as_json", action="store_true", help="emit JSON output.")
         if name == "gate":
             p.add_argument("--gray-exit-code", type=int, default=2)
             p.add_argument("--fail-on-gray", action="store_true")
@@ -76,7 +107,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             policy=policy,
             allowed_artifact_types=("onnx_classifier", "linear_classifier"),
         )
-        print(json.dumps(res.to_dict(), sort_keys=True))
+        out_fmt = "json" if getattr(args, "as_json", False) else getattr(args, "output_format", "json")
+        if out_fmt == "md":
+            print(_format_check_md("verify", res.to_dict()))
+        else:
+            print(json.dumps(res.to_dict(), sort_keys=True))
         return 0 if res.ok else 1
 
     consumer = transposition.ConsumerPolicy(require_provider=args.require_provider)
@@ -89,7 +124,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             consumer_policy=consumer,
             eps=args.eps,
         )
-        print(json.dumps(res.to_dict(), sort_keys=True))
+        out_fmt = "json" if getattr(args, "as_json", False) else getattr(args, "output_format", "json")
+        if out_fmt == "md":
+            print(_format_check_md("parity", res.to_dict()))
+        else:
+            print(json.dumps(res.to_dict(), sort_keys=True))
         return 0 if res.ok else 1
 
     # score / gate
@@ -131,7 +170,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps({"error": str(exc)}, sort_keys=True), file=sys.stderr)
         return 4
 
-    print(transposition.format_decision(decisions if len(decisions) > 1 else decisions[0], args.decision_format))
+    dec_fmt = "json" if getattr(args, "as_json", False) else args.decision_format
+    print(transposition.format_decision(decisions if len(decisions) > 1 else decisions[0], dec_fmt))
     code = transposition.decision_exit_code(decisions)
     if args.action == "gate" and code == 2:
         return 1 if args.fail_on_gray else int(args.gray_exit_code)

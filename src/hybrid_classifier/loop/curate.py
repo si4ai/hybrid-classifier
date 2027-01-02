@@ -108,9 +108,13 @@ def rows_from_records(records: Iterable[dict[str, Any]]) -> list[LabeledRow]:
             text_val = f"{rec['text_a']} || {rec['text_b']}"
         else:
             raise ValueError(f"record {idx} is missing 'text'")
+        if isinstance(rec.get("signals"), dict):
+            for sk, sv in rec["signals"].items():
+                if sk not in meta:
+                    meta[sk] = sv
         for key, val in rec.items():
             # estimator targets and pair sides ride in metadata.
-            if key not in {"id", "text", "labels", "group", "metadata"} and key not in meta:
+            if key not in {"id", "text", "labels", "group", "metadata", "signals"} and key not in meta:
                 meta[key] = val
         group = str(rec.get("group", meta.get("group", "")) or "")
         rows.append(
