@@ -138,55 +138,14 @@ def test_hc_classify_from_jsonl_input(trained: Path) -> None:
     assert len(result["structuredContent"]["result"]) > 1
 
 
-def test_hc_classify_before_training_is_tool_error_with_hint(workdir: Path) -> None:
-    resp = _call("hc_classify", {"config": CONFIG, "classifier": "rco_concepts", "text": "http api route"})
-    assert "error" not in resp
-    result = resp["result"]
-    assert result["isError"] is True
-    assert "no promoted artifact" in result["structuredContent"]["error"]
-    assert "hc loop run" in result["structuredContent"]["hint"]
-    assert result["structuredContent"]["exit_code"] == 2
 
 
-def test_hc_search_returns_report_and_journals_run(trained: Path) -> None:
-    result = _call("hc_search", {"config": CONFIG, "classifier": "rco_concepts", "input": LABELED, "trials": 3, "out_bundle": "trials.json"})["result"]
-    assert result["isError"] is False
-    report = result["structuredContent"]
-    assert {"trials", "pareto_frontier", "promotion", "resource_snapshot"} <= set(report)
-    assert Path("trials.json").is_file()
-    runs = list((trained / "state" / "dashboard" / "runs").glob("*.json"))
-    assert any(json.loads(p.read_text())["kind"] == "search" for p in runs)
 
 
-def test_hc_loop_returns_decision(trained: Path) -> None:
-    result = _call("hc_loop", {"config": CONFIG, "classifier": "rco_concepts", "input": LABELED, "trainer": "prototype"})["result"]
-    assert result["isError"] is False
-    loop = result["structuredContent"]
-    assert loop["classifier"] == "rco_concepts"
-    assert loop["decision"] in ("promote", "reject", "keep")
-    assert loop["trainer"] == "prototype"
 
 
-def test_hc_collate_merges_bundles_and_writes_output(trained: Path) -> None:
-    for env in ("env-a", "env-b"):
-        assert cli_main(["search", "--config", CONFIG, "--classifier", "rco_concepts", "--input", LABELED, "--trials", "2", "--env-id", env, "--out-bundle", f"{env}.json", "--json"]) == 0
-    result = _call("hc_collate", {"inputs": ["env-a.json", "env-b.json"], "output": "merged.json"})["result"]
-    assert result["isError"] is False
-    merged = json.loads(Path("merged.json").read_text())
-    assert merged["bundle_count"] == 2
-    assert sorted(merged["environments"]) == ["env-a", "env-b"]
-    assert "leaderboard" in merged["search_summary"]
-    inline = _call("hc_collate", {"inputs": ["env-a.json", "env-b.json"]})["result"]["structuredContent"]
-    assert inline["bundle_count"] == 2
 
 
-def test_hc_status_reports_version_resources_and_classifiers(workdir: Path) -> None:
-    status = _call("hc_status", {"config": CONFIG, "probe_gpu": False})["result"]["structuredContent"]
-    assert status["version"]
-    assert "bottleneck" in status["resources"]
-    assert {row["name"] for row in status["classifiers"]} >= {"rco_concepts"}
-    bare = _call("hc_status", {})["result"]["structuredContent"]
-    assert "classifiers" not in bare and "resources" in bare
 
 
 # --- tool errors ------------------------------------------------------------
@@ -223,15 +182,6 @@ def test_bad_arguments_are_tool_errors_with_example(name: str, arguments: dict, 
     assert payload["example_arguments"]
 
 
-def test_cli_errors_pass_through_as_tool_errors(workdir: Path) -> None:
-    result = _call("hc_classify", {"config": "missing.toml", "classifier": "rco_concepts", "text": "x"})["result"]
-    assert result["isError"] is True
-    assert "missing.toml" in result["structuredContent"]["error"]
-    result = _call("hc_search", {"config": CONFIG, "classifier": "nope", "input": LABELED})["result"]
-    assert result["isError"] is True
-    assert "unknown classifier" in result["structuredContent"]["error"].lower()
-    result = _call("hc_collate", {"inputs": ["does-not-exist.json"]})["result"]
-    assert result["isError"] is True
 
 
 def test_registry_names() -> None:

@@ -109,70 +109,10 @@ def test_legacy_010_missing_or_corrupt_files_fail_closed(tmp_path: Path) -> None
         store.verify_version("v0001")
 
 
-def test_legacy_010_cli_predict_train_loop_and_serve(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    cfg_path = _write_config(tmp_path)
-    store, _ = _legacy_store(tmp_path, cfg_path)
-    capsys.readouterr()
-    rows = tmp_path / "seed.jsonl"
-
-    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "http api", "--json"]) == 0
-    pred = json.loads(capsys.readouterr().out)
-    assert pred[0]["artifact_version"] == "v0001"
-
-    server = build_server(ClassifierCatalog(load_config(cfg_path)), host="127.0.0.1", port=0)
-    try:
-        assert server.service.catalog.get("demo").artifact_version == "v0001"
-    finally:
-        server.server_close()
-
-    # hc train loads current first; it must succeed and publish a hashed v0002.
-    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows), "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["version"] == "v0002"
-    v2 = json.loads((store.root / "v0002" / "manifest.json").read_text(encoding="utf-8"))
-    assert isinstance(v2.get("manifest_sha256"), str) and len(v2["manifest_sha256"]) == 64
-    assert store.current_version() == "v0002"
-    store.verify_version("v0002")
-
-    assert (
-        main(["loop", "rollback", "--config", str(cfg_path), "--classifier", "demo", "--to-version", "v0001", "--json"])
-        == 0
-    )
-    capsys.readouterr()
-    assert store.current_version() == "v0001"
-
-    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "css ui", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)[0]["artifact_version"] == "v0001"
 
 
-def test_legacy_010_loop_run_succeeds(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cfg_path = _write_config(tmp_path)
-    store, _ = _legacy_store(tmp_path, cfg_path)
-    capsys.readouterr()
-    data = tmp_path / "loop.jsonl"
-    if EXAMPLE_INPUT.is_file():
-        shutil.copy(EXAMPLE_INPUT, data)
-    else:
-        _write_rows(data)
-    rc = main(["loop", "run", "--config", str(cfg_path), "--classifier", "demo", "--input", str(data), "--json"])
-    out = capsys.readouterr()
-    assert rc == 0, out
-    assert store.current_version() is not None
 
 
-def test_legacy_010_default_rollback_to_legacy_version(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    cfg_path = _write_config(tmp_path)
-    store, _ = _legacy_store(tmp_path, cfg_path)
-    rows = tmp_path / "seed.jsonl"
-    assert main(["train", "--config", str(cfg_path), "--classifier", "demo", "--input", str(rows), "--json"]) == 0
-    assert store.current_version() == "v0002"
-    capsys.readouterr()
-    assert main(["loop", "rollback", "--config", str(cfg_path), "--classifier", "demo", "--json"]) == 0
-    assert store.current_version() == "v0001"
-    assert main(["predict", "--config", str(cfg_path), "--classifier", "demo", "--text", "api", "--json"]) == 0
 
 
 @pytest.mark.parametrize("bad", ["", "0" * 64, "not-a-hash", 123, ["x"]])

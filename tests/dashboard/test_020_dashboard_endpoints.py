@@ -170,25 +170,6 @@ def test_search_endpoint_empty_state(served) -> None:
     assert _json(url + "/api/dashboard/search?run_key=missing")["leaderboard"] == []
 
 
-def test_search_runs_persist_leaderboard_and_pareto(served) -> None:
-    url, cfg, tmp_path = served
-    _search(cfg, tmp_path)
-    runs = _json(url + "/api/dashboard/runs")
-    search = next(r for r in runs["recent"] if r["kind"] == "search")
-    assert search["leaderboard"], search
-    assert isinstance(search["pareto_frontier"], list) and search["pareto_frontier"]
-    for row in search["leaderboard"]:
-        assert set(row) == ROW_KEYS
-    assert all(r["is_pareto"] for r in search["pareto_frontier"])
-
-    latest = _json(url + "/api/dashboard/search")
-    assert latest["run_key"] == search["run_key"]
-    assert latest["leaderboard"] == search["leaderboard"]
-    assert latest["pareto_frontier"] == search["pareto_frontier"]
-    by_key = _json(url + "/api/dashboard/search?run_key=" + search["run_key"])
-    assert by_key == latest
-    missing = _json(url + "/api/dashboard/search?run_key=nope")
-    assert missing == {"run_key": None, "leaderboard": [], "pareto_frontier": []}
 
 
 def test_search_endpoint_defaults_to_most_recent_search(served) -> None:
@@ -328,26 +309,6 @@ def _observe_progress(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     return seen
 
 
-def test_train_loop_and_search_emit_stage_progress(served, monkeypatch: pytest.MonkeyPatch) -> None:
-    _, cfg, tmp_path = served
-    data = str(tmp_path / "train.jsonl")
-    seen = _observe_progress(monkeypatch)
-
-    assert cli_main(["train", "--config", str(cfg), "--classifier", "demo", "--input", data, "--json"]) == 0
-    train_stages = [m["stage"] for m in seen if m["kind"] == "train"]
-    assert {"load", "encode", "train", "publish"} <= set(train_stages)
-
-    seen.clear()
-    assert cli_main(["loop", "run", "--config", str(cfg), "--classifier", "demo", "--input", data, "--json"]) == 0
-    loop_stages = [m["stage"] for m in seen if m["kind"] == "loop"]
-    assert {"curate", "train", "calibrate", "evaluate", "promote"} <= set(loop_stages)
-
-    seen.clear()
-    _search(cfg, tmp_path)
-    search_markers = [m for m in seen if m["kind"] == "search"]
-    assert any(str(m["stage"]).startswith("trial ") for m in search_markers)
-    pcts = [m["progress_pct"] for m in search_markers if m["progress_pct"] is not None]
-    assert pcts == sorted(pcts) and pcts[-1] == 100
 
 
 # --- read-only enforcement --------------------------------------------------

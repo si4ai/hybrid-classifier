@@ -90,17 +90,17 @@ def default(tmp_path):
 @pytest.mark.parametrize("value", [None, ""])
 def test_default_path_appends_one_event_per_invocation(tmp_path, env, value):
     assert not default(tmp_path).parent.exists()
-    first = run(env, "list", "--config", "examples/hybrid-classifier.toml", "--json",
+    first = run(env, "train", "--validate-only", "--config", "examples/hybrid-classifier.toml", "--json",
                 AED_TELEMETRY_PATH=value)
     second = run(env, "--version", AED_TELEMETRY_PATH=value)
     assert first.returncode == second.returncode == 0, (first.stderr, second.stderr)
     rows = events(default(tmp_path))
-    assert [r["cmd"] for r in rows] == ["hc list", "hc"]
+    assert [r["cmd"] for r in rows] == ["hc train", "hc"]
     assert [r["exit_code"] for r in rows] == [0, 0]
     assert [r["shown_bytes"] for r in rows] == [len(first.stdout), len(second.stdout)]
     assert rows[0]["shown_bytes"] > 0
     assert rows[0]["agent"] == ""
-    disabled = run(env, "list", "--config", "examples/hybrid-classifier.toml", "--json",
+    disabled = run(env, "train", "--validate-only", "--config", "examples/hybrid-classifier.toml", "--json",
                    AED_TELEMETRY_PATH="off")
     assert (disabled.returncode, disabled.stdout, disabled.stderr) == (
         first.returncode, first.stdout, first.stderr)
@@ -142,7 +142,7 @@ def test_opt_out_writes_nothing_and_preserves_stdout(tmp_path, env, monkeypatch,
     assert telemetry.telemetry_path() is None
     assert command([]) == 0
     assert seen[0] is before and sys.stdout is before
-    assert cli.main(["list", "--config", "examples/hybrid-classifier.toml"]) == 0
+    assert cli.main(["train", "--validate-only", "--config", "examples/hybrid-classifier.toml"]) == 0
     assert not default(tmp_path).parent.exists()
     assert not (tmp_path / "home" / ".local").exists()
 
@@ -190,18 +190,18 @@ def test_agent_selection_and_utf8(tmp_path, env, agent, desk, expected):
 
 
 @pytest.mark.parametrize("args,cmd,code", [
-    (["monitor", "--json"], "hc monitor", 0),
-    (["--format", "json", "monitor"], "hc monitor", 0),
-    (["--format=json", "monitor"], "hc monitor", 0),
-    (["--md", "monitor"], "hc monitor", 0),
+    (["train", "--validate-only", "--config", "examples/hybrid-classifier.toml", "--json"], "hc train", 0),
+    (["--format", "json", "train", "--validate-only", "--config", "examples/hybrid-classifier.toml"], "hc train", 0),
+    (["--format=json", "train", "--validate-only", "--config", "examples/hybrid-classifier.toml"], "hc train", 0),
+    (["--md", "train", "--validate-only", "--config", "examples/hybrid-classifier.toml"], "hc train", 0),
     (["train", "--help"], "hc train", 0),
     (["--help"], "hc", 0),
     ([], "hc", 2),
     (["unknown-private-command"], "hc", 2),
     (["train", "--config", "private-config-path"], "hc train", 2),
-    (["list", "--config", "private-config-path"], "hc list", 2),
-    (["monitor", "--format", "secret-value"], "hc monitor", 2),
-    (["--json", "monitor", "--md"], "hc monitor", 2),
+    (["train", "--validate-only", "--config", "private-config-path"], "hc train", 2),
+    (["train", "--format", "secret-value"], "hc train", 2),
+    (["--json", "train", "--md"], "hc train", 2),
 ])
 def test_cli_commands_and_errors_record_no_arguments(tmp_path, env, args, cmd, code):
     before = sys.stdout
@@ -266,7 +266,7 @@ def test_write_failure_does_not_change_cli_output(tmp_path, env, kind):
     else:
         target = blocker / "events.jsonl"
     try:
-        for args in (["--version"], ["train"], ["list", "--config", "missing-config.toml"]):
+        for args in (["--version"], ["train"], ["train", "--validate-only", "--config", "missing-config.toml"]):
             baseline = run(env, *args, AED_TELEMETRY_PATH="off")
             actual = run(env, *args, AED_TELEMETRY_PATH=target)
             assert (actual.returncode, actual.stdout, actual.stderr) == (
@@ -281,14 +281,14 @@ def test_setup_and_serialization_failures_are_silent(tmp_path, env, monkeypatch,
     def fail(*args, **kwargs):
         raise OSError("unavailable")
 
-    baseline = cli.main(["monitor", "--json"])
+    baseline = cli.main(["train", "--validate-only", "--config", "examples/hybrid-classifier.toml", "--json"])
     expected = capsys.readouterr()
     if failure == "telemetry_path":
         monkeypatch.setattr(telemetry, "telemetry_path", fail)
     else:
         monkeypatch.setattr(telemetry.socket, "gethostname", fail)
     before = sys.stdout
-    assert cli.main(["monitor", "--json"]) == baseline
+    assert cli.main(["train", "--validate-only", "--config", "examples/hybrid-classifier.toml", "--json"]) == baseline
     actual = capsys.readouterr()
     assert json.loads(actual.out).keys() == json.loads(expected.out).keys()
     assert actual.err == expected.err == ""

@@ -44,13 +44,10 @@ dims = 64
         encoding="utf-8",
     )
 
-    assert main(["validate-config", "--config", str(cfg_path), "--json"]) == 0
+    assert main(["train", "--validate-only", "--config", str(cfg_path), "--json"]) == 0
     val_out = json.loads(capsys.readouterr().out)
     assert val_out["valid"] is True
-
-    assert main(["list", "--config", str(cfg_path), "--json"]) == 0
-    list_out = json.loads(capsys.readouterr().out)
-    assert list_out[0]["name"] == "demo"
+    assert val_out["classifiers"][0]["name"] == "demo"
 
     assert (
         main(
@@ -62,7 +59,9 @@ dims = 64
                 "demo",
                 "--input",
                 str(train_path),
-                "--calibrate-bands", "--json"]
+                "--calibrate-bands",
+                "--json",
+            ]
         )
         == 0
     )
@@ -84,7 +83,9 @@ dims = 64
                 "--profile",
                 "precision",
                 "--text",
-                "http rest api endpoint", "--json"]
+                "http rest api endpoint",
+                "--json",
+            ]
         )
         == 0
     )
@@ -94,24 +95,21 @@ dims = 64
     assert (
         main(
             [
-                "eval",
+                "train",
+                "--eval-only",
                 "--config",
                 str(cfg_path),
                 "--classifier",
                 "demo",
                 "--input",
                 str(train_path),
-                "--profile",
-                "recall",
-                "--profile",
-                "precision", "--json"]
+                "--profiles",
+                "recall,precision",
+                "--json",
+            ]
         )
         == 0
     )
     eval_out = json.loads(capsys.readouterr().out)
-    assert "precision" in eval_out["recall"]
-    assert "recall" in eval_out["recall"]
-
-    assert main(["monitor", "--stage", "smoke", "--no-gpu", "--json"]) == 0
-    mon_out = json.loads(capsys.readouterr().out)
-    assert mon_out["stage"] == "smoke"
+    assert "precision" in eval_out["test_eval"]["by_profile"]["recall"]
+    assert "recall" in eval_out["test_eval"]["by_profile"]["recall"]

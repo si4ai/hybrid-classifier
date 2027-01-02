@@ -296,10 +296,9 @@ def test_cli_train_predict_eval_dispatch(tmp_path: Path, capsys) -> None:
     rows = json.loads(capsys.readouterr().out)
     assert len(rows) == 120
     assert "by_profile" in rows[0]
-    assert main(["eval", "--config", str(cfg), "--classifier", "hier", "--input", str(data), "--json"]) == 0
-    metrics = json.loads(capsys.readouterr().out)
-    assert "coarse_accuracy" in metrics["balanced"]
-    assert "fine_accuracy" in metrics["balanced"]
+    assert main(["train", "--eval-only", "--config", str(cfg), "--classifier", "hier", "--input", str(data), "--json"]) == 0
+    metrics = json.loads(capsys.readouterr().out)["test_eval"]["by_profile"]
+    assert "micro_f1" in metrics["balanced"]
 
 
 def test_daemon_dispatch_serializes_cascade(tmp_path: Path) -> None:

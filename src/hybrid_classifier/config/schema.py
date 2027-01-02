@@ -168,6 +168,49 @@ class MinerConfig:
 
 
 @dataclass(frozen=True)
+class PromotionGatesConfig:
+    """Declarative promotion gates evaluated on single-shot locked test metrics."""
+
+    min_f1_delta: float | None = None
+    min_auc_delta: float | None = None
+    min_f1: float | None = None
+    min_auc: float | None = None
+    unseen_f1_floor: float | None = None
+    recall_stance_floor: float | None = None
+    precision_stance_floor: float | None = None
+    min_zero_llm_rate: float | None = None
+    max_latency_ms: float | None = None
+    max_artifact_bytes: int | None = None
+
+    def has_any(self) -> bool:
+        return any(
+            v is not None
+            for v in (
+                self.min_f1_delta,
+                self.min_auc_delta,
+                self.min_f1,
+                self.min_auc,
+                self.unseen_f1_floor,
+                self.recall_stance_floor,
+                self.precision_stance_floor,
+                self.min_zero_llm_rate,
+                self.max_latency_ms,
+                self.max_artifact_bytes,
+            )
+        )
+
+
+@dataclass(frozen=True)
+class HygieneConfig:
+    """Generic configurable pre-flight hygiene and label-leakage checks."""
+
+    forbidden_patterns: tuple[str, ...] = ()
+    hook_command: tuple[str, ...] = ()
+    check_label_leakage: bool = False
+    max_label_leakage_rate: float = 0.0
+
+
+@dataclass(frozen=True)
 class EstimatorModelConfig:
     """estimator strategy selection: ridge (single) or ridge_ensemble (bootstrap)."""
 
@@ -201,6 +244,8 @@ class ClassifierConfig:
     cascade_top2_fallback: bool | None = None
     miners: tuple[MinerConfig, ...] = ()
     precheck: PrecheckConfig = field(default_factory=PrecheckConfig)
+    gates: PromotionGatesConfig = field(default_factory=PromotionGatesConfig)
+    hygiene: HygieneConfig = field(default_factory=HygieneConfig)
 
     @property
     def is_estimator(self) -> bool:
@@ -240,7 +285,27 @@ class ClassifierConfig:
                 labels=self.labels,
                 task=self.task,
             )
+        self._validate_gates_and_hygiene()
         return
+
+    def _validate_gates_and_hygiene(self) -> None:
+        g = self.gates
+        for fname in ("min_f1", "min_auc", "unseen_f1_floor", "recall_stance_floor", "precision_stance_floor", "min_zero_llm_rate"):
+            val = getattr(g, fname)
+            if val is not None and not (0.0 <= val <= 1.0):
+                raise ValueError(f"classifier {self.name!r} gates.{fname} must be between 0 and 1")
+        if g.max_latency_ms is not None and g.max_latency_ms <= 0.0:
+            raise ValueError(f"classifier {self.name!r} gates.max_latency_ms must be positive")
+        if g.max_artifact_bytes is not None and g.max_artifact_bytes <= 0:
+            raise ValueError(f"classifier {self.name!r} gates.max_artifact_bytes must be positive")
+        h = self.hygiene
+        if not (0.0 <= h.max_label_leakage_rate <= 1.0):
+            raise ValueError(f"classifier {self.name!r} hygiene.max_label_leakage_rate must be between 0 and 1")
+        for pat in h.forbidden_patterns:
+            try:
+                re.compile(pat)
+            except re.error as exc:
+                raise ValueError(f"classifier {self.name!r} hygiene.forbidden_patterns invalid regex {pat!r}: {exc}") from exc
 
     def _validate_classifier(self) -> None:
         if not self.labels:

@@ -113,13 +113,13 @@ def test_train_and_eval_with_label_string_match_labels_list(tmp_path: Path) -> N
         )
         assert proc.returncode == 0, proc.stderr
         proc = _cli(
-            "eval", "--config", "hc.toml", "--classifier", "setup_issue",
+            "train", "--eval-only", "--config", "hc.toml", "--classifier", "setup_issue",
             "--input", str(data), "--json", cwd=work,
         )
         assert proc.returncode == 0, proc.stderr
-        metrics = json.loads(proc.stdout)["balanced"]
-        results[key] = (_bias(work), metrics["per_label"]["setup_issue"]["support"], metrics["micro_f1"])
-    assert results["label"][1] == 30.0
+        metrics = json.loads(proc.stdout)["test_eval"]["by_profile"]["balanced"]
+        results[key] = (_bias(work), metrics["n_items"], metrics["micro_f1"])
+    assert results["label"][1] == 60
     assert results["label"][0] != -20.0
     assert results["label"] == pytest.approx(results["labels"])
 

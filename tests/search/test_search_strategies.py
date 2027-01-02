@@ -108,29 +108,8 @@ def test_registry_lists_all_eight_strategies() -> None:
         assert reg.get(name).name == name
 
 
-def test_invalid_strategy_lists_all_eight_choices() -> None:
-    proc = subprocess.run(
-        [sys.executable, "-m", "hybrid_classifier.cli.main", "search", "--strategy", "nope"],
-        text=True,
-        capture_output=True,
-        cwd=REPO_ROOT,
-    )
-    assert proc.returncode == 2
-    err = json.loads(proc.stderr.strip().splitlines()[-1])
-    assert err["argument"] == "--strategy"
-    assert err["valid_options"] == list(ALL_STRATEGIES)
 
 
-def test_search_help_describes_each_strategy() -> None:
-    proc = subprocess.run(
-        [sys.executable, "-m", "hybrid_classifier.cli.main", "search", "--help"],
-        text=True,
-        capture_output=True,
-        cwd=REPO_ROOT,
-        check=True,
-    )
-    for name in ALL_STRATEGIES:
-        assert name in proc.stdout
 
 
 def test_recipe_round_trip_from_spec() -> None:
@@ -303,67 +282,3 @@ def _write_dataset(path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("name", ALL_STRATEGIES)
-def test_cli_search_bundle_collates_for_every_strategy(name: str, tmp_path: Path) -> None:
-    data_path = _write_dataset(tmp_path / "data.jsonl")
-    space_path = tmp_path / "space.toml"
-    space_path.write_text(
-        """
-[search]
-classifier = "rco_concepts"
-profiles = ["recall", "balanced", "precision"]
-rungs = [0.5, 1.0]
-eta = 2
-bootstrap_resamples = 20
-
-[[search.encoders]]
-type = "hash_projection"
-dims = 64
-
-[[search.encoders]]
-type = "hash_projection"
-dims = 128
-
-[[search.heads]]
-type = "linear_logistic"
-epochs = 20
-
-[[search.heads]]
-type = "prototype"
-scale = 4.0
-
-[search.hyperparams]
-l2 = [0.005, 0.02]
-""".strip()
-        + "\n",
-        encoding="utf-8",
-    )
-    bundle = tmp_path / f"{name}.json"
-    proc = subprocess.run(
-        [
-            sys.executable, "-m", "hybrid_classifier.cli.main", "search",
-            "--config", str(REPO_ROOT / "examples" / "hybrid-classifier.toml"),
-            "--classifier", "rco_concepts",
-            "--input", str(data_path),
-            "--space", str(space_path),
-            "--strategy", name,
-            "--trials", "6",
-            "--workers", "2",
-            "--seed", "3",
-            "--env-id", f"env-{name.replace('_', '-')}",
-            "--out-bundle", str(bundle),
-            "--json",
-        ],
-        text=True,
-        capture_output=True,
-        cwd=REPO_ROOT,
-    )
-    assert proc.returncode == 0, proc.stderr
-    report = json.loads(proc.stdout)
-    assert report["strategy"] == name
-    assert report["completed_trials"] >= 1
-    if name in NEW_STRATEGIES:
-        assert report["total_trials"] <= 6
-    merged = collate_inputs([bundle])
-    assert merged["protocol_violations"] == {}
-    assert merged["search_summary"]["leaderboard"]

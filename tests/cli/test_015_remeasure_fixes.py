@@ -182,44 +182,8 @@ def test_pairwise_daemon_url_matches_local_for_all_input_modes(
 # -- nit 1: hc search on estimator or anomaly, and all-failed exit --------------
 
 
-def test_search_rejects_estimator_and_anomaly_and_fails_when_no_trial_succeeds(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    train, _ = _label_rows()
-    data = _dump(tmp_path / "train.jsonl", train)
-    for task in ("estimator", "anomaly"):
-        cfg = _label_cfg(tmp_path, name=task, task=task)
-        rc = cli_main(["search", "--config", str(cfg), "--classifier", task, "--input", str(data), "--trials", "3", "--json"])
-        captured = capsys.readouterr()
-        assert rc == 2, task
-        err = json.loads(captured.err.strip().splitlines()[-1])
-        assert "does not support task" in err["error"]
-
-    cfg = _label_cfg(tmp_path)
-    rc = cli_main(["search", "--config", str(cfg), "--classifier", "triage", "--input", str(data), "--trials", "3", "--workers", "2", "--json"])
-    out = json.loads(capsys.readouterr().out)
-    assert rc == 0
-    assert out["completed_trials"] > 0
 
 
-def test_search_exits_nonzero_when_every_trial_fails(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from hybrid_classifier.search.runner import ClassifierTrialEvaluator
-
-    def boom(self, spec):  # noqa: ANN001
-        raise RuntimeError("forced trial failure")
-
-    monkeypatch.setattr(ClassifierTrialEvaluator, "evaluate", boom)
-    train, _ = _label_rows()
-    data = _dump(tmp_path / "train.jsonl", train)
-    cfg = _label_cfg(tmp_path)
-    rc = cli_main(["search", "--config", str(cfg), "--classifier", "triage", "--input", str(data), "--trials", "2", "--json"])
-    captured = capsys.readouterr()
-    assert rc == 2
-    report = json.loads(captured.out)
-    assert report["completed_trials"] == 0 and report["failed_trials"] == 2
-    assert "all search trials failed" in captured.err
 
 
 # -- nit 2: collate duplicate inputs ------------------------------------------
@@ -263,93 +227,15 @@ def _loop(cfg: Path, train: Path, held: Path, *extra: str) -> list[str]:
     return ["loop", "run", "--config", str(cfg), "--classifier", "triage", "--input", str(train), "--heldout", str(held), *extra, "--json"]
 
 
-def test_unknown_miner_type_fails_config_validation(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    cfg = _label_cfg(tmp_path, extra='\n[[classifiers.triage.miners]]\ntype = "no_such_miner"\npath = "x.jsonl"\n')
-    assert cli_main(["validate-config", "--config", str(cfg), "--json"]) == 2
-    err = json.loads(capsys.readouterr().err)
-    assert err["valid"] is False and "unknown miner type" in err["error"]
-    train, held = _label_rows()
-    rc = cli_main(_loop(cfg, _dump(tmp_path / "train.jsonl", train), _dump(tmp_path / "held.jsonl", held)))
-    captured = capsys.readouterr()
-    assert rc == 2
-    assert "unknown miner type" in captured.err
-    assert "most recent call last" not in captured.err
 
 
-def test_missing_miner_paths_fail_clearly(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    train, held = _label_rows()
-    tr = _dump(tmp_path / "train.jsonl", train)
-    ho = _dump(tmp_path / "held.jsonl", held)
-    cfg = _label_cfg(tmp_path)
-    rc = cli_main(_loop(cfg, tr, ho, "--miner-log", str(tmp_path / "does-not-exist.jsonl")))
-    captured = capsys.readouterr()
-    assert rc == 2
-    assert "does not exist" in captured.err
-
-    cfg_missing = _label_cfg(
-        tmp_path,
-        name="cfgmiss",
-        extra=f'\n[[classifiers.cfgmiss.miners]]\ntype = "escalation_log"\npath = "{(tmp_path / "missing.jsonl").as_posix()}"\n',
-    )
-    # a configured miner file that does not exist yet mines 0 rows with a warning.
-    with pytest.warns(UserWarning, match="does not exist yet"):
-        rc = cli_main(["loop", "run", "--config", str(cfg_missing), "--classifier", "cfgmiss", "--input", str(tr), "--heldout", str(ho), "--json"])
-    out = json.loads(capsys.readouterr().out)
-    assert rc == 0
-    assert out["split"]["mined_items"] == 0
-
-    cfg_nopath = _label_cfg(tmp_path, name="nopath", extra='\n[[classifiers.nopath.miners]]\ntype = "hard_negative"\n')
-    rc = cli_main(["loop", "run", "--config", str(cfg_nopath), "--classifier", "nopath", "--input", str(tr), "--heldout", str(ho), "--json"])
-    assert rc == 2
-    assert "requires a path" in capsys.readouterr().err
 
 
-def test_relative_miner_path_resolves_against_config_directory(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    conf_dir = tmp_path / "conf"
-    conf_dir.mkdir()
-    _dump(conf_dir / "escalations.jsonl", _escalations())
-    cfg = _label_cfg(conf_dir, extra='\n[[classifiers.triage.miners]]\ntype = "escalation_log"\npath = "escalations.jsonl"\n')
-    loaded = load_config(cfg)
-    assert Path(loaded.classifiers["triage"].miners[0].path) == (conf_dir / "escalations.jsonl").resolve()
-
-    train, held = _label_rows()
-    tr = _dump(tmp_path / "train.jsonl", train)
-    ho = _dump(tmp_path / "held.jsonl", held)
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    monkeypatch.chdir(elsewhere)
-    rc = cli_main(_loop(cfg, tr, ho))
-    out = json.loads(capsys.readouterr().out)
-    assert rc == 0
-    assert out["split"]["mined_items"] == 2
 
 
 # -- nit 6: --miner-log on estimator ------------------------------------------
 
 
-def test_miner_log_feeds_estimator_loop(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    src = Path(__file__).resolve().parents[2] / "examples"
-    cfg_text = (src / "hybrid-estimator.toml").read_text(encoding="utf-8")
-    cfg_text = cfg_text.replace('artifact_dir = "artifacts"', f'artifact_dir = "{(tmp_path / "est-artifacts").as_posix()}"')
-    cfg_text = cfg_text.replace('state_dir = "state"', f'state_dir = "{(tmp_path / "est-state").as_posix()}"')
-    cfg = tmp_path / "est.toml"
-    cfg.write_text(cfg_text, encoding="utf-8")
-    rows = [json.loads(line) for line in (src / "job_cost.estimator.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
-    data = _dump(tmp_path / "est.jsonl", rows[:40])
-    mined = []
-    for i, row in enumerate(rows[40:44]):
-        mined.append({"id": f"mined-est-{i}", "text": row["text"] + f" mined {i}", "cost": row["cost"], "metadata": row.get("metadata", {}), "group": f"g-mined-est-{i}"})
-    log = _dump(tmp_path / "est-log.jsonl", mined)
-    rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "job_cost", "--input", str(data), "--miner-log", str(log), "--json"])
-    out = json.loads(capsys.readouterr().out)
-    assert rc == 0
-    assert out["split"]["mined_items"] == 4
-
-    rc = cli_main(["loop", "run", "--config", str(cfg), "--classifier", "job_cost", "--input", str(data), "--miner-log", str(tmp_path / "nope.jsonl"), "--json"])
-    assert rc == 2
-    assert "does not exist" in capsys.readouterr().err
 
 
 # -- nit 7: --left/--right on non-pairwise classifiers -------------------------

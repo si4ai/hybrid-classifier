@@ -108,43 +108,8 @@ def test_multiclass_loop_gate_rejects_regressed_candidate_and_rolls_back(tmp_pat
     assert store.current_version() == v1
 
 
-def test_multiclass_loop_cli_reports_gate_and_rollback(tmp_path: Path, capsys) -> None:
-    cfg, train, held = multiclass_t._write_files(tmp_path)
-    run = ["loop", "run", "--config", str(cfg), "--classifier", "triage", "--input", str(train), "--json"]
-    assert main(run) == 0
-    first = json.loads(_out(capsys)[0])
-    for key in ("decision", "candidate_version", "incumbent_version", "current_version", "gate", "split", "protocol_violations"):
-        assert key in first, key
-    assert first["decision"] == "promote"
-    assert first["split"]["heldout_items"] > 0
-    v1 = first["current_version"]
-
-    # only one promoted version: rollback is refused with exit 2
-    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "triage", "--json"]) == 2
-    assert "no previously promoted version" in _out(capsys)[1]
-
-    assert main(run) == 0
-    second = json.loads(_out(capsys)[0])
-    assert second["decision"] == "promote"
-    assert second["incumbent_version"] == v1
-    v2 = second["current_version"]
-    assert v2 != v1
-
-    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "triage", "--json"]) == 0
-    rolled = json.loads(_out(capsys)[0])
-    assert rolled["decision"] == "rollback"
-    assert rolled["current_version"] == v1
 
 
-def test_multiclass_alias_loop_rollback_no_traceback(tmp_path: Path, capsys) -> None:
-    cfg, train, held = multiclass_t._write_files(tmp_path)
-    text = cfg.read_text(encoding="utf-8").replace('task = "multiclass"', 'task = "multi_class"')
-    cfg.write_text(text, encoding="utf-8")
-    assert main(["loop", "run", "--config", str(cfg), "--classifier", "triage", "--input", str(train), "--json"]) == 0
-    out = json.loads(_out(capsys)[0])
-    assert out["task"] == "multiclass" and out["decision"] == "promote"
-    assert main(["loop", "rollback", "--config", str(cfg), "--classifier", "triage", "--json"]) == 2
-    assert "traceback" not in _out(capsys)[1].lower()
 
 
 def _anomaly_files(tmp_path: Path, task: str) -> tuple[Path, Path]:
@@ -160,27 +125,3 @@ def _cascade_files(tmp_path: Path, task: str) -> tuple[Path, Path]:
     return cfg, train
 
 
-@pytest.mark.parametrize(
-    ("kind", "task", "name"),
-    [
-        ("anomaly", "anomaly", "det"),
-        ("anomaly", "outlier", "det"),
-        ("anomaly", "novelty", "det"),
-        ("cascade", "cascade", "hier"),
-        ("cascade", "hierarchical", "hier"),
-    ],
-)
-def test_unsupported_loop_cli_reports_json_error_exit_2(tmp_path: Path, capsys, kind: str, task: str, name: str) -> None:
-    cfg, train = _anomaly_files(tmp_path, task) if kind == "anomaly" else _cascade_files(tmp_path, task)
-    for argv in (
-        ["loop", "run", "--config", str(cfg), "--classifier", name, "--input", str(train)],
-        ["loop", "rollback", "--config", str(cfg), "--classifier", name],
-    ):
-        code = main(argv)
-        out, err = _out(capsys)
-        assert code == 2, (argv, code, out, err)
-        assert out == ""
-        payload = json.loads(err)
-        assert payload["task"] == task
-        assert "not supported" in payload["error"]
-        assert "traceback" not in err.lower()

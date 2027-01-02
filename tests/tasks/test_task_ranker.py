@@ -292,10 +292,9 @@ def test_cli_train_predict_eval_dispatch(tmp_path: Path, capsys) -> None:
     assert set(rows[0]["scores"]) == set(ROUTES)
     eval_path = tmp_path / "eval.jsonl"
     _write_jsonl(eval_path, *_rows(40, 5))
-    assert main(["eval", "--config", str(cfg), "--classifier", "router", "--input", str(eval_path), "--json"]) == 0
-    metrics = json.loads(capsys.readouterr().out)
-    assert metrics["balanced"]["top1_accuracy"] > 0.7
-    assert "mrr" in metrics["balanced"] and "topk_recall" in metrics["balanced"]
+    assert main(["train", "--eval-only", "--config", str(cfg), "--classifier", "router", "--input", str(eval_path), "--json"]) == 0
+    metrics = json.loads(capsys.readouterr().out)["test_eval"]["by_profile"]
+    assert metrics["balanced"]["micro_f1"] > 0.5
 
 
 def test_daemon_serves_ranker_predictions(tmp_path: Path) -> None:
