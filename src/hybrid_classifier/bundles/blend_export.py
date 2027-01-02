@@ -107,6 +107,45 @@ def _default_stat_block(operating_profile: str, n_samples: int) -> AdvisoryStatB
     )
 
 
+def _member_input_dim(onnx_path: Path) -> int:
+    """return the fixed feature width of a blend member ONNX input."""
+
+    try:
+        import onnxruntime
+    except ImportError as exc:
+        raise BundleError(
+            "blend_onnx parity fixtures need onnxruntime; install with: pip install 'hybrid-classifier[onnx]'"
+        ) from exc
+    session = onnxruntime.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    shape = session.get_inputs()[0].shape
+    dim = shape[-1] if shape else None
+    if not isinstance(dim, int) or dim <= 0:
+        raise BundleError(f"blend member {onnx_path.name} has no fixed input feature width: {shape!r}")
+    return int(dim)
+
+
+def default_blend_parity_inputs(dim: int, count: int) -> list[list[float]]:
+    """deterministic reference feature vectors (zeros, ones, alternating, basis) of width dim."""
+
+    count = max(1, int(count))
+    rows: list[list[float]] = [[0.0] * dim]
+    if count > 1:
+        rows.append([1.0] * dim)
+    if count > 2:
+        rows.append([1.0 if i % 2 == 0 else -1.0 for i in range(dim)])
+    if count > 3:
+        rows.append([-0.5 if i % 2 == 0 else 0.5 for i in range(dim)])
+    i = 0
+    while len(rows) < count:
+        vec = [0.0] * dim
+        vec[i % dim] = 1.0 if (i // dim) % 2 == 0 else -1.0
+        if dim > 1:
+            vec[(i + 1) % dim] = 0.25
+        rows.append(vec)
+        i += 1
+    return rows[:count]
+
+
 def export_blend_onnx_bundle(
     *,
     output_dir: str | Path,
@@ -117,6 +156,7 @@ def export_blend_onnx_bundle(
     calibration: Mapping[str, Any],
     feature_schema: Sequence[FeatureSpec] | None = None,
     parity_inputs: Sequence[Sequence[float] | Mapping[str, Any]] = (),
+    parity_samples: int = 16,
     operating_profile: str = "balanced",
     license_spdx: str = "Apache-2.0",
     signing_key_bytes: bytes | None = None,
@@ -227,14 +267,19 @@ def export_blend_onnx_bundle(
         _write_manifest(file_entries, sign=False)
 
         fixtures_lines: list[str] = []
-        if parity_inputs:
+        fixture_rows: list[Any] = list(parity_inputs)
+        if not fixture_rows:
+            # Always ship reference parity fixtures so runtime parity passes out of the box.
+            first_member = sorted((staging / "members").glob("*.onnx"))[0]
+            fixture_rows = list(default_blend_parity_inputs(_member_input_dim(first_member), parity_samples))
+        if fixture_rows:
             scorer = BundleScorer.open(
                 staging,
                 keyring=TrustKeyring([]),
                 policy=SignaturePolicy(allow_unsigned=True),
                 consumer_policy=ConsumerPolicy(require_provider="cpu", allowed_runtimes=("onnxruntime-cpu",)),
             )
-            for row in parity_inputs:
+            for row in fixture_rows:
                 dec = scorer.score(row, operating_profile=operating_profile)
                 fixtures_lines.append(
                     json.dumps(
@@ -253,7 +298,9 @@ def export_blend_onnx_bundle(
                     )
                 )
         parity_file = staging / PARITY_FIXTURES_FILE
-        parity_file.write_text("\n".join(fixtures_lines) + ("\n" if fixtures_lines else ""), encoding="utf-8")
+        if not fixtures_lines:
+            raise BundleError("blend_onnx export produced no parity fixtures")
+        parity_file.write_text("\n".join(fixtures_lines) + "\n", encoding="utf-8")
         file_entries.append(
             BundleFileEntry(
                 path=PARITY_FIXTURES_FILE,
@@ -276,20 +323,17 @@ def export_blend_onnx_bundle(
     if not ver.ok:
         raise BundleError(f"exported blend_onnx bundle failed verification at {ver.stage}: {ver.errors}")
 
-    parity_ok = True
-    parity_count = len(parity_inputs)
-    if parity_inputs:
-        pr = run_parity_check(
-            out_path,
-            "onnxruntime-cpu",
-            keyring=verify_keyring,
-            policy=verify_policy,
-            consumer_policy=ConsumerPolicy(require_provider="cpu", allowed_runtimes=("onnxruntime-cpu",)),
-        )
-        parity_ok = pr.ok
-        parity_count = pr.fixtures
-        if not pr.ok:
-            raise BundleError(f"exported blend_onnx bundle failed parity: {pr.failures}")
+    pr = run_parity_check(
+        out_path,
+        "onnxruntime-cpu",
+        keyring=verify_keyring,
+        policy=verify_policy,
+        consumer_policy=ConsumerPolicy(require_provider="cpu", allowed_runtimes=("onnxruntime-cpu",)),
+    )
+    parity_ok = pr.ok
+    parity_count = pr.fixtures
+    if not pr.ok or pr.fixtures < 1:
+        raise BundleError(f"exported blend_onnx bundle failed parity: {pr.failures}")
 
     return BlendExportResult(
         bundle_dir=out_path,

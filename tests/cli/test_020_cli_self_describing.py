@@ -30,6 +30,7 @@ COMMANDS = [
     ["recipe", "show"],
     ["recipe", "init"],
     ["recipe", "run"],
+    ["recipe", "score"],
     ["gate"],
     ["gate", "calibrate"],
     ["gate", "verify"],

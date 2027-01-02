@@ -1,4 +1,4 @@
-"""CLI subcommands for hc recipe (list, show, init, run)."""
+"""CLI subcommands for hc recipe (list, show, init, run, score)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from hybrid_classifier.bundles.signing import TrustKeyring
-from hybrid_classifier.recipes.engine import run_recipe
+from hybrid_classifier.recipes.engine import run_recipe, score_recipe_run
 from hybrid_classifier.recipes.gpu_stack import GpuDependencyError
 from hybrid_classifier.recipes.loader import init_recipe, list_recipes, load_recipe
 from hybrid_classifier.recipes.schema import RecipeValidationError
@@ -81,7 +81,13 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    sign_pem = Path(args.sign_key).read_bytes() if args.sign_key else None
+    sign_pem = None
+    if args.sign_key:
+        try:
+            sign_pem = Path(args.sign_key).read_bytes()
+        except OSError as exc:
+            print(json.dumps({"error": f"cannot read --sign-key: {exc}"}))
+            return 2
     keyring = TrustKeyring.from_file(args.keyring) if args.keyring else None
     try:
         res = run_recipe(
@@ -104,14 +110,55 @@ def _cmd_run(args: argparse.Namespace) -> int:
     except (RecipeValidationError, GpuDependencyError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}))
         return 2
-    _emit(res.to_dict(), args, f"hc recipe run ({res.recipe_name})")
+    payload = res.to_dict()
+    if args.score_input or args.score_out:
+        if not args.score_input or not args.score_out:
+            print(json.dumps({"error": "--score-input and --score-out must be passed together"}))
+            return 2
+        try:
+            scored = score_recipe_run(
+                args.out,
+                args.score_input,
+                args.score_out,
+                keyring=keyring,
+                allow_unsigned=keyring is None,
+            )
+        except (ValueError, OSError) as exc:
+            print(json.dumps({"error": str(exc)}))
+            return 2
+        payload["scored_rows"] = scored["rows"]
+        payload["score_out"] = scored["out"]
+    _emit(payload, args, f"hc recipe run ({res.recipe_name})")
+    return 0
+
+
+def _cmd_score(args: argparse.Namespace) -> int:
+    keyring = TrustKeyring.from_file(args.keyring) if args.keyring else None
+    try:
+        scored = score_recipe_run(
+            args.run_dir,
+            args.input,
+            args.out,
+            bundle_dir=args.bundle,
+            operating_profile=args.profile,
+            keyring=keyring,
+            allow_unsigned=(not args.require_signature) and keyring is None,
+        )
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"error": str(exc)}))
+        return 2
+    except Exception as exc:  # bundle verification or runtime failure
+        print(json.dumps({"error": str(exc)}))
+        return 2
+    summary = {k: v for k, v in scored.items() if k != "records"}
+    _emit(summary, args, "hc recipe score")
     return 0
 
 
 def register_recipe_subcommand(subparsers: Any) -> None:
     p_rec = subparsers.add_parser(
         "recipe",
-        help="declarative TOML recipe catalog and runner (list, show, init, run).",
+        help="declarative TOML recipe catalog and runner (list, show, init, run, score).",
         description=(
             "Run or inspect declarative TOML recipes. Built-ins live in packaged builtins/ "
             "(cpu-fast, cpu-distill, gpu-stack, veto-recall-1). Unnamed 'hc recipe run' uses "
@@ -151,8 +198,20 @@ def register_recipe_subcommand(subparsers: Any) -> None:
     p_run.add_argument("--prior-oof", default=None, help="optional prior champion OOF probabilities JSON for logit blending")
     p_run.add_argument("--gate-spec", default=None, help="optional external gate_spec.json overriding [gate]")
     p_run.add_argument("--locked-test-sha256", default=None, help="locked test SHA-256 hash only (never reads test)")
-    p_run.add_argument("--sign-key", default=None, help="optional Ed25519 private key PEM path to sign exported bundle")
+    p_run.add_argument("--sign-key", default=None, help="optional Ed25519 private key file to sign exported bundle: PEM, base64, or 32 raw bytes")
+    p_run.add_argument("--score-input", default=None, help="optional eval/test JSONL to score after the run (only read when passed)")
+    p_run.add_argument("--score-out", default=None, help="output path for --score-input probabilities (.jsonl or .json)")
     p_run.add_argument("--key-id", default=None, help="key_id matching --sign-key")
     p_run.add_argument("--keyring", default=None, help="trust keyring JSON path to verify signed bundle")
     p_run.add_argument("--license", choices=("Apache-2.0", "MIT"), default=None, help="bundle SPDX license override")
     p_run.set_defaults(func=_cmd_run)
+
+    p_score = rec_sub.add_parser("score", help="score eval/test JSONL rows with a finished recipe run (saved featurizer + bundle).")
+    p_score.add_argument("--run-dir", required=True, help="recipe run output directory containing featurizer.json and bundle/")
+    p_score.add_argument("--input", required=True, help="JSONL rows to score")
+    p_score.add_argument("--out", required=True, help="output probabilities path (.jsonl rows with prob, or .json object with probs)")
+    p_score.add_argument("--bundle", default=None, help="bundle directory (default: <run-dir>/bundle)")
+    p_score.add_argument("--profile", default="balanced", help="operating profile (default: balanced)")
+    p_score.add_argument("--keyring", default=None, help="trust keyring JSON path to verify a signed bundle")
+    p_score.add_argument("--require-signature", action="store_true", help="fail if the bundle signature cannot be verified")
+    p_score.set_defaults(func=_cmd_score)

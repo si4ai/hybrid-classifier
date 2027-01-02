@@ -26,7 +26,13 @@ from hybrid_classifier.bundles.manifest import (
     stage_bundle_atomic,
 )
 from hybrid_classifier.bundles.onnx_builder import build_head_onnx_bytes, resolve_export_format
-from hybrid_classifier.bundles.signing import Ed25519Provider, SignaturePolicy, sign_manifest
+from hybrid_classifier.bundles.signing import (
+    Ed25519Provider,
+    SignatureError,
+    SignaturePolicy,
+    load_ed25519_private_key_file,
+    sign_manifest,
+)
 from hybrid_classifier.bundles.transposition import (
     CALIBRATION_FILE,
     LINEAR_HEAD_FILE,
@@ -753,17 +759,10 @@ def _routing_stats(fixtures: Sequence[Mapping[str, Any]]) -> dict[str, float]:
 
 
 def _load_signing_key(path: str | Path) -> bytes:
-    data = Path(path).read_bytes()
-    if len(data) == 32:
-        return data
-    text = data.decode("ascii", errors="strict").strip()
     try:
-        raw = base64.b64decode(text, validate=True)
-    except Exception as exc:
-        raise ExportError("signing key must be 32 raw bytes or base64 of 32 bytes") from exc
-    if len(raw) != 32:
-        raise ExportError("signing key must decode to 32 bytes")
-    return raw
+        return load_ed25519_private_key_file(path)
+    except SignatureError as exc:
+        raise ExportError(f"invalid signing key: {exc}") from exc
 
 
 def _infer_target_perf_range(

@@ -154,6 +154,7 @@ GUIDES: dict[str, CommandGuide] = {
             "hc recipe show cpu-distill",
             "hc recipe init --from cpu-distill --output recipe.toml",
             "hc recipe run --train splits/train.jsonl --out out/ --json",
+            "hc recipe score --run-dir out/ --input splits/eval.jsonl --out out/eval_probs.jsonl --json",
         ),
         defaults=("unnamed 'hc recipe run' uses ./recipe.toml if present, else cpu-distill (with --teacher-oof) or cpu-fast.",),
         precedence="precedence: named runs resolve explicit .toml path -> --recipes-dir/<name>.toml -> ./recipes/<name>.toml -> built-in <name>.toml.",
@@ -185,6 +186,19 @@ GUIDES: dict[str, CommandGuide] = {
         ),
         defaults=("unnamed run uses ./recipe.toml if present, else cpu-distill with --teacher-oof or cpu-fast.",),
         precedence="precedence: CLI --gate-spec/--license/--classifier flags override the resolved .toml recipe.",
+    ),
+    "hc recipe score": CommandGuide(
+        example="hc recipe score --run-dir out/ --input splits/eval.jsonl --out out/eval_probs.jsonl --json",
+        examples=(
+            "hc recipe score --run-dir out/ --input splits/eval.jsonl --out out/eval_probs.jsonl --json",
+            "hc recipe score --run-dir out/ --input splits/eval.jsonl --out out/eval_probs.json --keyring keys.json --require-signature",
+        ),
+        defaults=(
+            "uses <run-dir>/featurizer.json saved by 'hc recipe run' and <run-dir>/bundle; --bundle overrides the bundle.",
+            "--out ending in .json writes an object with a probs list; otherwise JSONL rows with index, prob, logit, decision.",
+            "unsigned bundles are accepted unless --require-signature or --keyring is given.",
+        ),
+        precedence="precedence: --bundle overrides <run-dir>/bundle; --profile defaults to balanced.",
     ),
     "hc gate": CommandGuide(
         example="hc gate calibrate --oof out/oof_probs.json --out out/ --json",

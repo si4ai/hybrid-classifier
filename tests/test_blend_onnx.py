@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
+import subprocess
+import sys
 import math
 from pathlib import Path
 import pytest
@@ -18,7 +22,10 @@ from hybrid_classifier.bundles.transposition import (
 )
 from hybrid_classifier.bundles.verify import verify_bundle
 
-onnxruntime = pytest.importorskip("onnxruntime")
+# skip (not module-level importorskip) so selected test ids still collect when onnxruntime is absent
+pytestmark = pytest.mark.skipif(
+    importlib.util.find_spec("onnxruntime") is None, reason="onnxruntime not installed"
+)
 
 
 def _write_linear_onnx(path: Path, weights: list[float], bias: float, label: str = "pos") -> Path:
@@ -163,3 +170,163 @@ def test_blend_onnx_rejects_tampered_member_sha256(tmp_path: Path) -> None:
 
     with pytest.raises(TranspositionError, match="digest"):
         scorer.score([1.0, 0.0], operating_profile="balanced")
+
+
+def _stage_standalone_runtime(tmp_path: Path) -> Path:
+    """build runtime_pkg into an isolated tree; returns runtime_pkg/src for PYTHONPATH."""
+
+    import shutil
+
+    repo = Path(__file__).resolve().parents[1]
+    stage = tmp_path / "rt_stage"
+    shutil.copytree(repo / "runtime_pkg", stage / "runtime_pkg")
+    shutil.copytree(repo / "src" / "hybrid_classifier" / "bundles", stage / "src" / "hybrid_classifier" / "bundles")
+    (stage / "tools").mkdir(exist_ok=True)
+    shutil.copy2(repo / "tools" / "build_runtime_pkg.py", stage / "tools" / "build_runtime_pkg.py")
+    subprocess.run([sys.executable, str(stage / "tools" / "build_runtime_pkg.py")], check=True, capture_output=True)
+    return stage / "runtime_pkg" / "src"
+
+
+def _rt_env(rt_src: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(rt_src)
+    env.pop("PYTHONHOME", None)
+    return env
+
+
+@pytest.mark.parametrize("combine", ["logit_weighted_sum", "softmax_avg"])
+def test_signed_blend_recipe_runtime_verify_score_parity(tmp_path: Path, combine: str) -> None:
+    from hybrid_classifier.recipes.engine import run_recipe
+
+    m0 = _write_linear_onnx(tmp_path / "m0.onnx", [1.0, -0.5], 0.1)
+    m1 = _write_linear_onnx(tmp_path / "m1.onnx", [0.4, 0.8], -0.2)
+    priv, pub = Ed25519Provider.generate_keypair()
+    pem = _raw_to_pem(priv)
+    key_path = tmp_path / "sign.pem"
+    key_path.write_bytes(pem)
+    import base64
+
+    keyring_path = tmp_path / "keyring.json"
+    keyring_path.write_text(
+        json.dumps({"keys": [{"key_id": "blend-test-key", "alg": "ed25519", "pubkey_b64": base64.b64encode(pub).decode("ascii")}]}),
+        encoding="utf-8",
+    )
+    recipe = tmp_path / "blend.toml"
+    recipe.write_text(
+        '[recipe]\nschema_version = "hc.recipe.v1"\nname = "signed-blend"\n\n'
+        '[train]\nkind = "blend_onnx"\n\n'
+        f'[blend]\ncombine = "{combine}"\n\n'
+        '[[members]]\nonnx = "m0.onnx"\nweight = 0.6\n\n'
+        '[[members]]\nonnx = "m1.onnx"\nweight = 0.4\n\n'
+        '[export]\nartifact_type = "blend_onnx"\nlicense = "Apache-2.0"\n',
+        encoding="utf-8",
+    )
+    from hybrid_classifier.cli.main import main as hc_main
+
+    out = tmp_path / "run"
+    assert hc_main([
+        "recipe", "run", str(recipe), "--out", str(out), "--sign-key", str(key_path),
+        "--key-id", "blend-test-key", "--keyring", str(keyring_path), "--json",
+    ]) == 0
+    bundle = out / "bundle"
+    fixtures = [line for line in (bundle / "parity_fixtures.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(fixtures) >= 1
+    manifest = json.loads((bundle / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["artifact_type"] == "blend_onnx"
+    assert manifest["signatures"][0]["key_id"] == "blend-test-key"
+
+    keyring = TrustKeyring([TrustAnchor.from_public_key("blend-test-key", "ed25519", pub)])
+    ver = verify_bundle(bundle, keyring, policy=SignaturePolicy(allow_unsigned=False))
+    assert ver.ok, ver.errors
+
+    rt_src = _stage_standalone_runtime(tmp_path)
+    env = _rt_env(rt_src)
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import hc_runtime, hc_runtime.cli as c; from hc_runtime._bundles import verify; "
+            "print(hc_runtime.__file__); print(c._load_modules()[-1].__name__)",
+        ],
+        env=env, capture_output=True, text=True, check=True,
+    )
+    probe_lines = probe.stdout.strip().splitlines()
+    assert Path(probe_lines[0]).resolve().is_relative_to(rt_src.resolve())
+    assert probe_lines[1] == "hc_runtime._bundles.verify"
+    kr = _write_runtime_keyring(tmp_path, pub)
+    for action in ("verify", "parity"):
+        proc = subprocess.run(
+            [sys.executable, "-m", "hc_runtime.cli", action, str(bundle), "--keyring", str(kr)],
+            env=env, capture_output=True, text=True,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        payload = json.loads(proc.stdout)
+        assert payload["ok"] is True
+        if action == "verify":
+            assert payload["verified_key_ids"] == ["blend-test-key"]
+        else:
+            assert payload["fixtures"] == len(fixtures)
+    row = json.dumps({"features": json.loads(fixtures[0])["features"]})
+    proc = subprocess.run(
+        [sys.executable, "-m", "hc_runtime.cli", "score", str(bundle), "--keyring", str(kr), "--features", row],
+        env=env, capture_output=True, text=True,
+    )
+    assert proc.returncode in (0, 1, 2), proc.stdout + proc.stderr
+    scored = json.loads(proc.stdout)
+    assert "calibrated_scores" in scored
+    expected = json.loads(fixtures[0])["expected"]["logits"]
+    for label, value in expected.items():
+        assert math.isclose(scored["logits"][label], value, abs_tol=1e-5)
+
+    tampered = bundle / "members" / "member_01.onnx"
+    tampered.write_bytes(tampered.read_bytes() + b"x")
+    proc = subprocess.run(
+        [sys.executable, "-m", "hc_runtime.cli", "verify", str(bundle), "--keyring", str(kr)],
+        env=env, capture_output=True, text=True,
+    )
+    assert proc.returncode != 0
+
+
+def _raw_to_pem(raw: bytes) -> bytes:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    key = Ed25519PrivateKey.from_private_bytes(raw)
+    return key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    )
+
+
+def _write_runtime_keyring(tmp_path: Path, pub: bytes) -> Path:
+    import base64
+
+    path = tmp_path / "rt_keyring.json"
+    path.write_text(
+        json.dumps({"keys": [{"key_id": "blend-test-key", "alg": "ed25519", "pubkey_b64": base64.b64encode(pub).decode("ascii")}]}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_blend_export_without_parity_inputs_writes_fixtures(tmp_path: Path) -> None:
+    m0 = _write_linear_onnx(tmp_path / "m0.onnx", [1.0, 0.0], 0.0)
+    m1 = _write_linear_onnx(tmp_path / "m1.onnx", [0.0, 1.0], 0.0)
+    res = export_blend_onnx_bundle(
+        output_dir=tmp_path / "bundle_nofix",
+        classifier_id="demo_nofix",
+        version="0.1.0",
+        members=[BlendMemberSpec(onnx_path=m0, weight=0.5), BlendMemberSpec(onnx_path=m1, weight=0.5)],
+        combine="logit_weighted_sum",
+        calibration={
+            "labels": ["pos"],
+            "calibrator": {"kind": "identity"},
+            "profiles": {"balanced": {"pos": {"low": 0.4, "high": 0.6}}},
+            "default_profile": "balanced",
+        },
+    )
+    lines = [line for line in (res.bundle_dir / "parity_fixtures.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(lines) == 16
+    assert res.parity_fixtures == 16
+    assert res.parity_ok is True

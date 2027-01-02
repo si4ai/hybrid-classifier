@@ -105,7 +105,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             bundle,
             keyring,
             policy=policy,
-            allowed_artifact_types=("onnx_classifier", "linear_classifier"),
+            allowed_artifact_types=("onnx_classifier", "linear_classifier", "blend_onnx"),
         )
         out_fmt = "json" if getattr(args, "as_json", False) else getattr(args, "output_format", "json")
         if out_fmt == "md":
