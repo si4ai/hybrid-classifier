@@ -4,6 +4,8 @@
 
 Bugs and requests: https://github.com/si4ai/hybrid-classifier/issues
 
+hc-registry: https://si4ai.github.io/hc-registry/ (source: https://github.com/si4ai/hc-registry)
+
 ## Agent reference
 
 Commands default to Markdown. Pass `--json` when a script parses stdout. Usage, config, and input errors exit 2 with one JSON object on stderr (`error`, `kind`, `command`, `valid_options`, `example`, `help`). See [MIGRATION-0.4.md](MIGRATION-0.4.md) for the command migration guide.
