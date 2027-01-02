@@ -240,3 +240,164 @@ def test_cli_recipe_list_show_init_run(tmp_path: Path, capsys: pytest.CaptureFix
     ran = json.loads(capsys.readouterr().out)
     assert ran["recipe_name"] == "my_recipe"
     assert len(ran["recipe_sha256"]) == 64
+
+
+def _label_train(tmp_path: Path, encoding: str) -> Path:
+    path = _make_train_jsonl(tmp_path / "train.jsonl")
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for row in rows:
+        pos = bool(row.pop("label"))
+        if encoding == "y":
+            row["y"] = int(pos)
+        elif encoding == "int":
+            row["label"] = int(pos)
+        elif encoding == "string":
+            row["label"] = "high_severity_bug" if pos else "low_severity_bug"
+        elif encoding == "array":
+            row["labels"] = ["malicious"] if pos else []
+        elif encoding == "both":
+            row["label"] = "high_severity_bug" if pos else "low_severity_bug"
+            row["labels"] = ["high_severity_bug"] if pos else []
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("encoding", "expected"),
+    [
+        ("y", {"positive": 1, "negative": 0}),
+        ("int", {"positive": 1, "negative": 0}),
+        ("string", {"positive": "high_severity_bug", "negative": "low_severity_bug"}),
+        ("array", {"positive": "malicious", "negative": []}),
+        ("both", {"positive": "high_severity_bug", "negative": "low_severity_bug"}),
+    ],
+)
+def test_recipe_reads_binary_label_encodings(
+    tmp_path: Path, encoding: str, expected: dict[str, object]
+) -> None:
+    train = _label_train(tmp_path, encoding)
+    result = run_recipe("cpu-fast", train_path=train, output_dir=tmp_path / "out", cwd=tmp_path)
+    assert result.oof_path is not None and result.selection_path is not None
+    oof = json.loads(result.oof_path.read_text(encoding="utf-8"))
+    assert oof["y"] == [1 if i % 2 == 0 else 0 for i in range(40)]
+    assert result.oof_auc > 0.95
+    assert result.to_dict()["label_mapping"] == expected
+    assert oof["label_mapping"] == expected
+    selection = json.loads(result.selection_path.read_text(encoding="utf-8"))
+    assert selection["label_mapping"] == expected
+    assert selection["oof_metrics"]["balanced"]["tp"] > 0
+
+
+def test_recipe_explicit_pos_label_overrides_inference(tmp_path: Path) -> None:
+    train = _label_train(tmp_path, "array")
+    row_data = [json.loads(line) for line in train.read_text(encoding="utf-8").splitlines()]
+    for row in row_data:
+        row.pop("labels")
+        row["label"] = "zeta" if row["token"] == "panic" else "alpha"
+    train.write_text("".join(json.dumps(row) + "\n" for row in row_data), encoding="utf-8")
+    recipe = tmp_path / "explicit.toml"
+    recipe.write_text('[recipe]\nname = "explicit"\nextends = "cpu-fast"\n[train]\npos_label = "zeta"\n', encoding="utf-8")
+    result = run_recipe(recipe, train_path=train, output_dir=tmp_path / "out", cwd=tmp_path)
+    assert result.label_mapping == {"positive": "zeta", "negative": "alpha"}
+    assert result.oof_path is not None
+    assert json.loads(result.oof_path.read_text(encoding="utf-8"))["y"] == [1 if i % 2 == 0 else 0 for i in range(40)]
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        [{"y": 0}],
+        [{"label": 1}],
+        [{"label": "high_severity_bug"}],
+        [{"labels": []}],
+        [{"labels": ["malicious"]}],
+        [{"label": None}],
+        [{}],
+        [],
+    ],
+)
+def test_recipe_refuses_single_class_or_unlabeled_training(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    labels: list[dict[str, object]],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    original = _make_train_jsonl(tmp_path / "original.jsonl")
+    rows = []
+    if labels:
+        for i, line in enumerate(original.read_text(encoding="utf-8").splitlines()):
+            row = json.loads(line)
+            row.pop("label")
+            row.update(labels[i % len(labels)])
+            rows.append(row)
+    train = tmp_path / "bad.jsonl"
+    train.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    out = tmp_path / "out"
+    rc = hc_main(["recipe", "run", "cpu-fast", "--train", str(train), "--out", str(out), "--json"])
+    assert rc != 0
+    error = json.loads(capsys.readouterr().out)["error"]
+    assert "training" in error
+    assert "positive and negative" in error or "unlabeled" in error
+    assert not (out / "oof_probs.json").exists()
+    assert not (out / "selection.json").exists()
+
+
+@pytest.mark.parametrize("via_cli", [False, True])
+def test_explicit_recipe_path_overrides_default_conflict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    via_cli: bool,
+) -> None:
+    root = tmp_path / "recipe.toml"
+    root.write_text('[recipe]\nname = "root-default"\nextends = "cpu-fast"\n', encoding="utf-8")
+    (tmp_path / "recipes").mkdir()
+    nested = tmp_path / "recipes" / "recipe.toml"
+    nested.write_text('[recipe]\nname = "nested-default"\nextends = "cpu-fast"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    train = _make_train_jsonl(tmp_path / "train.jsonl")
+
+    for i, (arg, expected) in enumerate(
+        [(str(nested), "nested-default"), ("recipe.toml", "root-default"), ("./recipes/recipe.toml", "nested-default")]
+    ):
+        out = tmp_path / f"out-{i}"
+        if via_cli:
+            assert hc_main(["recipe", "run", arg, "--train", str(train), "--out", str(out), "--json"]) == 0
+            assert json.loads(capsys.readouterr().out)["recipe_name"] == expected
+        else:
+            result = run_recipe(arg if i else Path(arg), train_path=train, output_dir=out, cwd=tmp_path)
+            assert result.recipe_name == expected
+
+    assert load_recipe("cpu-fast", cwd=tmp_path).name == "cpu-fast"
+    for default in (None, "recipe"):
+        with pytest.raises(RecipeValidationError, match="conflicting default recipes"):
+            resolve_recipe_path(default, cwd=tmp_path)
+        with pytest.raises(RecipeValidationError, match="conflicting default recipes"):
+            run_recipe(default, train_path=train, output_dir=tmp_path / "default-out", cwd=tmp_path)
+
+    assert hc_main(["recipe", "run", "--train", str(train), "--out", str(tmp_path / "unnamed"), "--json"]) != 0
+    assert "conflicting default recipes" in capsys.readouterr().out
+
+
+def test_default_recipe_uses_numeric_metadata_when_text_is_empty(tmp_path: Path) -> None:
+    rows = []
+    for i in range(30):
+        pos = i % 2 == 0
+        rows.append(
+            {
+                "id": f"row-{i}",
+                "text": "",
+                "labels": ["malicious"] if pos else [],
+                "metadata": {"findings": 8 + i % 3 if pos else i % 3, "category": "ignored", "y": int(pos)},
+            }
+        )
+    train = tmp_path / "features.jsonl"
+    train.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    gate = tmp_path / "gate.json"
+    gate.write_text(json.dumps({"recall_floor": 0.0, "worst_fold_recall_floor": 0.0}), encoding="utf-8")
+    result = run_recipe("cpu-fast", train_path=train, output_dir=tmp_path / "out", gate_spec_path=gate, cwd=tmp_path)
+    assert result.oof_auc > 0.95
+    assert result.bundle_dir is not None
+    manifest = json.loads((result.bundle_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert [f["name"] for f in manifest["feature_schema"]] == ["sig_findings"]

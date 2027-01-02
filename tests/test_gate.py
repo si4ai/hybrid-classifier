@@ -16,6 +16,7 @@ from hybrid_classifier.gate import (
     parse_gate_spec,
     verify_gate,
 )
+from hybrid_classifier.gate.calibrate import compute_selection_sha256, load_oof_table
 from hybrid_classifier.recipes import run_recipe
 
 onnxruntime = pytest.importorskip("onnxruntime")
@@ -296,3 +297,165 @@ def test_cli_gate_calibrate_and_verify(tmp_path: Path, capsys: pytest.CaptureFix
         ]
     )
     assert rc2 == 2
+
+
+def _encode_gate_label(pos: bool, encoding: str) -> dict[str, object]:
+    if encoding == "y":
+        return {"y": int(pos)}
+    if encoding == "int":
+        return {"label": int(pos)}
+    if encoding == "string":
+        return {"label": "zebra_issue" if pos else "alpha_normal"}
+    if encoding == "array":
+        return {"labels": ["malicious"] if pos else []}
+    raise AssertionError(encoding)
+
+
+def _write_rows(path: Path, rows: list[dict[str, object]]) -> Path:
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("encoding", "oof_format", "expected"),
+    [
+        ("y", "jsonl", {"positive": 1, "negative": 0}),
+        ("int", "json", {"positive": 1, "negative": 0}),
+        ("string", "jsonl", {"positive": "zebra_issue", "negative": "alpha_normal"}),
+        ("string", "json", {"positive": "zebra_issue", "negative": "alpha_normal"}),
+        ("array", "jsonl", {"positive": "malicious", "negative": []}),
+        ("array", "json", {"positive": "malicious", "negative": []}),
+    ],
+)
+def test_gate_reads_binary_label_encodings(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    encoding: str,
+    oof_format: str,
+    expected: dict[str, object],
+) -> None:
+    flags = [i % 2 == 0 for i in range(10)]
+    encoded = [_encode_gate_label(pos, encoding) for pos in flags]
+    probs = [0.9 if pos else 0.1 for pos in flags]
+    folds = [i // 2 for i in range(10)]
+    oof = tmp_path / f"oof.{oof_format}"
+    if oof_format == "jsonl":
+        _write_rows(oof, [{**enc, "prob": p, "fold": f} for enc, p, f in zip(encoded, probs, folds)])
+    else:
+        key = next(iter(encoded[0]))
+        oof.write_text(json.dumps({key: [e[key] for e in encoded], "probs": probs, "folds": folds}), encoding="utf-8")
+
+    extra: list[str] = []
+    if encoding == "string":
+        # Freeze a non-alphabetical positive class and verify that the test split reuses it.
+        extra = ["--pos-label", "zebra_issue"]
+    cal = tmp_path / "cal"
+    assert hc_main(["gate", "calibrate", "--oof", str(oof), "--out", str(cal), "--json", *extra]) == 0
+    selected = json.loads(capsys.readouterr().out)
+    assert selected["label_mapping"] == expected
+    assert selected["oof_metrics"]["balanced"]["tp"] == 5
+
+    train = _write_rows(tmp_path / "train.jsonl", [{**encoded[i], "text": f"train {i}"} for i in range(10)])
+    test = _write_rows(tmp_path / "test.jsonl", [{**encoded[i], "text": f"test {i}"} for i in range(10)])
+    verdict = verify_gate(
+        selection_path=cal / "selection.json",
+        test_path=test,
+        train_path=train,
+        spec=GateSpec(recall_floor=0.9, require_onnx_parity=False, require_hygiene=False),
+        sentinel_path=tmp_path / "once",
+        candidate_probs=probs,
+    )
+    assert verdict.verdict == "PROMOTE", verdict.failing_checks
+    assert verdict.to_dict()["label_mapping"] == expected
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [{"y": 0}, {"y": 0}],
+        [{"label": 1}, {"label": 1}],
+        [{"label": "only_class"}, {"label": "only_class"}],
+        [{"labels": []}, {"labels": []}],
+        [{"labels": ["malicious"]}, {"labels": ["malicious"]}],
+        [{}, {}],
+        [{"y": None}, {"y": None}],
+        [],
+    ],
+)
+def test_gate_refuses_single_class_or_unlabeled_data(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], bad: list[dict[str, object]]
+) -> None:
+    oof = _write_rows(
+        tmp_path / "bad.jsonl",
+        [{**row, "prob": 0.5, "fold": i} for i, row in enumerate(bad)],
+    )
+    cal = tmp_path / "bad-cal"
+    assert hc_main(["gate", "calibrate", "--oof", str(oof), "--out", str(cal), "--json"]) != 0
+    captured = capsys.readouterr()
+    assert "error" in json.loads(captured.out or captured.err)
+    assert not (cal / "selection.json").exists()
+
+    good = _write_rows(
+        tmp_path / "good.jsonl",
+        [
+            {"text": f"good {i}", "y": int(i % 2 == 0), "prob": 0.9 if i % 2 == 0 else 0.1, "fold": i}
+            for i in range(4)
+        ],
+    )
+    assert hc_main(["gate", "calibrate", "--oof", str(good), "--out", str(tmp_path / "good-cal"), "--json"]) == 0
+    capsys.readouterr()
+    bad_train = _write_rows(tmp_path / "bad-train.jsonl", [{**row, "text": f"bad {i}"} for i, row in enumerate(bad)])
+    probs = tmp_path / "probs.json"
+    probs.write_text(json.dumps([0.9, 0.1, 0.9, 0.1]), encoding="utf-8")
+    verdict_path = tmp_path / "verdict.json"
+    rc = hc_main(
+        [
+            "gate", "verify",
+            "--selection", str(tmp_path / "good-cal" / "selection.json"),
+            "--test", str(good),
+            "--train", str(bad_train),
+            "--candidate-probs", str(probs),
+            "--sentinel", str(tmp_path / "once"),
+            "--out", str(verdict_path),
+            "--json",
+        ]
+    )
+    assert rc != 0
+    captured = capsys.readouterr()
+    assert "training" in json.loads(captured.out or captured.err)["error"]
+    assert not verdict_path.exists()
+
+
+@pytest.mark.parametrize("value", [0, 1])
+def test_direct_calibration_and_legacy_selection_refuse_single_class(tmp_path: Path, value: int) -> None:
+    with pytest.raises(ValueError, match="only one class"):
+        calibrate_oof(y=[value] * 4, probs=[0.1, 0.2, 0.3, 0.4], folds=[0, 1, 0, 1], spec=GateSpec())
+    oof_json = tmp_path / "oof.json"
+    oof_json.write_text(json.dumps({"y": [value] * 4, "probs": [0.1] * 4, "folds": [0, 1, 0, 1]}), encoding="utf-8")
+    with pytest.raises(GateSpecError, match="only one class"):
+        load_oof_table(oof_json)
+    oof_json.write_text(json.dumps({"probs": [0.1], "folds": [0]}), encoding="utf-8")
+    with pytest.raises(GateSpecError, match="unlabeled"):
+        load_oof_table(oof_json)
+
+    # A selection frozen before this check existed must not be promoted.
+    selected = calibrate_oof(y=[1, 0, 1, 0], probs=[0.9, 0.1, 0.8, 0.2], folds=[0, 0, 1, 1], spec=GateSpec())
+    payload = selected.to_dict()
+    payload.pop("selection_sha256")
+    payload.pop("label_mapping", None)
+    for name in ("balanced", "high_recall"):
+        payload["oof_metrics"][name].update({"tp": 0 if value == 0 else 4, "fn": 0, "tn": 4 if value == 0 else 0, "fp": 0})
+    payload["selection_sha256"] = compute_selection_sha256(payload)
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps(payload), encoding="utf-8")
+    rows = _write_rows(tmp_path / "rows.jsonl", [{"text": "a", "y": 1}, {"text": "b", "y": 0}])
+    test = _write_rows(tmp_path / "test.jsonl", [{"text": "c", "y": 1}, {"text": "d", "y": 0}])
+    with pytest.raises(ValueError, match="OOF dataset recorded in selection.json contains only one class"):
+        verify_gate(
+            selection_path=legacy,
+            test_path=test,
+            train_path=rows,
+            spec=GateSpec(),
+            sentinel_path=tmp_path / "once",
+            candidate_probs=[0.9, 0.1],
+        )

@@ -50,6 +50,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         champion_oof_probs=table.get("champion_oof_probs"),
         champion_thr_hr=table.get("champion_thr_hr"),
         output_dir=args.out,
+        label_mapping=table.get("label_mapping"),
     )
     payload = res.to_dict()
     payload["selection_path"] = str(res.selection_path) if res.selection_path else None
