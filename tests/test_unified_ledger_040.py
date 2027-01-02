@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import shlex
+import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from hybrid_classifier.cli.main import main as hc_main
+from hybrid_classifier.ledger import runner
 from hybrid_classifier.ledger.runner import EXIT_OK, EXIT_PAUSED, EXIT_THROTTLED, run_ledger_waves
 from hybrid_classifier.ledger.store import LedgerError, record_wave
 
@@ -197,7 +202,7 @@ def test_ledger_run_auto_export_hooks_and_throttle(tmp_path: Path) -> None:
         "p.open('a', encoding='utf-8').write(sys.stdin.read().strip() + '\\n')\n",
         encoding="utf-8",
     )
-    hook_cmd = f"{sys.executable} {hook_script}"
+    hook_cmd = f'"{sys.executable}" "{hook_script}"'
 
     def fake_exec(clf: str, entry: dict, ldir: Path) -> dict:
         del entry, ldir
@@ -229,6 +234,7 @@ def test_ledger_run_auto_export_hooks_and_throttle(tmp_path: Path) -> None:
     assert res["waves_run"][0]["export"]["verification"]["verified"] is True
     assert (tmp_path / "exported" / "beta_clf" / "manifest.json").is_file()
 
+    assert all(event["dispatched"] for event in res["events"]), res["events"]
     logged = [json.loads(line) for line in events_log.read_text(encoding="utf-8").splitlines() if line.strip()]
     event_names = [e["event"] for e in logged]
     assert "promotion" in event_names
@@ -460,3 +466,125 @@ def test_ledger_product_boundary_and_040_docs() -> None:
     assert "https://github.com/si4ai/hybrid-classifier/issues" in readme
     assert "hc train" in readme and "hc export" in readme and "hc ledger" in readme
     assert "si4ai ecosystem" in readme
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            r"C:\tools\python.exe C:\temp\hook.py",
+            [r"C:\tools\python.exe", r"C:\temp\hook.py"],
+        ),
+        (
+            r'"C:\Program Files\Python\python.exe" "C:\temp dir\hook.py" --label="two words"',
+            [r"C:\Program Files\Python\python.exe", r"C:\temp dir\hook.py", "--label=two words"],
+        ),
+        (
+            r"""'\\server\share name\notify.exe' 'C:\temp dir\' --empty "" ''""",
+            [r"\\server\share name\notify.exe", "C:\\temp dir\\", "--empty", "", ""],
+        ),
+        (
+            r"""notify "C:\shared\owner's\hook.py" '"' pre"fix" """.strip(),
+            ["notify", r"C:\shared\owner's\hook.py", '"', "prefix"],
+        ),
+        (
+            "C:\\temp\\\t/opt/tools/notify\n",
+            ["C:\\temp\\", "/opt/tools/notify"],
+        ),
+        (" \t\r\n", []),
+    ],
+)
+@pytest.mark.parametrize("platform", ["nt", "posix"])
+def test_ledger_hook_parsing_is_portable(
+    monkeypatch: pytest.MonkeyPatch, command: str, expected: list[str], platform: str
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(list(argv))
+        assert not kwargs.get("shell", False)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    os_proxy = SimpleNamespace(**{**vars(os), "name": platform})
+    monkeypatch.setattr(runner, "os", os_proxy)
+    monkeypatch.setattr(runner, "subprocess", SimpleNamespace(run=fake_run))
+
+    assert runner.parse_command(command) == expected
+    result = runner.dispatch_event_hook(command, "queue_complete", {})
+    if expected:
+        assert result["dispatched"] is True
+        assert calls == [expected]
+        calls.clear()
+        for argv in (expected, tuple(expected)):
+            assert runner.dispatch_event_hook(argv, "queue_complete", {})["dispatched"] is True
+        assert calls == [expected, expected]
+    else:
+        assert result["dispatched"] is False
+        assert calls == []
+
+
+def test_ledger_hook_posix_quoted_and_invalid_commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    args = ["/opt/tool dir/notify", r"C:\temp dir\\", "it's", 'say "hello"', "", "#literal"]
+    assert runner.parse_command(shlex.join(args)) == args
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("invalid hook must not start a process")
+
+    monkeypatch.setattr(runner, "subprocess", SimpleNamespace(run=unexpected))
+    with pytest.raises(ValueError, match="closing quotation"):
+        runner.dispatch_event_hook('notify "unterminated', "queue_complete", {})
+    with pytest.raises(LedgerError, match="arguments must be strings"):
+        runner.dispatch_event_hook(["notify", 3], "queue_complete", {})  # type: ignore[list-item]
+    assert runner.dispatch_event_hook([], "queue_complete", {})["dispatched"] is False
+
+
+@pytest.mark.parametrize("form", ["quoted", "list", "tuple"])
+def test_ledger_runs_hook_with_spaces(tmp_path: Path, form: str) -> None:
+    folder = tmp_path / "hook directory with spaces"
+    folder.mkdir()
+    ledger = folder / "ledger.json"
+    ledger.write_text(json.dumps({"schema": "hc-loops-ledger/1", "loops": {}}), encoding="utf-8")
+    output = folder / "events.json"
+    script = folder / "record event.py"
+    script.write_text(
+        "import json, pathlib, sys\n"
+        "pathlib.Path(sys.argv[1]).write_text("
+        "json.dumps({'args': sys.argv[2:], 'event': json.load(sys.stdin)}), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    extra = [r"C:\temp dir\\", r"\\server\share\file", "", "it's"]
+    argv = [sys.executable, str(script), str(output), *extra]
+    quoted = " ".join(
+        "'" + arg + "'" if "'" not in arg else '"' + arg + '"'
+        for arg in argv
+    )
+    hook = quoted if form == "quoted" else (list(argv) if form == "list" else (sys.executable, script, output, *extra))
+    code, result = run_ledger_waves(ledger, on_event=hook)  # type: ignore[arg-type]
+    assert code == EXIT_OK
+    assert result["events"][0]["dispatched"] is True, result["events"]
+    saved = json.loads(output.read_text(encoding="utf-8"))
+    assert saved["args"] == extra
+    assert saved["event"]["event"] == "queue_complete"
+
+
+@pytest.mark.parametrize("form", ["string", "list", "tuple"])
+def test_ledger_training_extra_args_preserve_windows_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    extra = ["--data", r"C:\data dir\train.jsonl", "--output", "D:\\models\\", ""]
+    value = " ".join('"' + arg + '"' for arg in extra) if form == "string" else (
+        list(extra) if form == "list" else tuple(extra)
+    )
+    calls: list[list[str]] = []
+
+    def fake_run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+    monkeypatch.setattr(runner, "subprocess", SimpleNamespace(run=fake_run))
+    runner._default_wave_executor(
+        "demo_clf", {"run": {"config": str(tmp_path / "hc.toml"), "extra_args": value}}, tmp_path
+    )
+    assert len(calls) == 1
+    assert calls[0][0] == sys.executable
+    assert calls[0][-len(extra):] == extra

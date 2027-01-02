@@ -152,7 +152,7 @@ def register_ledger_subcommand(sub: Any) -> None:
     p_run.add_argument("--auto-export", action="store_true", help="export verified standalone bundle on promotion.")
     p_run.add_argument("--export-dir", default=None, help="output root directory for --auto-export bundles.")
     p_run.add_argument("--export-format", choices=["linear", "onnx"], default="linear", help="bundle format for --auto-export (default linear).")
-    p_run.add_argument("--on-event", default=None, help="generic command or HTTP(S) webhook invoked on promotion, paused_for_debug, resource_throttle, or queue_complete.")
+    p_run.add_argument("--on-event", default=None, help="generic command or HTTP(S) webhook invoked on promotion, paused_for_debug, resource_throttle, or queue_complete. Commands run without a shell; single or double quotes group arguments, and backslashes are literal.")
     p_run.add_argument("--min-free-ram-mb", type=float, default=256.0, help="min free RAM MB before throttling (default 256).")
     p_run.add_argument("--max-cpu-pct", type=float, default=95.0, help="max CPU percent before throttling (default 95).")
     p_run.add_argument("--min-free-disk-mb", type=float, default=256.0, help="min free disk MB before throttling (default 256).")
