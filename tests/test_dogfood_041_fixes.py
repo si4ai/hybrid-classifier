@@ -582,3 +582,409 @@ def test_13_ledger_record_preserves_stronger_gpu_champion_over_weaker_cpu_fallba
     saved2 = json.loads(ledger_p.read_text(encoding="utf-8"))
     assert saved2["loops"]["demo_clf"]["champion"]["cycle_id"] == "gpu_cycle_1"
     assert saved2["loops"]["demo_clf"]["cpu_fallback"]["cycle_id"] == "cpu_fallback_1"
+
+
+def test_redogfood_1_legacy_artifact_skips_top_level_signals_while_new_artifact_opts_in(
+    tmp_path: Path,
+) -> None:
+    """legacy artifacts without include_top_level_signals skip top-level signal merging."""
+    from hybrid_classifier.cli.main import _load_jsonl_items, main as hc_main
+    from hybrid_classifier.config.loader import load_config
+    from hybrid_classifier.ledger.eval_suite import run_eval_suite
+    from hybrid_classifier.runtime.artifacts import compute_manifest_sha256
+    from hybrid_classifier.runtime.catalog import ClassifierCatalog
+
+    cfg_path = tmp_path / "hc.toml"
+    art_dir = tmp_path / "artifacts"
+    state_dir = tmp_path / "state"
+    cfg_path.write_text(
+        f"""
+[runtime]
+artifact_dir = "{art_dir.as_posix()}"
+state_dir = "{state_dir.as_posix()}"
+
+[classifiers.sig_compat]
+task = "binary"
+labels = ["pos"]
+default_profile = "balanced"
+active_profiles = ["balanced"]
+
+[classifiers.sig_compat.encoder]
+type = "hash_projection"
+encoder_id = "hash-proj-64"
+revision = "1"
+dims = 64
+
+[classifiers.sig_compat.features]
+type = "dict_signals"
+signal_keys = ["s1", "s2"]
+include_text = true
+signal_prefix = "sig"
+
+[classifiers.sig_compat.head]
+type = "linear_logistic"
+learning_rate = 0.2
+epochs = 40
+l2 = 0.001
+
+[classifiers.sig_compat.profiles.balanced]
+preset = "balanced"
+low = 0.5
+high = 0.5
+gray_fallback = "undecided"
+preferred_error = "equal"
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    train_p = tmp_path / "train.jsonl"
+    eval_p = tmp_path / "eval.jsonl"
+    rows = []
+    for i in range(20):
+        pos = i % 2 == 0
+        rows.append(
+            json.dumps(
+                {
+                    "id": f"r{i}",
+                    "text": "alpha positive item" if pos else "beta negative item",
+                    "labels": ["pos"] if pos else [],
+                    "signals": {"s1": 10.0 if pos else -10.0, "s2": 5.0 if pos else -5.0},
+                }
+            )
+        )
+    train_p.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    # Flip signals vs text on eval so merging vs skipping top-level signals yields distinct scores.
+    eval_rows = [
+        json.dumps(
+            {
+                "id": "e0",
+                "text": "alpha positive item",
+                "labels": ["pos"],
+                "signals": {"s1": -10.0, "s2": -5.0},
+            }
+        ),
+        json.dumps(
+            {
+                "id": "e1",
+                "text": "beta negative item",
+                "labels": [],
+                "signals": {"s1": 10.0, "s2": 5.0},
+            }
+        ),
+    ]
+    eval_p.write_text("\n".join(eval_rows) + "\n", encoding="utf-8")
+
+    # Train a new artifact via hc train: manifest must record include_top_level_signals = True.
+    rc = hc_main(
+        [
+            "train",
+            "--config",
+            str(cfg_path),
+            "--classifier",
+            "sig_compat",
+            "--input",
+            str(train_p),
+            "--json",
+        ]
+    )
+    assert rc == 0
+
+    cfg = load_config(cfg_path)
+    catalog = ClassifierCatalog(cfg)
+    assert catalog.artifact_includes_top_level_signals("sig_compat") is True
+
+    # Score with newly trained artifact (merges top-level signals).
+    items_with_sig, _ = _load_jsonl_items(eval_p, include_top_level_signals=True)
+    assert "s1" in items_with_sig[0].metadata
+    preds_new = catalog.predict("sig_compat", items_with_sig, profiles=("balanced",), allow_judge=False)
+
+    # Simulate a legacy artifact by removing include_top_level_signals from manifest.json.
+    manifest_p = art_dir / "sig_compat" / "v0001" / "manifest.json"
+    man = json.loads(manifest_p.read_text(encoding="utf-8"))
+    assert man.pop("include_top_level_signals") is True
+    man["manifest_sha256"] = compute_manifest_sha256(man)
+    manifest_p.write_text(json.dumps(man, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    catalog_legacy = ClassifierCatalog(cfg)
+    assert catalog_legacy.artifact_includes_top_level_signals("sig_compat") is False
+
+    # Verify eval-suite respects legacy opt-out (does NOT merge top-level signals).
+    items_no_sig, _ = _load_jsonl_items(eval_p, include_top_level_signals=False)
+    assert "s1" not in items_no_sig[0].metadata
+    preds_no_sig = catalog_legacy.predict("sig_compat", items_no_sig, profiles=("balanced",), allow_judge=False)
+    assert preds_new[0].scores["pos"] != pytest.approx(preds_no_sig[0].scores["pos"])
+
+    suite_p = tmp_path / "suite.toml"
+    suite_p.write_text(
+        f"""
+name = "legacy-signal-compat"
+max_regression = 0.0
+
+[[packs]]
+name = "legacy_pack"
+cwd = "{tmp_path.as_posix()}"
+config = "hc.toml"
+classifier = "sig_compat"
+profile = "balanced"
+input = "{eval_p.as_posix()}"
+[packs.baseline_metrics]
+micro_f1 = 0.0
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    suite_res = run_eval_suite(suite_p)
+    assert suite_res["passed"] == 1
+    # Because eval rows have flipped signals vs text, skipping signals scores higher than merging them.
+    assert suite_res["packs"][0]["candidate_metrics"]["micro_f1"] >= 0.5
+
+
+def _make_linear_artifact(base: Path, *, classifier: str = "demo_clf") -> Path:
+    base.mkdir(parents=True, exist_ok=True)
+    cfg_path = base / "hc.toml"
+    art_dir = base / "artifacts"
+    state_dir = base / "state"
+    _write_binary_config(cfg_path, art_dir.as_posix(), state_dir.as_posix(), classifier=classifier)
+    cfg = load_config(cfg_path)
+    cat = ClassifierCatalog(cfg)
+    tr_p = base / "tr.jsonl"
+    _write_jsonl(tr_p, _make_split_rows("tr", 8))
+    items, gold = _load_jsonl_items(tr_p)
+    ver = cat.train(classifier, items, gold)
+    return art_dir / classifier / ver
+
+
+def test_redogfood_2_from_ledger_extracts_n_samples_routing_rates_and_multitrack(
+    tmp_path: Path,
+) -> None:
+    """From-ledger export must populate n_samples, truthful routing_rates, and multi-track held-out metrics."""
+    art_a = _make_linear_artifact(tmp_path / "art_a", classifier="track_conf_clf")
+    art_b = _make_linear_artifact(tmp_path / "art_b", classifier="multitrack_clf")
+    sha_a = "a" * 64
+    sha_b = "b" * 64
+
+    ledger_p = tmp_path / "ledger.json"
+    ledger_p.write_text(
+        json.dumps(
+            {
+                "schema": "hc-loops-ledger/1",
+                "loops": {
+                    "track_conf_clf": {
+                        "status": "shadow_pending",
+                        "best": {
+                            "artifact_path": str(art_a),
+                            "cycle": "cycle_3b",
+                            "test_micro_f1": 0.8408,
+                            "test_precision": 0.7357,
+                            "test_recall": 0.981,
+                            "test_roc_auc": 0.8362,
+                            "gray_zone_rate": 0.0,
+                        },
+                        "cycles": [
+                            {
+                                "cycle": "cycle_3b",
+                                "confusion": {"tp": 103, "fp": 37, "tn": 4, "fn": 2},
+                                "splits_sha256": {"test": sha_a},
+                                "gray_zone_rate": 0.0,
+                            }
+                        ],
+                    },
+                    "multitrack_clf": {
+                        "status": "shadow_pending",
+                        "best": {
+                            "candidate_path": str(art_b),
+                            "cycle": "cycle_9",
+                            "eval_gold_150_micro_f1": 0.7114,
+                            "legacy_seed_micro_f1": 0.4108,
+                        },
+                        "cycles": [
+                            {
+                                "cycle": "cycle_9",
+                                "eval_tracks": {
+                                    "heldout_gold_150": {
+                                        "micro_f1": 0.7114,
+                                        "macro_f1": 0.5977,
+                                        "precision": 0.7067,
+                                        "recall": 0.7162,
+                                        "gray_pct": 0.1867,
+                                        "gray_items": "28/150",
+                                    }
+                                },
+                                "splits": {
+                                    "heldout_gold_150": {"n": 150, "sha256": sha_b},
+                                },
+                            }
+                        ],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    dir_a, sb_a, cid_a = resolve_artifact_from_ledger(ledger_p, "track_conf_clf")
+    exp_a = export_standalone_bundle(
+        dir_a, tmp_path / "bundle_a", target="cpu", export_format="linear", stat_block=sb_a, cycle_id=cid_a, verify=True
+    )
+    assert exp_a.verification["truthful_holdout"] is True
+    man_a = json.loads((tmp_path / "bundle_a" / "manifest.json").read_text(encoding="utf-8"))
+    assert man_a["stat_block"]["n_samples"] == 146
+    assert man_a["stat_block"]["eval_set_digest"] == f"sha256:{sha_a}"
+    assert man_a["stat_block"]["routing_rates"]["accept"] == pytest.approx(140 / 146, abs=1e-5)
+    assert man_a["stat_block"]["routing_rates"]["gray"] == pytest.approx(0.0)
+    assert man_a["stat_block"]["routing_rates"]["reject"] == pytest.approx(6 / 146, abs=1e-5)
+
+    dir_b, sb_b, cid_b = resolve_artifact_from_ledger(ledger_p, "multitrack_clf")
+    exp_b = export_standalone_bundle(
+        dir_b, tmp_path / "bundle_b", target="cpu", export_format="linear", stat_block=sb_b, cycle_id=cid_b, verify=True
+    )
+    assert exp_b.verification["truthful_holdout"] is True
+    man_b = json.loads((tmp_path / "bundle_b" / "manifest.json").read_text(encoding="utf-8"))
+    assert man_b["stat_block"]["label_source"] == "gold"
+    assert man_b["stat_block"]["eval_split"] == "test_holdout"
+    assert man_b["stat_block"]["n_samples"] == 150
+    assert man_b["stat_block"]["eval_set_digest"] == f"sha256:{sha_b}"
+    assert man_b["stat_block"]["metrics"]["micro_f1"] == pytest.approx(0.7114)
+    assert man_b["stat_block"]["routing_rates"]["gray"] == pytest.approx(0.1867)
+
+
+def test_redogfood_3_ledger_run_auto_export_writes_truthful_holdout_stats(
+    tmp_path: Path,
+) -> None:
+    """hc ledger run --auto-export must emit truthful held-out stats matching manual hc export --from-ledger."""
+    art = _make_linear_artifact(tmp_path / "art", classifier="auto_exp_clf")
+    test_sha = "c" * 64
+    ledger_p = tmp_path / "ledger.json"
+    ledger_p.write_text(
+        json.dumps(
+            {
+                "schema": "hc-loops-ledger/1",
+                "loops": {
+                    "auto_exp_clf": {
+                        "rollout_state": "shadow_pending",
+                        "run": {"config": "hc.toml"},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_exec(name: str, entry: Any, base: Path) -> dict[str, Any]:
+        return {
+            "cycle_id": "v0001",
+            "artifact_dir": str(art),
+            "primary_metric": "micro_f1",
+            "heldout_score": 0.88,
+            "delta_vs_baseline": 0.12,
+            "n_test": 200,
+            "test_sha256": test_sha,
+            "metrics": {"micro_f1": 0.88, "precision": 0.86, "recall": 0.90, "gray_rate": 0.05},
+            "gates_passed": True,
+            "gate_failures": [],
+        }
+
+    exp_root = tmp_path / "exports"
+    rc, payload = run_ledger_waves(
+        ledger_p,
+        classifier="auto_exp_clf",
+        auto_export=True,
+        export_dir=exp_root,
+        wave_executor=_fake_exec,
+    )
+    assert rc == 0
+    exp_info = payload["waves_run"][0]["export"]
+    assert exp_info["verification"]["truthful_holdout"] is True
+    manifest = json.loads((exp_root / "auto_exp_clf" / "manifest.json").read_text(encoding="utf-8"))
+    sb = manifest["stat_block"]
+    assert sb["label_source"] == "gold"
+    assert sb["eval_split"] == "test_holdout"
+    assert sb["n_samples"] == 200
+    assert sb["eval_set_digest"] == f"sha256:{test_sha}"
+    assert sb["metrics"]["micro_f1"] == pytest.approx(0.88)
+    assert sb["routing_rates"]["gray"] == pytest.approx(0.05)
+
+
+def test_redogfood_4_ungated_run_preserves_stronger_legacy_champion_and_refreshes_stat_block(
+    tmp_path: Path,
+) -> None:
+    """ungated ledger run/record keeps a stronger existing champion over a weaker candidate."""
+    ledger_p = tmp_path / "ledger.json"
+    ledger_p.write_text(
+        json.dumps(
+            {
+                "schema": "hc-loops-ledger/1",
+                "loops": {
+                    "legacy_champ_clf": {
+                        "rollout_state": "shadow_pending",
+                        "champion_cycle": "cycle_2_gpu",
+                        "champion_artifact": "/tmp/cycle2_gpu/model.json",
+                        "cpu_fallback_champion_version": "v0002_cpu",
+                        "cpu_fallback_champion_artifact": "/tmp/v0002_cpu/model.json",
+                        "cpu_fallback_test_micro_f1": 0.8517,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Recording a weaker 0.6667 model (even ungated with positive delta) must NOT replace the 0.8517 champion.
+    r_weak = record_wave(
+        ledger_p,
+        "legacy_champ_clf",
+        wave={
+            "cycle_id": "v0003_weak",
+            "artifact_dir": "/tmp/v0003_weak",
+            "primary_metric": "micro_f1",
+            "heldout_score": 0.6667,
+            "delta_vs_baseline": 0.6667,
+            "hardware_target": "cpu-fp32",
+            "gates_passed": True,
+        },
+        write_markdown=False,
+    )
+    assert r_weak["promoted"] is False
+    assert r_weak["overall_champion_preserved"] is True
+    assert r_weak["cpu_fallback_updated"] is False
+    saved = json.loads(ledger_p.read_text(encoding="utf-8"))
+    entry = saved["loops"]["legacy_champ_clf"]
+    assert entry["champion_cycle"] == "cycle_2_gpu"
+    assert entry["champion_artifact"] == "/tmp/cycle2_gpu/model.json"
+    assert "champion" not in entry
+
+    # Recording a strictly stronger 0.94 model DOES promote and updates stat_block.heldout_score (no stale 0.92).
+    r_strong = record_wave(
+        ledger_p,
+        "legacy_champ_clf",
+        wave={
+            "cycle_id": "v0004_strong",
+            "artifact_dir": "/tmp/v0004_strong",
+            "primary_metric": "micro_f1",
+            "heldout_score": 0.92,
+            "delta_vs_baseline": 0.0683,
+            "hardware_target": "gpu-fp32",
+            "gates_passed": True,
+        },
+        write_markdown=False,
+    )
+    assert r_strong["promoted"] is True
+    assert r_strong["stat_block"]["heldout_score"] == pytest.approx(0.92)
+
+    r_stronger = record_wave(
+        ledger_p,
+        "legacy_champ_clf",
+        wave={
+            "cycle_id": "v0005_stronger",
+            "artifact_dir": "/tmp/v0005_stronger",
+            "primary_metric": "micro_f1",
+            "heldout_score": 0.94,
+            "delta_vs_baseline": 0.02,
+            "hardware_target": "gpu-fp32",
+            "gates_passed": True,
+        },
+        write_markdown=False,
+    )
+    assert r_stronger["promoted"] is True
+    assert r_stronger["stat_block"]["heldout_score"] == pytest.approx(0.94)

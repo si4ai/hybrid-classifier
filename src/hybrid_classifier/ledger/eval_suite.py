@@ -44,8 +44,9 @@ def _load_jsonl(
     *,
     cfg: Any | None = None,
     classifier: str | None = None,
+    include_top_level_signals: bool = True,
 ) -> tuple[list[Item], list[list[str]]]:
-    items, gold = _load_jsonl_items(path)
+    items, gold = _load_jsonl_items(path, include_top_level_signals=include_top_level_signals)
     if cfg is not None and classifier is not None:
         gold = _normalize_label_key_gold(cfg, classifier, gold)
     return items, gold
@@ -70,7 +71,13 @@ def _eval_pack_inprocess(
     with _working_directory(cwd):
         cfg = load_config(cfg_path)
         catalog = ClassifierCatalog(cfg)
-        items, gold = _load_jsonl(input_path, cfg=cfg, classifier=classifier)
+        include_signals = catalog.artifact_includes_top_level_signals(classifier)
+        items, gold = _load_jsonl(
+            input_path,
+            cfg=cfg,
+            classifier=classifier,
+            include_top_level_signals=include_signals,
+        )
         spec = cfg.classifiers[classifier]
 
         t0 = time.perf_counter()
