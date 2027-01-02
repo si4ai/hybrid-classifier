@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hc-runtime"
-version = "0.3.3"
+version = "0.4.0"
 description = "standalone zero-training runtime and hc-artifactd daemon for verified hybrid-classifier bundles"
 readme = "README.md"
 license = {text = "Apache-2.0"}
