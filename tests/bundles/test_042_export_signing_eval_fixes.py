@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
 
 try:
@@ -365,11 +367,22 @@ def test_eval_suite_hc_bin_reads_by_profile_accepted_labels_and_matches_inproces
     )
 
     inproc = run_eval_suite(suite_path)
-    hc_bin = str(Path(sys.executable).parent / "hc")
+    hc_candidates = [
+        Path(sys.executable).parent / ("hc.exe" if os.name == "nt" else "hc"),
+        Path(sys.executable).parent / "Scripts" / "hc.exe",
+    ]
+    hc_bin = next((str(candidate) for candidate in hc_candidates if candidate.is_file()), None)
+    if hc_bin is None:
+        path_hc = shutil.which("hc")
+        if path_hc is not None:
+            hc_bin = str(Path(path_hc).absolute())
+    assert hc_bin is not None, (
+        f"Could not find hc executable in {[str(candidate) for candidate in hc_candidates]} or on PATH"
+    )
     subproc = run_eval_suite(suite_path, hc_bin=hc_bin)
 
     assert inproc["ok"] is True
-    assert subproc["ok"] is True
+    assert subproc["ok"] is True, subproc
     for metric in ("micro_f1", "precision", "recall"):
         assert subproc["packs"][0]["candidate_metrics"][metric] == inproc["packs"][0]["candidate_metrics"][metric]
         assert subproc["packs"][0]["candidate_metrics"][metric] > 0.0
